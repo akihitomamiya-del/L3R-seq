@@ -159,6 +159,16 @@ _conda_run() {
     conda deactivate
 }
 
+# Pick the reference file that steps 07-09 use: the given one, or a sanitized
+# copy in <output_dir>/reference/ when it needs an index or clean-up but
+# cannot be written to (e.g. a read-only /data/input mount in Docker).
+# Usage: _resolve_ref <ref.fa> <output_dir>; the result is in REF_RESOLVED.
+_resolve_ref() {
+    REF_RESOLVED="$1"
+    [ -f "$1" ] || return 0
+    _conda_run "$ENV_MAP" "07_map.sh" prepare_reference "$1" "$2"
+}
+
 # Validate that a conda environment exists before activation.
 # Usage: require_conda_env <env_name>
 require_conda_env() {
@@ -526,6 +536,8 @@ cmd_variants() {
     [ -z "$input_dir" ] && { echo "ERROR: --input is required" >&2; return 1; }
     [ -z "$output_dir" ] && { echo "ERROR: --outdir is required" >&2; return 1; }
     [ -z "$ref_file" ] && { echo "ERROR: --ref is required" >&2; return 1; }
+    _resolve_ref "$ref_file" "$output_dir"
+    ref_file="$REF_RESOLVED"
 
     _conda_run "$ENV_LOFREQ" "08_variants.sh" run_step_08 "$input_dir" "$output_dir" "$ref_file" "$min_af" "$pattern" \
         "$lofreq_args"
@@ -566,6 +578,8 @@ cmd_correct() {
     [ -z "$output_dir" ] && { echo "ERROR: --outdir is required" >&2; return 1; }
     [ -z "$ref_file" ] && { echo "ERROR: --ref is required" >&2; return 1; }
     validate_introns "$introns" || return 1
+    _resolve_ref "$ref_file" "$output_dir"
+    ref_file="$REF_RESOLVED"
 
     # Phase 1b: route step 09 through the pysam-backed Python orchestrator.
     # Byte-identical to the bash version per tests/benchmarks/diff_step09.sh
@@ -1065,6 +1079,14 @@ RUNHELP
     if [ "$start_at" -le 6 ] && [ "$stop_at" -ge 6 ]; then
         _conda_run "$ENV_CUTADAPT" "06_extract.sh" run_step_06 "$output_dir/05_consensus" "$output_dir" \
             "$target_fwd" "$target_rev" "$DEFAULT_ERROR_RATE" "$DEFAULT_TARGET_MIN_OVERLAP"
+    fi
+
+    # Steps 07-09 all read --ref and its .fai. If the reference cannot be
+    # indexed or fixed in place (read-only input folder), all three use the
+    # same staged copy (prepare_reference in scripts/07_map.sh).
+    if [ -n "$ref_file" ] && [ "$start_at" -le 9 ] && [ "$stop_at" -ge 7 ]; then
+        _resolve_ref "$ref_file" "$output_dir"
+        ref_file="$REF_RESOLVED"
     fi
 
     # Step 7: Map (input: 06_extract/)

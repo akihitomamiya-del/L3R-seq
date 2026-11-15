@@ -6,6 +6,17 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
+## Checks shared by sanitize_fasta and prepare_reference, so that both always
+## agree on whether a reference has to be written to.
+_fasta_has_cr()              { grep -q $'\r' "$1" 2>/dev/null; }
+_fasta_lacks_final_newline() { [ "$(tail -c 1 "$1" | wc -l)" -eq 0 ]; }
+# NOTE: this test never succeeds as written: after `exit 0` awk still runs
+# END, whose `exit 1` sets the status (POSIX; same in mawk and gawk). So long
+# lines have never been rewrapped; samtools faidx and minimap2 accept them.
+# Kept unchanged here; fixing or removing it is a separate decision.
+_fasta_has_long_lines()      { awk '/^[^>]/ && length > 80 { exit 0 } END { exit 1 }' "$1"; }
+_fai_missing_or_stale()      { [ ! -f "$1.fai" ] || [ "$1" -nt "$1.fai" ]; }
+
 ## Sanitize a FASTA reference: strip \r, ensure trailing newline, wrap long
 ## lines to 80 chars, and regenerate .fai if the FASTA was modified.
 sanitize_fasta() {
@@ -14,21 +25,21 @@ sanitize_fasta() {
     local dirty=0
 
     # Check for \r (Windows line endings) or lines > 80 chars in sequence
-    if grep -q $'\r' "$fa" 2>/dev/null; then
+    if _fasta_has_cr "$fa"; then
         sed 's/\r//g' "$fa" > "${fa}.tmp" && mv "${fa}.tmp" "$fa"
         dirty=1
         echo "  Fixed \\r line endings in $(basename "$fa")"
     fi
 
     # Ensure trailing newline
-    if [ "$(tail -c 1 "$fa" | wc -l)" -eq 0 ]; then
+    if _fasta_lacks_final_newline "$fa"; then
         echo "" >> "$fa"
         dirty=1
         echo "  Added trailing newline to $(basename "$fa")"
     fi
 
     # Wrap sequence lines longer than 80 chars
-    if awk '/^[^>]/ && length > 80 { exit 0 } END { exit 1 }' "$fa"; then
+    if _fasta_has_long_lines "$fa"; then
         local tmp="${fa}.rewrap.tmp"
         awk '/^>/ { print; next }
              { for (i=1; i<=length; i+=80) print substr($0, i, 80) }' "$fa" > "$tmp"
@@ -38,10 +49,52 @@ sanitize_fasta() {
     fi
 
     # Regenerate .fai if FASTA was modified or .fai is missing/stale
-    if [ "$dirty" -eq 1 ] || [ ! -f "${fa}.fai" ] || [ "$fa" -nt "${fa}.fai" ]; then
+    if [ "$dirty" -eq 1 ] || _fai_missing_or_stale "$fa"; then
         samtools faidx "$fa"
         echo "  Regenerated $(basename "${fa}.fai")"
     fi
+}
+
+## True if sanitize_fasta (or lofreq/pysam, which build a missing .fai) would
+## write next to this reference.
+_reference_needs_write() {
+    _fasta_has_cr "$1" || _fasta_lacks_final_newline "$1" \
+        || _fasta_has_long_lines "$1" || _fai_missing_or_stale "$1"
+}
+
+## True if the reference and its .fai can be rewritten in place. `test -w`
+## uses access(2), which reports a read-only mount as not writable even for
+## root.
+_reference_writable() {
+    local fa="$1"
+    [ -w "$fa" ] && [ -w "$(dirname "$fa")" ] \
+        && { [ ! -e "$fa.fai" ] || [ -w "$fa.fai" ]; }
+}
+
+## Choose the reference file for steps 07-09 and set REF_RESOLVED to it.
+## Usage: prepare_reference <ref.fa> <output_dir>
+## A reference that is clean and indexed, or that can be fixed in place, is
+## used as it is (step 07 fixes it in place, as before). One that needs fixing
+## or indexing but cannot be written to (for example Docker's read-only
+## /data/input) is copied to <output_dir>/reference/ and the copy is
+## sanitized and indexed. The user's file is never changed.
+prepare_reference() {
+    local fa="$1" output_dir="$2"
+    REF_RESOLVED="$fa"
+    [ -f "$fa" ] || return 0
+    _reference_needs_write "$fa" || return 0
+    _reference_writable "$fa" && return 0
+
+    local staged_dir="$output_dir/reference"
+    local staged
+    staged="$staged_dir/$(basename "$fa")"
+    mkdir -p "$staged_dir"
+    rm -f "$staged" "$staged.fai"
+    cp "$fa" "$staged"
+    echo "  Reference $fa is read-only and needs an index or clean-up:"
+    echo "  using a copy in $staged_dir/ (the original is not changed)"
+    sanitize_fasta "$staged"
+    REF_RESOLVED="$staged"
 }
 
 _process_sample_07() {
@@ -92,7 +145,10 @@ run_step_07() {
 
     echo "[Step 07] Mapping to reference ..."
 
-    # Sanitize reference FASTA before use
+    # Use a staged copy if the reference cannot be fixed in place (a no-op
+    # when `L3Rseq run` already passed the staged copy), then sanitize it.
+    prepare_reference "$ref_file" "$output_dir"
+    ref_file="$REF_RESOLVED"
     sanitize_fasta "$ref_file"
 
     iterate_samples "$input_dir" _process_sample_07 "$output_dir" "$ref_file" "$preset"

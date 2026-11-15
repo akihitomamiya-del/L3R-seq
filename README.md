@@ -275,6 +275,7 @@ docker compose run l3rseq L3Rseq run \
   - Docker Desktop (macOS; Windows with WSL2) handles file ownership for shared folders itself, so there the flag is not required.
 - **Output folder:** create it before `docker run`. On Linux, a folder that Docker creates for you is owned by root, and the pipeline cannot write to it.
 - **Input folder:** one sub-folder per native barcode containing `*.fastq.gz` files, plus the reference FASTA and the RPI barcode FASTA at the top level. List only the RPIs used in your library: an unused RPI gives an empty per-RPI file, which currently stops step 04.
+- **Reference:** no index (`.fai`) is needed. The input folder is mounted read-only, so if the reference needs an index or a fix (e.g. Windows line endings), L3Rseq makes a copy in `reference/` inside the output folder and uses that; your file is not changed.
 
 ## Documentation
 

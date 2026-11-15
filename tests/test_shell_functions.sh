@@ -1,7 +1,8 @@
 #!/bin/bash
 # test_shell_functions.sh — Isolated unit tests for shell functions.
 # Tests individual functions from 09d_rebuild_cigar.sh, 09b_blast_rightclip.sh,
-# and 09f_splice_check.sh without running the full pipeline.
+# 09f_splice_check.sh and 07_map.sh (prepare_reference) without running the
+# full pipeline.
 #
 # Usage: bash tests/test_shell_functions.sh
 
@@ -330,6 +331,93 @@ if ! _require_int RESULT_Rightclip_N; then
 else
     fail "_require_int: missed empty RESULT_Rightclip_N"
 fi
+
+echo ""
+
+# ============================================================================
+# 07_map.sh: prepare_reference (read-only reference handling)
+# ============================================================================
+# Docker mounts /data/input read-only, so a reference that needs an index or
+# clean-up must be copied to <outdir>/reference/ instead of being changed in
+# place. CI runs these tests as root, where chmod cannot make a file
+# read-only, so "read-only" is simulated by overriding _reference_writable in
+# a subshell. samtools is replaced by a stand-in that writes a .fai, so no
+# conda env is needed.
+
+echo "--- prepare_reference (07_map.sh) ---"
+
+source "$PIPELINE_DIR/scripts/07_map.sh"
+samtools() { [ "$1" = faidx ] && printf 'test\t10\t6\t10\t11\n' > "$2.fai"; }
+
+_PR_TMP=$(mktemp -d)
+_pr_case() {        # fresh input and output folders with a clean ref.fa
+    local d="$_PR_TMP/$1"
+    mkdir -p "$d/in" "$d/out"
+    printf '>test\nACGTACGTAC\n' > "$d/in/ref.fa"
+    touch -d '2020-01-01' "$d/in/ref.fa"
+    echo "$d"
+}
+_pr_readonly() {    # prepare_reference as if the reference were on a read-only mount
+    ( _reference_writable() { return 1; }
+      prepare_reference "$1" "$2" > /dev/null
+      echo "$REF_RESOLVED" )
+}
+
+# Clean and indexed: used where it is, even when read-only
+d=$(_pr_case indexed); samtools faidx "$d/in/ref.fa"
+check_exact "clean + indexed + read-only: used in place" \
+    "$(_pr_readonly "$d/in/ref.fa" "$d/out")" "$d/in/ref.fa"
+[ ! -e "$d/out/reference" ] && pass "clean + indexed: no copy made" \
+    || fail "clean + indexed: a copy was made"
+
+# No .fai but writable: left to step 07 to index in place, as before
+d=$(_pr_case writable)
+prepare_reference "$d/in/ref.fa" "$d/out" > /dev/null
+check_exact "no .fai + writable: used in place" "$REF_RESOLVED" "$d/in/ref.fa"
+
+# No .fai and read-only: staged copy, indexed; the original is untouched
+d=$(_pr_case noindex); _sum=$(cksum < "$d/in/ref.fa")
+check_exact "no .fai + read-only: staged copy used" \
+    "$(_pr_readonly "$d/in/ref.fa" "$d/out")" "$d/out/reference/ref.fa"
+[ -f "$d/out/reference/ref.fa.fai" ] && pass "staged copy is indexed" \
+    || fail "staged copy has no .fai"
+[ ! -e "$d/in/ref.fa.fai" ] && pass "no .fai written next to the original" \
+    || fail ".fai written next to the read-only original"
+check_exact "original unchanged" "$(cksum < "$d/in/ref.fa")" "$_sum"
+check_exact "staged copy used again on re-run (idempotent)" \
+    "$(_pr_readonly "$d/out/reference/ref.fa" "$d/out")" "$d/out/reference/ref.fa"
+
+# Windows line endings, no final newline, read-only: the copy is cleaned
+d=$(_pr_case crlf); printf '>test\r\nACGTACGTAC' > "$d/in/ref.fa"
+samtools faidx "$d/in/ref.fa"; _sum=$(cksum < "$d/in/ref.fa")
+_pr_readonly "$d/in/ref.fa" "$d/out" > /dev/null
+check_exact "CRLF + read-only: copy has no \\r" \
+    "$(grep -c $'\r' "$d/out/reference/ref.fa" || true)" "0"
+check_exact "CRLF + read-only: copy ends with a newline" \
+    "$(tail -c 1 "$d/out/reference/ref.fa" | wc -l | tr -d ' ')" "1"
+check_exact "CRLF + read-only: original unchanged" "$(cksum < "$d/in/ref.fa")" "$_sum"
+
+# Stale .fai (older than the FASTA) on a read-only mount: staged
+d=$(_pr_case stale); samtools faidx "$d/in/ref.fa"
+touch -d '2019-01-01' "$d/in/ref.fa.fai"
+check_exact "stale .fai + read-only: staged copy used" \
+    "$(_pr_readonly "$d/in/ref.fa" "$d/out")" "$d/out/reference/ref.fa"
+
+# The real permission check, where it can be tested (not as root)
+if [ "$(id -u)" -ne 0 ]; then
+    d=$(_pr_case perms); chmod a-w "$d/in/ref.fa" "$d/in"
+    if ! _reference_writable "$d/in/ref.fa"; then
+        pass "_reference_writable: false for a read-only folder"
+    else
+        fail "_reference_writable: true for a read-only folder"
+    fi
+    chmod u+w "$d/in"
+else
+    echo "  [SKIP] _reference_writable on a chmod'ed folder (running as root)"
+fi
+
+unset -f samtools
+rm -rf "$_PR_TMP"
 
 echo ""
 

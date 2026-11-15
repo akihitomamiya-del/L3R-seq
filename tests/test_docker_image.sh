@@ -17,7 +17,8 @@
 #   5. --user UID:GID file ownership works correctly
 #   6. README-style standalone run (only data folders mounted, so the image's
 #      own /workspace code runs) as the host user, as uid 1000 and as an
-#      arbitrary uid; plus --config-file loading
+#      arbitrary uid; plus --config-file loading and a user reference on the
+#      read-only input mount
 
 set -euo pipefail
 
@@ -312,6 +313,46 @@ for ug in "${UGS[@]}"; do
         grep -m3 -E 'ERROR|Error|No module|denied' "$log" | sed 's/^/    /' || true
     fi
 done
+
+# The user's own reference in the read-only input folder, as in the README:
+# no .fai and Windows line endings, so it needs both an index and a fix.
+# Steps 07-09 must use a copy in the output folder, the input folder must stay
+# unchanged, and the results must match the run with the built-in reference.
+# $'...' gives sed a real CR: BSD sed (macOS) reads \r in a replacement as a plain r.
+sed $'s/$/\r/' "$REPO_ROOT/resources/references/test_gene.fasta" > "$STANDALONE_TMP/input/ref.fa"
+input_sums() { (cd "$STANDALONE_TMP/input" && find . -type f -exec cksum {} + | sort -k3); }
+IN_SUMS_BEFORE=$(input_sums)
+out="$STANDALONE_TMP/out_userref"
+log="$STANDALONE_TMP/run_userref.log"
+mkdir -p "$out"
+if docker run --rm --user "$HOST_UG" \
+    -v "$STANDALONE_TMP/input:/data/input:ro" -v "$out:/data/output" "$IMAGE" \
+    L3Rseq run --input /data/input --outdir /data/output/run --ref /data/input/ref.fa \
+        --pattern CT --start-at 4 --stop-at 10 --threads 2 > "$log" 2>&1; then
+    if [ -f "$out/run/reference/ref.fa.fai" ]; then
+        pass "Read-only user reference: indexed copy in the output folder"
+    else
+        fail "Read-only user reference: no indexed copy in $out/run/reference (log: $log)"
+    fi
+    ref_out="$STANDALONE_TMP/out_$(id -u)/run/10_csv"
+    n_same=0
+    for csv in "$ref_out"/*.csv; do
+        [ -f "$csv" ] && cmp -s "$csv" "$out/run/10_csv/$(basename "$csv")" && n_same=$((n_same + 1))
+    done
+    if [ "$n_same" -eq 4 ]; then
+        pass "Read-only user reference: same 4 step-10 CSVs as the built-in reference"
+    else
+        fail "Read-only user reference: $n_same of 4 step-10 CSVs match the built-in reference run"
+    fi
+else
+    fail "Standalone run with a read-only user reference failed (log: $log)"
+    grep -m3 -E 'ERROR|Error|Read-only|denied' "$log" | sed 's/^/    /' || true
+fi
+if [ "$(input_sums)" = "$IN_SUMS_BEFORE" ]; then
+    pass "Read-only input folder unchanged (no .fai or rewrite next to ref.fa)"
+else
+    fail "Input folder changed during the run"
+fi
 
 # Files written as other uids can't be removed by the host user: hand them back.
 docker run --rm --user 0:0 -v "$STANDALONE_TMP:/t" "$IMAGE" chown -R "$HOST_UG" /t > /dev/null 2>&1 || true

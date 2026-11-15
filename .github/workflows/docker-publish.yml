@@ -144,6 +144,27 @@ jobs:
             echo "$par_err" | sort | uniq -c
             echo "::error::GNU parallel --pipe printed errors (see the Dockerfile perl pin)"; exit 1
           fi
+          # A user reference the pipeline cannot write to (as on Docker's
+          # read-only /data/input), with no .fai and Windows line endings:
+          # steps 07-09 must use a copy in the output folder. Root ignores
+          # file permissions, so run as the image's vscode user on a
+          # root-owned input folder.
+          ro=/tmp/ro_ref
+          rm -rf "$ro" && mkdir -p "$ro/input" "$ro/out"
+          cp -r "$GITHUB_WORKSPACE/tests/data/demux/." "$ro/input/"
+          sed 's/$/\r/' /workspace/resources/references/test_gene.fasta > "$ro/input/ref.fa"
+          chmod -R a-w "$ro/input" && chown vscode "$ro/out"
+          runuser -u vscode -- env HOME=/home/vscode PATH="$PATH" \
+            /workspace/L3Rseq run --input "$ro/input" --outdir "$ro/out/run" \
+            --ref "$ro/input/ref.fa" --pattern CT --start-at 4 --stop-at 10 --threads 2
+          test -f "$ro/out/run/reference/ref.fa.fai"
+          if [ -e "$ro/input/ref.fa.fai" ]; then
+            echo "::error::a .fai was written next to the read-only reference"; exit 1
+          fi
+          for f in "$out"/10_csv/*.csv; do
+            cmp "$f" "$ro/out/run/10_csv/$(basename "$f")" \
+              || { echo "::error::read-only reference run differs from the built-in reference run"; exit 1; }
+          done
       - name: Install Chrome for Puppeteer
         run: |
           cd igv_viewer
