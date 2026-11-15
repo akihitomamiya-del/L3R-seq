@@ -226,17 +226,23 @@ Step 09 annotates each read with custom SAM tags, visible in the viewer and expo
 
 ## Docker usage
 
+Run these commands in a terminal as your normal user: on Linux, on macOS, or on Windows in the WSL2 terminal. On Windows, keep your data in the WSL file system (e.g. `~/data`) rather than under `/mnt/c`; Windows drives are much slower to read from WSL2.
+
 ### Interactive mode
 
 ```bash
+mkdir -p ~/results    # create the output folder first (see "Data mounts")
 docker run --rm -it \
+    --user "$(id -u):$(id -g)" \
     -v ~/data/fastq:/data/input:ro \
     -v ~/results:/data/output \
+    -e IGV_DATA_DIR=/data/output -p 8080:8080 \
     ghcr.io/akihitomamiya-del/l3rseq:latest bash
 
 # Inside the container:
-L3Rseq run --input /data/input --outdir /data/output --ref /data/input/ref.fa --pattern CT
-L3Rseq viewer --dir /data/output    # access via http://localhost:8080
+L3Rseq run --input /data/input --outdir /data/output --ref /data/input/ref.fa \
+    --rpi-fasta /data/input/rpi_barcodes.fasta --pattern CT
+L3Rseq viewer --dir /data/output    # open http://localhost:8080
 ```
 
 ### docker compose
@@ -244,14 +250,18 @@ L3Rseq viewer --dir /data/output    # access via http://localhost:8080
 ```bash
 cp .env.example .env   # edit with your paths and UID/GID
 docker compose run l3rseq L3Rseq run \
-    --input /data/input --outdir /data/output --ref /data/input/ref.fa --pattern CT
+    --input /data/input --outdir /data/output --ref /data/input/ref.fa \
+    --rpi-fasta /data/input/rpi_barcodes.fasta --pattern CT
 ```
 
 ### Wrapper script
 
 ```bash
-./l3rseq-docker --input ~/data/fastq --outdir ~/results --ref ~/data/ref.fa --pattern CT
+./l3rseq-docker --input ~/data/fastq --outdir ~/results \
+    --ref /data/input/ref.fa --rpi-fasta /data/input/rpi_barcodes.fasta --pattern CT
 ```
+
+`--ref` and `--rpi-fasta` take container paths: files in your input folder appear under `/data/input/`.
 
 ### Data mounts
 
@@ -260,7 +270,11 @@ docker compose run l3rseq L3Rseq run \
 | `/data/input` | Your FASTQ directory | Read-only | Raw reads, reference, barcodes |
 | `/data/output` | Your results directory | Read-write | Pipeline output |
 
-On Linux, add `--user "$(id -u):$(id -g)"` so output files are owned by your host user. macOS/WSL2 handles this automatically.
+- **User ID:** pass `--user "$(id -u):$(id -g)"` as in the examples. The wrapper does this for you; for docker compose, set `L3RSEQ_UID`/`L3RSEQ_GID` in `.env`.
+  - On Linux, including Docker Engine installed directly inside WSL2, it is required unless your uid is 1000. Without it, the container runs as its built-in user (uid 1000) and cannot write to your output folder.
+  - Docker Desktop (macOS; Windows with WSL2) handles file ownership for shared folders itself, so there the flag is not required.
+- **Output folder:** create it before `docker run`. On Linux, a folder that Docker creates for you is owned by root, and the pipeline cannot write to it.
+- **Input folder:** one sub-folder per native barcode containing `*.fastq.gz` files, plus the reference FASTA and the RPI barcode FASTA at the top level. List only the RPIs used in your library: an unused RPI gives an empty per-RPI file, which currently stops step 04.
 
 ## Documentation
 
