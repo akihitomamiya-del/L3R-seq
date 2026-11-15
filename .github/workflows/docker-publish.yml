@@ -128,6 +128,10 @@ jobs:
           n=$(find "$out/10_csv" -maxdepth 1 -name '*.csv' | wc -l)
           echo "step-10 CSV files: $n"
           if [ "$n" -ne 4 ]; then echo "::error::expected 4 step-10 CSVs, got $n"; exit 1; fi
+          # Step 08 adds ##contig lines before filtering LoFreq's VCF.
+          if grep -q 'W::vcf_parse' "$out"/l3rseq_*.log; then
+            echo "::error::htslib VCF header warnings in the standalone run log"; exit 1
+          fi
       - name: Install Chrome for Puppeteer
         run: |
           cd igv_viewer

@@ -31,11 +31,25 @@ _process_sample_08() {
         return 1
     fi
 
+    # LoFreq writes a VCFv4.0 header without ##contig lines, so htslib warns
+    # for every sample ("Contig ... is not defined in the header", and from
+    # htslib 1.24 also "Missing headers may cause later processing to fail").
+    # Filter a temporary copy that has the contig lines from the reference
+    # index; variants.vcf itself stays exactly as LoFreq wrote it. If the
+    # index is missing or reheader fails, filter variants.vcf as before.
+    local _vcf="$odir/variants.vcf"
+    local _vcf_contigs="$odir/.variants.contigs.vcf"
+    if [ -f "${ref_file}.fai" ] && \
+        bcftools reheader --fai "${ref_file}.fai" -o "$_vcf_contigs" "$odir/variants.vcf"; then
+        _vcf="$_vcf_contigs"
+    fi
+
     # Filter for the specified editing pattern
-    bcftools view --no-header -i "AF > $min_af" "$odir/variants.vcf" | \
+    bcftools view --no-header -i "AF > $min_af" "$_vcf" | \
         awk '{print $2 $4 $5}' | \
         grep -E "$_var_regex" \
         > "$odir/observed_variants.txt" || true
+    rm -f "$_vcf_contigs"
 }
 
 run_step_08() {

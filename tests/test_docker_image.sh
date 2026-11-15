@@ -279,6 +279,15 @@ for ug in "${UGS[@]}"; do
                 fail "Standalone output owned by UID=$(owner_uid "$csv") (expected $(id -u))"
             fi
         fi
+        if [ "$ug" = "$HOST_UG" ]; then
+            # Step 08 adds ##contig lines before filtering LoFreq's VCF, so
+            # htslib must not warn about missing headers.
+            if grep -q 'W::vcf_parse' "$log"; then
+                fail "Standalone run log has htslib VCF header warnings (log: $log)"
+            else
+                pass "Standalone run log: no htslib VCF header warnings"
+            fi
+        fi
     else
         fail "Standalone run as uid $uid failed (log: $log)"
         grep -m3 -E 'ERROR|Error|No module|denied' "$log" | sed 's/^/    /' || true
