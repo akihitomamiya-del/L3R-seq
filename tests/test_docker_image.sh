@@ -150,6 +150,18 @@ else
     fail "racon functional test FAILED ($RACON_FUNC) — arm64 SIMD issue; rebuild image"
 fi
 
+# GNU parallel --pipe (step 04 UMI binning) must run cleanly. Under conda-forge
+# perl 5.44.0 every block writer dies with glibc "munmap_chunk(): invalid
+# pointer" while parallel still exits 0, so check stderr, not just the status.
+for env in longread_umi UMIC-seq; do
+    PAR_OUT=$(docker run --rm "$IMAGE" bash -c "eval \"\$(conda shell.bash hook)\" && conda activate $env && seq 1 4000 | parallel -L4 -j 2 --block 1k --pipe wc -l 2>&1 >/dev/null; echo \"rc=\$?\"" 2>&1)
+    if [ "$PAR_OUT" = "rc=0" ]; then
+        pass "GNU parallel --pipe runs cleanly ($env)"
+    else
+        fail "GNU parallel --pipe ($env): $(printf '%s' "$PAR_OUT" | sort | uniq -c | tr -s ' \n' ' ')"
+    fi
+done
+
 for check in "${TOOL_CHECKS[@]}"; do
     env="${check%%:*}"
     cmd="${check#*:}"
@@ -286,6 +298,13 @@ for ug in "${UGS[@]}"; do
                 fail "Standalone run log has htslib VCF header warnings (log: $log)"
             else
                 pass "Standalone run log: no htslib VCF header warnings"
+            fi
+            # A process aborting inside the run (e.g. parallel --pipe under
+            # perl 5.44.0) does not fail the run, so look for glibc's message.
+            if grep -qE 'munmap_chunk|free\(\): invalid|double free|malloc\(\)' "$log"; then
+                fail "Standalone run log has a glibc heap abort (log: $log)"
+            else
+                pass "Standalone run log: no glibc heap aborts"
             fi
         fi
     else

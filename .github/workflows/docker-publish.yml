@@ -132,6 +132,18 @@ jobs:
           if grep -q 'W::vcf_parse' "$out"/l3rseq_*.log; then
             echo "::error::htslib VCF header warnings in the standalone run log"; exit 1
           fi
+          # parallel --pipe (step 04) exits 0 even when its block writers abort
+          # (perl 5.44.0), so check for glibc's message instead of the status.
+          if grep -qE 'munmap_chunk|free\(\): invalid|double free' "$out"/l3rseq_*.log; then
+            echo "::error::glibc heap abort in the standalone run log"; exit 1
+          fi
+          eval "$(conda shell.bash hook)" && conda activate longread_umi
+          par_err=$(seq 1 4000 | parallel -L4 -j 2 --block 1k --pipe wc -l 2>&1 >/dev/null)
+          conda deactivate
+          if [ -n "$par_err" ]; then
+            echo "$par_err" | sort | uniq -c
+            echo "::error::GNU parallel --pipe printed errors (see the Dockerfile perl pin)"; exit 1
+          fi
       - name: Install Chrome for Puppeteer
         run: |
           cd igv_viewer

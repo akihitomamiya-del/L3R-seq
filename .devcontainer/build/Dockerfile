@@ -32,8 +32,16 @@ RUN ARCH=$(dpkg --print-architecture) \
 # ============================================================
 # longread_umi conda environment
 # ============================================================
+# perl is pinned with parallel: under conda-forge perl 5.44.0, every
+# `parallel --pipe` block writer (step 04 UMI binning) dies with glibc
+# "munmap_chunk(): invalid pointer" (SIGABRT, core dump) after writing its
+# block. Output stayed complete in tests, but parallel ignores that child's
+# exit status, so the pin keeps the perl of the v1.2.1 image (and of the
+# current dev container images).
+# Available for linux-64 and linux-aarch64. Check: tests/test_docker_image.sh
 RUN mamba create -y -n longread_umi -c conda-forge -c bioconda \
     parallel=20260122 \
+    perl=5.32.1 \
     racon=1.5.0 \
     minimap2=2.28 \
     gawk=5.3.1 \
@@ -106,6 +114,7 @@ RUN mamba create -y -n UMIC-seq -c conda-forge -c bioconda \
     tqdm=4.66.4 \
     matplotlib=3.8.4 \
     parallel=20260122 \
+    perl=5.32.1 \
     && mamba clean -afy
 
 COPY UMIC-seq_L3Rseq/UMIC-seq_fastq_v2.py /tmp/UMIC-seq_fastq_v2.py
