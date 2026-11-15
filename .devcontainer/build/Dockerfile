@@ -218,10 +218,15 @@ RUN chmod -R a+rX /opt/miniforge
 ENV PATH="/workspace:$PATH"
 
 # Pipeline code — standalone docker run / docker compose without workspace bind mount.
-# In devcontainers the workspace bind-mount masks this layer.
+# In devcontainers the workspace bind-mount masks this layer, so a path missing
+# here only breaks standalone users. Every top-level path the dispatcher reads
+# via $SCRIPT_DIR must be COPYed here AND allowlisted in .dockerignore
+# (enforced by tests/python/test_docker_packaging.py). src/ holds the Python
+# step 09 / step 11 / --config-file code (missing in v1.2.0-v1.2.1).
 WORKDIR /workspace
 COPY L3Rseq config.sh ./
 COPY scripts/ scripts/
+COPY src/ src/
 COPY UMIC-seq_L3Rseq/ UMIC-seq_L3Rseq/
 COPY resources/ resources/
 COPY igv_viewer/ igv_viewer/

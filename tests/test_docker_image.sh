@@ -15,6 +15,9 @@
 #   3. All conda environments and key tools are present
 #   4. Synthetic test suite passes inside the container
 #   5. --user UID:GID file ownership works correctly
+#   6. README-style standalone run (only data folders mounted, so the image's
+#      own /workspace code runs) as the host user, as uid 1000 and as an
+#      arbitrary uid; plus --config-file loading
 
 set -euo pipefail
 
@@ -51,7 +54,7 @@ echo ""
 # ---------------------------------------------------------------------------
 
 if [ "$SKIP_BUILD" -eq 0 ]; then
-    echo "[1/5] Building Docker image ..."
+    echo "[1/6] Building Docker image ..."
     if docker build -f .devcontainer/build/Dockerfile -t "$IMAGE" "$CONTEXT_DIR" > /tmp/docker_build.log 2>&1; then
         pass "Docker build succeeded"
     else
@@ -62,7 +65,7 @@ if [ "$SKIP_BUILD" -eq 0 ]; then
         exit 1
     fi
 else
-    echo "[1/5] Skipping build (using existing image: $IMAGE)"
+    echo "[1/6] Skipping build (using existing image: $IMAGE)"
     if docker image inspect "$IMAGE" > /dev/null 2>&1; then
         pass "Image exists: $IMAGE"
     else
@@ -77,7 +80,7 @@ echo ""
 # Step 2: Version + basic commands
 # ---------------------------------------------------------------------------
 
-echo "[2/5] Checking L3Rseq version and help ..."
+echo "[2/6] Checking L3Rseq version and help ..."
 
 VERSION=$(docker run --rm "$IMAGE" L3Rseq --version 2>&1)
 if echo "$VERSION" | grep -q "L3Rseq"; then
@@ -93,7 +96,7 @@ else
 fi
 
 # Check pipeline code is present
-for f in L3Rseq config.sh scripts/09_tail_correct.sh scripts/plot_umi_bins.py UMIC-seq_L3Rseq/UMIC-seq_fastq_v2.py resources/references/test_gene.fasta; do
+for f in L3Rseq config.sh scripts/plot_umi_bins.py src/l3rseq/tail_correct.py src/l3rseq/config.py src/l3rseq/count.py UMIC-seq_L3Rseq/UMIC-seq_fastq_v2.py resources/references/test_gene.fasta; do
     if docker run --rm "$IMAGE" test -f "/workspace/$f"; then
         pass "File present: $f"
     else
@@ -106,10 +109,10 @@ echo ""
 # Step 3: Conda environments and tools
 # ---------------------------------------------------------------------------
 
-echo "[3/5] Checking conda environments and tools ..."
+echo "[3/6] Checking conda environments and tools ..."
 
 # Check each conda env exists
-for env in longread_umi cutadaptenv NanoporeMap LoFreq UMIC-seq; do
+for env in longread_umi cutadaptenv NanoporeMap LoFreq UMIC-seq l3rseq_py; do
     if docker run --rm "$IMAGE" bash -c "eval \"\$(conda shell.bash hook)\" && conda activate $env" 2>/dev/null; then
         pass "Conda env: $env"
     else
@@ -164,7 +167,7 @@ echo ""
 # Step 4: Synthetic test suite
 # ---------------------------------------------------------------------------
 
-echo "[4/5] Running synthetic test suite inside container ..."
+echo "[4/6] Running synthetic test suite inside container ..."
 echo "  (this takes ~30 seconds)"
 echo ""
 
@@ -183,7 +186,7 @@ echo ""
 # Step 5: File ownership with --user
 # ---------------------------------------------------------------------------
 
-echo "[5/5] Checking --user file ownership ..."
+echo "[5/6] Checking --user file ownership ..."
 
 TMPOUT=$(mktemp -d)
 docker run --rm \
@@ -207,6 +210,88 @@ else
     fail "Output file not created"
 fi
 rm -rf "$TMPOUT"
+echo ""
+
+# ---------------------------------------------------------------------------
+# Step 6: README-style standalone run as a regular user
+# ---------------------------------------------------------------------------
+# What a new user does: mount their own input/output folders and nothing else,
+# so the image's own /workspace code runs (v1.2.0-v1.2.1 lacked src/ and failed
+# at step 09 here, while every bind-mounted test passed). Runs as the host user
+# (ownership checked), as uid 1000 (the image's built-in vscode user) and as an
+# arbitrary uid with no /etc/passwd entry. On a Linux host this exercises the
+# uid/permission behaviour of native Docker Engine. Docker Desktop (macOS,
+# Windows/WSL2) shares folders differently, so a pass on Linux says nothing
+# about those platforms: run this script there too.
+
+echo "[6/6] Standalone run with only data folders mounted (README usage) ..."
+
+owner_uid() {
+    if [ "$(uname -s)" = "Darwin" ]; then stat -f '%u' "$1"; else stat -c '%u' "$1"; fi
+}
+
+HOST_UG="$(id -u):$(id -g)"
+STANDALONE_TMP=$(mktemp -d)
+mkdir -p "$STANDALONE_TMP/input"
+cp -r "$REPO_ROOT/tests/data/demux/." "$STANDALONE_TMP/input/"
+cp "$REPO_ROOT/config.yaml" "$STANDALONE_TMP/input/config.yaml"
+
+STEP6_FAIL_BEFORE=$FAIL
+CFG_OUT=$(docker run --rm --user "$HOST_UG" -v "$STANDALONE_TMP/input:/data/input:ro" "$IMAGE" \
+    L3Rseq --config-file /data/input/config.yaml --version 2>&1) || true
+if grep -q '\[load_config\]' <<<"$CFG_OUT"; then
+    fail "--config-file not loaded by the image's code:"
+    printf '%s\n' "$CFG_OUT" | sed -n '1,3s/^/    /p'
+else
+    pass "--config-file loads ($CFG_OUT)"
+fi
+
+UGS=("$HOST_UG")
+[ "$(id -u)" = "1000" ] || UGS+=("1000:1000")
+UGS+=("54321:54321")
+for ug in "${UGS[@]}"; do
+    uid="${ug%%:*}"
+    out="$STANDALONE_TMP/out_$uid"
+    log="$STANDALONE_TMP/run_$uid.log"
+    mkdir -p "$out"
+    # A real user runs as themselves on a folder they own; the other uids can
+    # only write if the folder is open to them.
+    [ "$ug" = "$HOST_UG" ] || chmod 777 "$out"
+    if docker run --rm --user "$ug" \
+        -v "$STANDALONE_TMP/input:/data/input:ro" -v "$out:/data/output" "$IMAGE" \
+        L3Rseq run --input /data/input --outdir /data/output/run \
+            --ref /workspace/resources/references/test_gene.fasta \
+            --pattern CT --start-at 4 --stop-at 10 --threads 2 > "$log" 2>&1; then
+        shopt -s nullglob
+        csvs=("$out"/run/10_csv/*.csv)
+        shopt -u nullglob
+        n=${#csvs[@]}
+        if [ "$n" -eq 4 ]; then
+            pass "Standalone run as uid $uid: 4 step-10 CSVs"
+        else
+            fail "Standalone run as uid $uid: expected 4 step-10 CSVs, got $n (log: $log)"
+        fi
+        if [ "$ug" = "$HOST_UG" ] && [ "$n" -gt 0 ]; then
+            csv="${csvs[0]}"
+            if [ "$(owner_uid "$csv")" = "$(id -u)" ]; then
+                pass "Standalone output owned by host user (UID=$(id -u))"
+            else
+                fail "Standalone output owned by UID=$(owner_uid "$csv") (expected $(id -u))"
+            fi
+        fi
+    else
+        fail "Standalone run as uid $uid failed (log: $log)"
+        grep -m3 -E 'ERROR|Error|No module|denied' "$log" | sed 's/^/    /' || true
+    fi
+done
+
+# Files written as other uids can't be removed by the host user: hand them back.
+docker run --rm --user 0:0 -v "$STANDALONE_TMP:/t" "$IMAGE" chown -R "$HOST_UG" /t > /dev/null 2>&1 || true
+if [ "$FAIL" -eq "$STEP6_FAIL_BEFORE" ]; then
+    rm -rf "$STANDALONE_TMP"
+else
+    echo "  Kept for inspection: $STANDALONE_TMP"
+fi
 echo ""
 
 # ---------------------------------------------------------------------------

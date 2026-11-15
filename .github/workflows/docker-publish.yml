@@ -106,6 +106,28 @@ jobs:
         run: |
           export PATH="/opt/miniforge/bin:/opt/miniforge/condabin:$PATH"
           bash tests/run_tests.sh --quick --no-viewer
+      - name: Standalone image check (image's own /workspace code, data-only inputs)
+        # The step above runs the checked-out repo inside the image, which hides
+        # anything missing from the image's own /workspace copy (v1.2.0-v1.2.1
+        # shipped without src/, so step 09 failed for `docker run` users).
+        # This step uses only /workspace/L3Rseq from the image; the checkout
+        # supplies input data and a config file, nothing else.
+        shell: bash
+        run: |
+          export PATH="/opt/miniforge/bin:/opt/miniforge/condabin:$PATH"
+          test -f /workspace/src/l3rseq/tail_correct.py
+          cfg_out=$(/workspace/L3Rseq --config-file "$GITHUB_WORKSPACE/config.yaml" --version 2>&1)
+          echo "$cfg_out"
+          if grep -q '\[load_config\]' <<<"$cfg_out"; then
+            echo "::error::--config-file could not be loaded by the image's own code"; exit 1
+          fi
+          out="$RUNNER_TEMP/standalone"
+          /workspace/L3Rseq run --input "$GITHUB_WORKSPACE/tests/data/demux" --outdir "$out" \
+            --ref /workspace/resources/references/test_gene.fasta \
+            --pattern CT --start-at 4 --stop-at 10 --threads 2
+          n=$(find "$out/10_csv" -maxdepth 1 -name '*.csv' | wc -l)
+          echo "step-10 CSV files: $n"
+          if [ "$n" -ne 4 ]; then echo "::error::expected 4 step-10 CSVs, got $n"; exit 1; fi
       - name: Install Chrome for Puppeteer
         run: |
           cd igv_viewer

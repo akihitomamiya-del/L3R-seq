@@ -18,6 +18,9 @@
 !config.sh
 !scripts/
 !scripts/**
+!src/
+!src/**
+src/**/__pycache__/
 !resources/
 !resources/**
 !igv_viewer/
