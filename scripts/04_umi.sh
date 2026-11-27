@@ -1,12 +1,89 @@
 #!/bin/bash
 # 04_umi.sh -- UMI extraction and clustering
 # Called by L3Rseq dispatcher.
-# Supports --method umic-seq (UMIC-seq, default) and --method longread-umi.
+# Supports --method longread-umi (the dispatcher's default) and --method umic-seq.
 # Requires: INPUT_DIR, OUTPUT_DIR, PROBE_FILE, UMI_LEN, UMI_LOC,
 #           MIN_PROBE_SCORE, ALN_THRESH, SIZE_THRESH, CLUSTER_STEPS,
 #           SAMPLE_SIZE, METHOD, UMI_FLANK5, UMI_FLANK3
 
 set -euo pipefail
+
+## RPI FASTQs with fewer reads than this are skipped. Step 03 (cutadapt)
+## writes one FASTQ for every RPI in the barcode FASTA, so RPIs that are not
+## in the library arrive here empty or with a few misassigned reads, and
+## neither UMI method can form a group from them. Keep this equal to
+## `_min_reads_for_umi` in the Snakefile (rpis_for), which applies the same
+## rule when it lists the samples.
+STEP04_MIN_READS=10
+
+## Write the samples step 04 will process to <tasks_file>, one
+## "barcode<TAB>fastq<TAB>name" line each. Files named *unclassified* are
+## ignored (as before); files with fewer than STEP04_MIN_READS reads are
+## skipped with a message. Sets _STEP04_NTASKS and _STEP04_NSKIPPED.
+_step04_list_tasks() {
+    local demux_base="$1" tasks="$2"
+    local barcode_dir bname fq fname nlines
+    local min_lines=$((STEP04_MIN_READS * 4))
+    _STEP04_NTASKS=0
+    _STEP04_NSKIPPED=0
+    for barcode_dir in "$demux_base"/*/; do
+        [ -d "$barcode_dir" ] || continue
+        bname=$(basename "$barcode_dir")
+        for fq in "$barcode_dir"/*.fastq; do
+            [ -f "$fq" ] || continue
+            fname=$(basename "$fq" .fastq)
+            [[ "$fname" == *"unclassified"* ]] && continue
+            # Only the first lines are read, so large files cost nothing.
+            nlines=$(head -n "$min_lines" "$fq" | wc -l)
+            if [ "$nlines" -lt "$min_lines" ]; then
+                echo "  Skipping $bname/$fname: $((nlines / 4)) read(s), fewer than $STEP04_MIN_READS (an RPI that is not in this library?)"
+                _STEP04_NSKIPPED=$((_STEP04_NSKIPPED + 1))
+                continue
+            fi
+            printf '%s\t%s\t%s\n' "$bname" "$fq" "$fname" >> "$tasks"
+            _STEP04_NTASKS=$((_STEP04_NTASKS + 1))
+        done
+    done
+}
+
+## Stop step 04 when the task list is empty. Returns 0 (after a warning) when
+## there were no FASTQs at all, as before; returns 1 when FASTQs exist but
+## every one of them was too small to process.
+_step04_no_tasks() {
+    local demux_base="$1" output_dir="$2"
+    if [ "$_STEP04_NSKIPPED" -gt 0 ]; then
+        echo "[Step 04] ERROR: every RPI FASTQ in $demux_base has fewer than $STEP04_MIN_READS reads; nothing to process." >&2
+        return 1
+    fi
+    echo "  WARNING: No input FASTQs found in $demux_base. Check --input path." >&2
+    echo "[Step 04] Done. Output in $output_dir/04_umi/"
+}
+
+## Called by a worker when the UMI tool failed for one sample (typically an
+## RPI with a few misassigned reads: "No UMIs extracted" / no UMI group of the
+## required size). Says so, removes the sample's partial output so that later
+## steps do not pick it up, and records the sample. The other samples go on.
+_step04_sample_failed() {
+    local bname="$1" fname="$2" odir="$3"
+    echo "  WARNING: $bname/$fname: no UMI bins (the UMI step failed for this sample; see the messages above). Sample skipped." >&2
+    rm -rf "$odir"
+    printf '%s/%s\n' "$bname" "$fname" >> "$_step04_FAILED_LIST"
+}
+
+## After all workers: report the samples that failed. Returns 1 only when
+## none of the <n_tasks> samples produced UMI bins.
+_step04_report_failures() {
+    local n_tasks="$1" n_failed=0
+    if [ -s "$_step04_FAILED_LIST" ]; then
+        n_failed=$(wc -l < "$_step04_FAILED_LIST")
+    fi
+    [ "$n_failed" -eq 0 ] && return 0
+    if [ "$n_failed" -ge "$n_tasks" ]; then
+        echo "[Step 04] ERROR: no UMI bins for any of the $n_tasks sample(s). Check the UMI settings (flanking sequences or probe) and that --rpi-fasta lists the RPIs used in this library." >&2
+        return 1
+    fi
+    echo "  WARNING: $n_failed of $n_tasks sample(s) gave no UMI bins and were skipped: $(sort "$_step04_FAILED_LIST" | tr '\n' ' ')" >&2
+}
 
 run_step_04() {
     local input_dir="$1"
@@ -44,29 +121,17 @@ run_step_04() {
         fi
 
         # Build task list: bname<TAB>fq<TAB>fname
-        local _tasks
+        local _tasks _failed
         _tasks=$(mktemp)
-        # shellcheck disable=SC2064  # We want $_tasks expanded now (mktemp path is unique per invocation)
-        trap "rm -f '$_tasks'" RETURN
-        local _step04_count=0
-        for barcode_dir in "$demux_base"/*/; do
-            [ -d "$barcode_dir" ] || continue
-            local bname
-            bname=$(basename "$barcode_dir")
-            for fq in "$barcode_dir"/*.fastq; do
-                [ -f "$fq" ] || continue
-                local fname
-                fname=$(basename "$fq" .fastq)
-                [[ "$fname" == *"unclassified"* ]] && continue
-                printf '%s\t%s\t%s\n' "$bname" "$fq" "$fname" >> "$_tasks"
-                _step04_count=$((_step04_count + 1))
-            done
-        done
+        _failed=$(mktemp)
+        # shellcheck disable=SC2064  # We want the mktemp paths expanded now (unique per invocation)
+        trap "rm -f '$_tasks' '$_failed'" RETURN
+        _step04_list_tasks "$demux_base" "$_tasks"
+        local _step04_count="$_STEP04_NTASKS"
 
         if [ "$_step04_count" -eq 0 ]; then
-            echo "  WARNING: No input FASTQs found in $demux_base. Check --input path." >&2
-            echo "[Step 04] Done. Output in $output_dir/04_umi/"
-            return 0
+            _step04_no_tasks "$demux_base" "$output_dir"
+            return
         fi
 
         # Parallelism across RPIs. UMI_PARALLEL_JOBS > 1 uses GNU parallel;
@@ -84,7 +149,7 @@ run_step_04() {
             local bname="$1" fq="$2" fname="$3"
             local odir="$_step04_OUTPUT_DIR/04_umi/$bname/$fname"
             echo "  Processing $bname / $fname ..."
-            LONGREAD_UMI_PATH="$_step04_LONGREAD_UMI_PATH" \
+            if ! LONGREAD_UMI_PATH="$_step04_LONGREAD_UMI_PATH" \
                 bash "$_step04_UMI_SCRIPT" \
                 -d "$fq" \
                 -o "$odir" \
@@ -92,7 +157,10 @@ run_step_04() {
                 -r "$_step04_UMI_FLANK3" \
                 -l "$_step04_UMI_LEN" \
                 -n "$_step04_SIZE_THRESH" \
-                -t "$_step04_THREADS_PER_JOB"
+                -t "$_step04_THREADS_PER_JOB"; then
+                _step04_sample_failed "$bname" "$fname" "$odir"
+                return 0
+            fi
             # UMIclusterfull hardlinks for step 05 (see original rationale)
             if [ -d "$odir/read_binning/bins" ]; then
                 rm -rf "$odir/UMIclusterfull"
@@ -118,7 +186,8 @@ run_step_04() {
         export _step04_UMI_LEN="$umi_len"
         export _step04_SIZE_THRESH="$size_thresh"
         export _step04_THREADS_PER_JOB="$_threads_per_job"
-        export -f _step04_process_one
+        export _step04_FAILED_LIST="$_failed"
+        export -f _step04_process_one _step04_sample_failed
 
         if [ "$_jobs" -gt 1 ] && command -v parallel >/dev/null 2>&1; then
             echo "  [parallel] $_jobs jobs × $_threads_per_job threads/job (UMI_PARALLEL_JOBS=$_jobs)"
@@ -130,6 +199,7 @@ run_step_04() {
                 _step04_process_one "$bname" "$fq" "$fname"
             done < "$_tasks"
         fi
+        _step04_report_failures "$_step04_count"
 
         # Summary: report bins per RPI from stats files
         for _rdir in "$output_dir"/04_umi/*/*; do
@@ -152,7 +222,7 @@ run_step_04() {
         return 0
     fi
 
-    # ---- umic-seq method (default) ----
+    # ---- umic-seq method ----
     echo "[Step 04] UMI extraction and clustering (method: $method) ..."
 
     # Prefer workspace source (UMIC-seq_L3Rseq/) over conda env copy,
@@ -175,29 +245,17 @@ run_step_04() {
     _probe_abs="$(cd "$(dirname "$probe_file")" && pwd)/$(basename "$probe_file")"
 
     # Build task list: bname<TAB>fq<TAB>fname
-    local _tasks_umic
+    local _tasks_umic _failed_umic
     _tasks_umic=$(mktemp)
-    # shellcheck disable=SC2064  # We want $_tasks_umic expanded now (mktemp path is unique per invocation)
-    trap "rm -f '$_tasks_umic'" RETURN
-    local _step04_umic_count=0
-    for barcode_dir in "$demux_base"/*/; do
-        [ -d "$barcode_dir" ] || continue
-        local bname
-        bname=$(basename "$barcode_dir")
-        for fq in "$barcode_dir"/*.fastq; do
-            [ -f "$fq" ] || continue
-            local fname
-            fname=$(basename "$fq" .fastq)
-            [[ "$fname" == *"unclassified"* ]] && continue
-            printf '%s\t%s\t%s\n' "$bname" "$fq" "$fname" >> "$_tasks_umic"
-            _step04_umic_count=$((_step04_umic_count + 1))
-        done
-    done
+    _failed_umic=$(mktemp)
+    # shellcheck disable=SC2064  # We want the mktemp paths expanded now (unique per invocation)
+    trap "rm -f '$_tasks_umic' '$_failed_umic'" RETURN
+    _step04_list_tasks "$demux_base" "$_tasks_umic"
+    local _step04_umic_count="$_STEP04_NTASKS"
 
     if [ "$_step04_umic_count" -eq 0 ]; then
-        echo "  WARNING: No input FASTQs found in $demux_base. Check --input path." >&2
-        echo "[Step 04] Done. Output in $output_dir/04_umi/"
-        return 0
+        _step04_no_tasks "$demux_base" "$output_dir"
+        return
     fi
 
     # Parallelism across RPIs. Same env var + semantics as longread-umi branch.
@@ -206,11 +264,12 @@ run_step_04() {
     local _threads_per_job=$(( _total_threads / _jobs ))
     (( _threads_per_job < 1 )) && _threads_per_job=1
 
-    _step04_umic_process_one() {
-        local bname="$1" fq="$2" fname="$3"
-        local odir="$_step04_UMIC_OUTPUT_DIR/04_umi/$bname/$fname"
-        echo "  Processing $bname / $fname ..."
-        mkdir -p "$odir"
+    # The three UMIC-seq stages for one sample. Returns 1 at the first stage
+    # that fails. The status of each `python ... | tee` is read from
+    # PIPESTATUS, so this works the same under `set -e`/pipefail (serial) and
+    # in the plain bash that GNU parallel starts (where neither is set).
+    _step04_umic_stages() {
+        local fq="$1" odir="$2"
 
         # NOTE: UMIC-seq argparse puts --threads at TOP level; it must come
         # BEFORE the subcommand name (UMIextract/clustertest/clusterfull).
@@ -221,6 +280,7 @@ run_step_04() {
             --umi_loc "$_step04_UMIC_UMI_LOC" --umi_len "$_step04_UMIC_UMI_LEN" \
             --min_probe_score "$_step04_UMIC_MIN_PROBE_SCORE" \
             2>&1 | tee "$odir/ExtractedUMIs.log"
+        [ "${PIPESTATUS[0]}" -eq 0 ] || return 1
 
         # cluster_steps is a "L R W" triple — keep unquoted (nargs=3)
         # shellcheck disable=SC2086
@@ -230,6 +290,7 @@ run_step_04() {
             --output "$odir/UMIclustertest" \
             --samplesize "$_step04_UMIC_SAMPLE_SIZE" \
             2>&1 | tee "$odir/UMIclustertest.log"
+        [ "${PIPESTATUS[0]}" -eq 0 ] || return 1
 
         python "$_step04_UMIC_PY" --threads "$_step04_UMIC_THREADS_PER_JOB" clusterfull \
             --input  "$odir/ExtractedUMIs.fasta" \
@@ -239,6 +300,18 @@ run_step_04() {
             --output "$odir/UMIclusterfull" \
             --stop_thresh 0 \
             2>&1 | tee "$odir/UMIclusterfull.log"
+        [ "${PIPESTATUS[0]}" -eq 0 ] || return 1
+    }
+
+    _step04_umic_process_one() {
+        local bname="$1" fq="$2" fname="$3"
+        local odir="$_step04_UMIC_OUTPUT_DIR/04_umi/$bname/$fname"
+        echo "  Processing $bname / $fname ..."
+        mkdir -p "$odir"
+        if ! _step04_umic_stages "$fq" "$odir"; then
+            _step04_sample_failed "$bname" "$fname" "$odir"
+        fi
+        return 0
     }
 
     export _step04_UMIC_OUTPUT_DIR="$output_dir"
@@ -252,7 +325,8 @@ run_step_04() {
     export _step04_UMIC_ALN_THRESH="$aln_thresh"
     export _step04_UMIC_SIZE_THRESH="$size_thresh"
     export _step04_UMIC_THREADS_PER_JOB="$_threads_per_job"
-    export -f _step04_umic_process_one
+    export _step04_FAILED_LIST="$_failed_umic"
+    export -f _step04_umic_process_one _step04_umic_stages _step04_sample_failed
 
     if [ "$_jobs" -gt 1 ] && command -v parallel >/dev/null 2>&1; then
         echo "  [parallel] $_jobs jobs × $_threads_per_job threads/job (UMI_PARALLEL_JOBS=$_jobs)"
@@ -264,6 +338,7 @@ run_step_04() {
             _step04_umic_process_one "$bname" "$fq" "$fname"
         done < "$_tasks_umic"
     fi
+    _step04_report_failures "$_step04_umic_count"
 
     # Summary: report bins per RPI for UMIC-seq
     for _rdir in "$output_dir"/04_umi/*/*; do

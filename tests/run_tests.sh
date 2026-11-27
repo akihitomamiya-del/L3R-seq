@@ -119,6 +119,7 @@ while [ $# -gt 0 ]; do
                 # Name aliases
                 preprocess)  RUN_TEST="1" ;;
                 negative)    RUN_TEST="1c" ;;
+                smallrpi)    RUN_TEST="1e" ;;
                 pipeline)    RUN_TEST="2" ;;
                 slam)        RUN_TEST="3" ;;
                 splice)      RUN_TEST="4" ;;
@@ -429,6 +430,59 @@ fi
 echo "  ⏱ Test 1d: $(( SECONDS - T_START ))s"
 echo ""
 fi  # should_run 1d
+
+# ---------------------------------------------------------------------------
+# Test 1e: step 04 with RPI files that are empty or too small
+# ---------------------------------------------------------------------------
+# Step 03 writes a FASTQ for every RPI in --rpi-fasta, so RPIs that are not in
+# the library reach step 04 empty or with a few misassigned reads. Step 04 must
+# skip them and go on (v1.2.1 stopped the whole run at the first one), with
+# both UMI methods. Also the only test that runs UMIC-seq on reads.
+
+if should_run 1e; then
+T_START=$SECONDS
+echo "[TEST 1e] Step 04: RPI files that are empty or too small"
+echo ""
+
+_u_dir="$OUTPUT_DIR/unused_rpi"
+_u_src="$DATA_DIR/demux/barcode01/barcode01_RPI_1.fastq"
+mkdir -p "$_u_dir/in/barcode01" "$_u_dir/bad/barcode01"
+cp "$_u_src" "$_u_dir/in/barcode01/"
+: > "$_u_dir/in/barcode01/barcode01_RPI_10.fastq"                 # no reads
+head -n 12 "$_u_src" > "$_u_dir/in/barcode01/barcode01_RPI_11.fastq"   # 3 reads
+head -n 48 "$_u_src" > "$_u_dir/in/barcode01/barcode01_RPI_12.fastq"   # 12 reads, no UMI group
+cp "$_u_dir/in/barcode01/barcode01_RPI_12.fastq" "$_u_dir/bad/barcode01/"
+_u_probe="$PIPELINE_DIR/resources/probes/RPI_probe_bottom_20nt.fasta"
+
+for _u_m in longread-umi umic-seq; do
+    _u_args=(--method "$_u_m")
+    [ "$_u_m" = "umic-seq" ] && _u_args+=(--probe "$_u_probe")
+    if "$PIPELINE_DIR/L3Rseq" umi --input "$_u_dir/in" --outdir "$_u_dir/$_u_m" "${_u_args[@]}" \
+        > "$_u_dir/$_u_m.log" 2>&1; then
+        pass "Step 04 ($_u_m) finishes when some RPI files are empty or too small"
+    else
+        fail "Step 04 ($_u_m) stopped on an empty or small RPI file (see $_u_dir/$_u_m.log)"
+    fi
+    check_exact "Step 04 ($_u_m): only the real sample has output" \
+        "$(ls "$_u_dir/$_u_m/04_umi/barcode01" 2>/dev/null | tr '\n' ' ')" "barcode01_RPI_1 "
+    check_exact "Step 04 ($_u_m): files under 10 reads are skipped before the UMI tool runs" \
+        "$(grep -c '^  Skipping barcode01/' "$_u_dir/$_u_m.log" || true)" "2"
+    check_exact "Step 04 ($_u_m): a sample without a UMI group is reported and skipped" \
+        "$(grep -c 'WARNING: barcode01/barcode01_RPI_12: no UMI bins' "$_u_dir/$_u_m.log" || true)" "1"
+    if "$PIPELINE_DIR/L3Rseq" umi --input "$_u_dir/bad" --outdir "$_u_dir/${_u_m}_bad" "${_u_args[@]}" \
+        > "$_u_dir/${_u_m}_bad.log" 2>&1; then
+        fail "Step 04 ($_u_m) should fail when no sample gives UMI bins"
+    else
+        pass "Step 04 ($_u_m) fails when no sample gives UMI bins"
+    fi
+done
+check_exact "Step 04 (longread-umi): UMI bins for barcode01_RPI_1" \
+    "$(find "$_u_dir/longread-umi/04_umi/barcode01/barcode01_RPI_1/UMIclusterfull" -name '*bins.fastq' | wc -l | tr -d ' ')" "115"
+check_exact "Step 04 (umic-seq): UMI bins for barcode01_RPI_1" \
+    "$(find "$_u_dir/umic-seq/04_umi/barcode01/barcode01_RPI_1/UMIclusterfull" -name '*bins.fastq' | wc -l | tr -d ' ')" "186"
+echo "  ⏱ Test 1e: $(( SECONDS - T_START ))s"
+echo ""
+fi  # should_run 1e
 
 # ---------------------------------------------------------------------------
 # Test 2: Steps 04-10 with CT pattern
@@ -1241,6 +1295,20 @@ else
     fail "Shell functions: $_sf_fail failed ($_sf_pass passed)"
     echo "$_sf_output" | grep '\[FAIL\]' | head -5
 fi
+
+# Python unit tests that import the tool scripts, so they need the tools' own
+# conda envs (the pytest suite in tests/python/ runs in l3rseq_py).
+for _ut in "UMIC-seq:test_umic_seq.py" "analysis:test_plot_umi_bins.py"; do
+    _ut_env="${_ut%%:*}"; _ut_file="${_ut#*:}"
+    conda activate "$_ut_env"
+    if _ut_out=$(cd "$SCRIPT_DIR" && python -B -m unittest "$_ut_file" 2>&1); then
+        pass "Unit tests $_ut_file ($_ut_env env): $(echo "$_ut_out" | grep -oE 'Ran [0-9]+ tests' | head -1)"
+    else
+        fail "Unit tests $_ut_file ($_ut_env env) failed"
+        echo "$_ut_out" | tail -5
+    fi
+    conda deactivate
+done
 echo "  ⏱ Test 9: $(( SECONDS - T_START ))s"
 echo ""
 fi  # should_run 9
