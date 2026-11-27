@@ -72,7 +72,7 @@ demux_drop_ambiguous: false
 umi_len:             15
 umi_flank5:          CTGAC
 umi_flank3:          TGGAATTCTCGGGTGCCAAGGC
-umi_size_thresh:     3
+umi_size_thresh:     3     # minimum reads per UMI group (both UMI methods)
 umi_cluster_steps:   "15 29 1"
 umi_sample_size:     50
 # UMIC-seq-only params (used when umi_method == umic-seq)

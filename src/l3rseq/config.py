@@ -52,7 +52,7 @@ YAML_TO_BASH: dict[str, str] = {
     "umi_loc": "DEFAULT_UMI_LOC",
     "umi_min_probe_score": "DEFAULT_MIN_PROBE_SCORE",
     "umi_aln_thresh": "DEFAULT_ALN_THRESH",
-    "umi_size_thresh": "DEFAULT_LONGREAD_SIZE_THRESH",
+    "umi_size_thresh": "DEFAULT_SIZE_THRESH",
     "umi_cluster_steps": "DEFAULT_CLUSTER_STEPS",
     "umi_sample_size": "DEFAULT_SAMPLE_SIZE",
     "umi_flank5": "DEFAULT_UMI_FLANK5",

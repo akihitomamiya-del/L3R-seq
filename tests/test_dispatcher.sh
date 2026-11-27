@@ -129,6 +129,70 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# run: inputs of later steps are checked before the first step starts
+# ---------------------------------------------------------------------------
+echo ""
+echo "--- run: up-front checks ---"
+
+_REPO="$SCRIPT_DIR/.."
+_PF_TMP=$(mktemp -d)
+mkdir -p "$_PF_TMP/in/barcode01"
+
+# <label> <text expected in the error> <run arguments...>
+# The run must fail with that message and must not have started (no output
+# folder, so steps 1-2 did not run first as they did up to v1.2.1).
+_pf_n=0
+_pf_check() {
+    local label="$1" want="$2"; shift 2
+    _pf_n=$((_pf_n + 1))
+    local out="$_PF_TMP/out_$_pf_n" msg rc=0
+    msg=$("$L3RSEQ" run --input "$_PF_TMP/in" --outdir "$out" "$@" 2>&1) || rc=$?
+    if [ "$rc" -eq 0 ]; then
+        fail "$label: exit 0"
+    elif ! grep -qF -- "$want" <<<"$msg"; then
+        fail "$label: message was '$(head -1 <<<"$msg")'"
+    elif [ -e "$out" ]; then
+        fail "$label: the run had already started (output folder exists)"
+    else
+        pass "$label"
+    fi
+}
+
+_RPI="$_REPO/resources/rpi_barcodes/RPI_Barcode_20nt.fasta"
+_REF="$_REPO/resources/references/test_gene.fasta"
+_pf_check "steps 1-10 without --rpi-fasta stop before step 1" \
+    "--rpi-fasta is required for step 3" --ref "$_REF"
+_pf_check "a missing --rpi-fasta file stops the run before step 1" \
+    "--rpi-fasta file not found" --rpi-fasta "$_PF_TMP/none.fasta" --ref "$_REF"
+_pf_check "steps 1-10 without --ref stop before step 1" \
+    "--ref is required for step 7" --rpi-fasta "$_RPI"
+_pf_check "a missing --ref file stops the run before step 1" \
+    "--ref file not found" --rpi-fasta "$_RPI" --ref "$_PF_TMP/none.fa"
+_pf_check "umic-seq without --probe stops before step 1" \
+    "--probe is required for step 4" --rpi-fasta "$_RPI" --ref "$_REF" --method umic-seq
+_pf_check "--prefilter without --ref is reported" \
+    "--ref is required for --prefilter" --rpi-fasta "$_RPI" --prefilter --stop-at 4
+_pf_check "--start-at must be a number" \
+    "must be step numbers" --start-at four
+_pf_check "--start-at after --stop-at is an error" \
+    "is after --stop-at" --start-at 7 --stop-at 4
+
+# Steps 1-2 need none of these files.
+if "$L3RSEQ" run --input "$_PF_TMP/in" --outdir "$_PF_TMP/out_ok" --stop-at 2 >/dev/null 2>&1 \
+    || [ -d "$_PF_TMP/out_ok" ]; then
+    pass "steps 1-2 start without --rpi-fasta, --ref or --probe"
+else
+    fail "steps 1-2 were stopped by a check that only later steps need"
+fi
+rm -rf "$_PF_TMP"
+
+if "$L3RSEQ" run --help 2>&1 | grep -q -- '--introns'; then
+    pass "run --help lists --introns"
+else
+    fail "run --help lists --introns"
+fi
+
+# ---------------------------------------------------------------------------
 # Summary
 # ---------------------------------------------------------------------------
 echo ""

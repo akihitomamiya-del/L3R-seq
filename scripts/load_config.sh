@@ -43,19 +43,20 @@ _fallback_defaults() {
     DEFAULT_DEMUX_MIN_OVERLAP=20
     DEFAULT_DEMUX_DROP_AMBIGUOUS=0
 
-    # Step 04 — UMI extraction (UMIC-seq method)
+    # Step 04 — UMI extraction (both methods)
     DEFAULT_UMI_LEN=15
+    DEFAULT_SIZE_THRESH=3          # minimum reads per UMI group
+
+    # Step 04 — UMIC-seq method only
     DEFAULT_UMI_LOC=down
     DEFAULT_MIN_PROBE_SCORE=33
     DEFAULT_ALN_THRESH=24
-    DEFAULT_SIZE_THRESH=3
     DEFAULT_CLUSTER_STEPS='15 29 1'
     DEFAULT_SAMPLE_SIZE=50
 
-    # Step 04 — UMI extraction (longread-umi method, default)
+    # Step 04 — longread-umi method only (the default method)
     DEFAULT_UMI_FLANK5=CTGAC
     DEFAULT_UMI_FLANK3=TGGAATTCTCGGGTGCCAAGGC
-    DEFAULT_LONGREAD_SIZE_THRESH=3
 
     # Step 05 — consensus (racon)
     DEFAULT_CONSENSUS_ROUNDS=4

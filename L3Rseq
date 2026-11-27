@@ -401,11 +401,6 @@ cmd_umi() {
         echo "ERROR: --probe is required for --method umic-seq" >&2; return 1
     fi
 
-    # Use longread-umi default size threshold if not explicitly overridden
-    if [ "$method" = "longread-umi" ] && [ "$size_thresh" = "$DEFAULT_SIZE_THRESH" ]; then
-        size_thresh="$DEFAULT_LONGREAD_SIZE_THRESH"
-    fi
-
     # Activate appropriate conda environment based on method
     if [ "$method" = "longread-umi" ]; then
         UMI_PARALLEL_JOBS="$umi_parallel_jobs" \
@@ -881,6 +876,9 @@ Reference & annotation:
   --var <file>            Variant file for tail correction (auto-detected from step 08)
   --blast-db <path>       BLAST DB prefix for translocation detection (step 09)
   --blast-db2 <path>      BLAST DB prefix for cDNA annotation (step 09)
+  --introns <spec>        Introns for the splice check (step 09): a BED or
+                          GFF3/GTF file, or "start-end[,start-end...]" on the
+                          reference (0-based, end-exclusive, as in BED)
 
 UMI & editing:
   --method <str>          UMI method: longread-umi (default) or umic-seq
@@ -905,8 +903,12 @@ Pipeline control:
                           Output is byte-identical to serial. Also accepts env
                           var UMI_PARALLEL_JOBS=N.
 
-Adapter/target sequences default to config.sh values. Override per-step
-with individual subcommands (L3Rseq trim --adapter-fwd, etc.).
+Step settings that have no flag here (adapters, UMI group size, mapping
+preset, racon and LoFreq options, ...) come from built-in defaults. Change
+them with a YAML file, given before the subcommand:
+  L3Rseq --config-file my_config.yaml run ...     (template: config.yaml)
+or run the steps one by one with the individual subcommands, which have
+their own flags (L3Rseq trim --adapter-fwd, L3Rseq umi --size-thresh, ...).
 RUNHELP
                 return 0 ;;
             *)                    echo "Unknown option: $1" >&2; return 1 ;;
@@ -920,6 +922,33 @@ RUNHELP
     esac
     [ "$umi_parallel_jobs" -lt 1 ] && { echo "ERROR: --umi-parallel-jobs must be >= 1" >&2; return 1; }
     validate_introns "$introns" || return 1
+    case "$start_at$stop_at" in
+        ''|*[!0-9]*) echo "ERROR: --start-at and --stop-at must be step numbers (got: '$start_at', '$stop_at')" >&2; return 1 ;;
+    esac
+    [ "$start_at" -gt "$stop_at" ] && { echo "ERROR: --start-at ($start_at) is after --stop-at ($stop_at)" >&2; return 1; }
+
+    # Check the files each requested step needs before any step runs, so that
+    # a missing --rpi-fasta, --probe or --ref stops the run at once and not
+    # after the earlier steps have finished. (The steps check again below.)
+    _run_has_step() { [ "$start_at" -le "$1" ] && [ "$stop_at" -ge "$1" ]; }
+    if _run_has_step 3; then
+        [ -z "$rpi_fasta" ] && { echo "ERROR: --rpi-fasta is required for step 3" >&2; return 1; }
+        [ ! -f "$rpi_fasta" ] && { echo "ERROR: --rpi-fasta file not found: $rpi_fasta" >&2; return 1; }
+    fi
+    if [ "$prefilter" -eq 1 ] && [ "$start_at" -le 3 ] && [ "$stop_at" -ge 4 ] && [ -z "$ref_file" ]; then
+        echo "ERROR: --ref is required for --prefilter" >&2; return 1
+    fi
+    if _run_has_step 4 && [ "$method" = "umic-seq" ]; then
+        [ -z "$probe_file" ] && { echo "ERROR: --probe is required for step 4 with --method umic-seq" >&2; return 1; }
+        [ ! -f "$probe_file" ] && { echo "ERROR: --probe file not found: $probe_file" >&2; return 1; }
+    fi
+    local _need_ref
+    for _need_ref in 7 8 9; do
+        _run_has_step "$_need_ref" || continue
+        [ -z "$ref_file" ] && { echo "ERROR: --ref is required for step $_need_ref" >&2; return 1; }
+        [ ! -f "$ref_file" ] && { echo "ERROR: --ref file not found: $ref_file" >&2; return 1; }
+        break
+    done
 
     # Export verbose flag for child scripts (consensus_racon, umi_binning_single)
     export L3RSEQ_VERBOSE="$verbose"
@@ -1042,9 +1071,6 @@ RUNHELP
             umi_input="$output_dir/filter"
         fi
         local run_size_thresh="$DEFAULT_SIZE_THRESH"
-        if [ "$method" = "longread-umi" ]; then
-            run_size_thresh="$DEFAULT_LONGREAD_SIZE_THRESH"
-        fi
         if [ "$method" = "longread-umi" ]; then
             UMI_PARALLEL_JOBS="$umi_parallel_jobs" \
                 _conda_run "$ENV_LONGREAD_UMI" "04_umi.sh" run_step_04 "$umi_input" "$output_dir" "$probe_file" \

@@ -119,6 +119,15 @@ class TestEmitBashStructure:
         assert "DEFAULT_" not in block
         assert "YAML_UNRELATED_KEY" not in block
 
+    def test_size_thresh_is_one_setting_for_both_umi_methods(self) -> None:
+        """`umi_size_thresh` must reach the variable both UMI methods read.
+
+        Up to v1.2.1 it was mapped to a longread-umi-only variable, so
+        `L3Rseq run --method umic-seq` ignored the YAML value.
+        """
+        env = _eval_bash(emit_bash({"umi_size_thresh": 4}))
+        assert env == {"DEFAULT_SIZE_THRESH": "4"}
+
     def test_threads_block_flattened(self) -> None:
         cfg = {"threads": {"umi": 4, "consensus": 8}}
         block = emit_bash(cfg)
