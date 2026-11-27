@@ -163,6 +163,15 @@ for env in longread_umi UMIC-seq; do
     fi
 done
 
+# The LoFreq env's bcftools version is pinned in the Dockerfile (in both the
+# `mamba create` and the `mamba install lofreq` command). Up to v1.2.1 the pin
+# was only in the first one and fresh builds drifted from 1.21 to 1.24.
+BCF_VER=$(docker run --rm "$IMAGE" /opt/miniforge/envs/LoFreq/bin/bcftools --version 2>/dev/null | head -1)
+case "$BCF_VER" in
+    "bcftools 1.24"|"bcftools 1.24."*) pass "bcftools pin holds (LoFreq): $BCF_VER" ;;
+    *) fail "bcftools in the LoFreq env is '$BCF_VER', expected 1.24 (see the Dockerfile pin)" ;;
+esac
+
 for check in "${TOOL_CHECKS[@]}"; do
     env="${check%%:*}"
     cmd="${check#*:}"

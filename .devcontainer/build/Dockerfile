@@ -155,13 +155,22 @@ RUN bash -c "source activate NanoporeMap \
 # LoFreq conda environment
 # lofreq 2.1.5 may lack an arm64 bioconda build; fall back to
 # pip install (builds from source via htslib bundled in the wheel).
+#
+# bcftools is named in BOTH commands. A version given only to `mamba create`
+# is not kept by the later `mamba install lofreq`: the old `bcftools=1.21`
+# became 1.24 (htslib 1.24) on fresh builds, while the v1.2.1 image has 1.21
+# (htslib 1.23.1). 1.24 is the version the step-08 checks were run with
+# (tests/test_docker_image.sh). The last two commands stop the build if the
+# pin did not hold or lofreq is missing.
 # ============================================================
 RUN mamba create -y -n LoFreq -c conda-forge -c bioconda \
-    bcftools=1.21 \
+    bcftools=1.24 \
     python=3.12 \
-    && (mamba install -y -n LoFreq -c conda-forge -c bioconda lofreq=2.1.5 \
+    && (mamba install -y -n LoFreq -c conda-forge -c bioconda lofreq=2.1.5 bcftools=1.24 \
         || /opt/miniforge/envs/LoFreq/bin/pip install lofreq) \
-    && mamba clean -afy
+    && mamba clean -afy \
+    && /opt/miniforge/envs/LoFreq/bin/bcftools --version | head -1 | grep -qx 'bcftools 1\.24\(\.[0-9]*\)\?' \
+    && /opt/miniforge/envs/LoFreq/bin/lofreq version
 
 # ============================================================
 # Entrez conda environment
