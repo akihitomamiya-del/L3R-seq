@@ -87,8 +87,18 @@ run_step_05() {
                 find "$_cons_dir" -mindepth 1 -maxdepth 1 -type d -exec rm -rf {} +
             fi
 
-            # Mark complete AFTER cleanup — this is the resume marker.
-            touch "$_cons_dir/.done"
+            # Mark complete AFTER cleanup — this is the resume marker. Not when
+            # there were bins but no consensus sequence came out (racon failed
+            # for every bin, e.g. a wrong consensus_racon_args): the sample
+            # must be redone on the next run, and `L3Rseq run` keeps its bins.
+            local _n_bins _n_cons
+            _n_bins=$(find "$cluster_dir" -name '*bins.fastq' 2>/dev/null | wc -l)
+            _n_cons=$(cat "$_cons_dir"/consensus_*.fa 2>/dev/null | grep -c '^>' || true)
+            if [ "$_n_bins" -gt 0 ] && [ "${_n_cons:-0}" -eq 0 ]; then
+                echo "  WARNING: $bname/$rpi_name: no consensus sequence from $_n_bins UMI bin(s); not marked complete" >&2
+            else
+                touch "$_cons_dir/.done"
+            fi
 
         done
     done

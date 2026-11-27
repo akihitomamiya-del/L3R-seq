@@ -66,7 +66,14 @@ if [ -n "$CONFIG_FILE" ]; then
         echo "ERROR: --config-file: $CONFIG_FILE not found" >&2
         exit 1
     fi
-    eval "$(l3rseq_load_config "$CONFIG_FILE")"
+    # A file given with --config-file must load. (It used to print a warning
+    # and go on with the built-in defaults: test-gene primers, pattern CT.)
+    if ! _cfg_assignments="$(l3rseq_load_config "$CONFIG_FILE")"; then
+        echo "ERROR: --config-file: $CONFIG_FILE could not be read (see the message above)" >&2
+        exit 1
+    fi
+    eval "$_cfg_assignments"
+    unset _cfg_assignments
 fi
 
 # ---------------------------------------------------------------------------
@@ -968,10 +975,15 @@ RUNHELP
             [ -d "$_d" ] || continue
             local _dname
             _dname="$(basename "$_d")"
+            _linked=1
+            # Link only the steps BEFORE --start-at: those are this run's
+            # input. Up to v1.2.1 every step folder was linked, so the steps
+            # this run performs wrote their results through the links, into
+            # the earlier run's folders, and overwrote them.
+            [ "$((10#${_dname%%_*}))" -lt "$start_at" ] || continue
             if [ ! -e "$output_dir/$_dname" ]; then
                 ln -sf "$_abs_input/$_dname" "$output_dir/$_dname"
             fi
-            _linked=1
         done
 
         # No step subdirs found → symlink --input as the expected previous-step output
@@ -1071,14 +1083,16 @@ RUNHELP
             umi_input="$output_dir/filter"
         fi
         local run_size_thresh="$DEFAULT_SIZE_THRESH"
+        # THREADS: step 04 divides it among the --umi-parallel-jobs workers.
+        # (It was never set, so step 04 used every CPU whatever --threads said.)
         if [ "$method" = "longread-umi" ]; then
-            UMI_PARALLEL_JOBS="$umi_parallel_jobs" \
+            THREADS="$threads" UMI_PARALLEL_JOBS="$umi_parallel_jobs" \
                 _conda_run "$ENV_LONGREAD_UMI" "04_umi.sh" run_step_04 "$umi_input" "$output_dir" "$probe_file" \
                 "$DEFAULT_UMI_LEN" "$DEFAULT_UMI_LOC" "$DEFAULT_MIN_PROBE_SCORE" \
                 "$DEFAULT_ALN_THRESH" "$run_size_thresh" "$DEFAULT_CLUSTER_STEPS" \
                 "$DEFAULT_SAMPLE_SIZE" "$method" "$umi_flank5" "$umi_flank3"
         else
-            UMI_PARALLEL_JOBS="$umi_parallel_jobs" \
+            THREADS="$threads" UMI_PARALLEL_JOBS="$umi_parallel_jobs" \
                 _conda_run "$ENV_UMIC" "04_umi.sh" run_step_04 "$umi_input" "$output_dir" "$probe_file" \
                 "$DEFAULT_UMI_LEN" "$DEFAULT_UMI_LOC" "$DEFAULT_MIN_PROBE_SCORE" \
                 "$DEFAULT_ALN_THRESH" "$run_size_thresh" "$DEFAULT_CLUSTER_STEPS" \
@@ -1091,10 +1105,14 @@ RUNHELP
         _conda_run "$ENV_LONGREAD_UMI" "05_consensus.sh" run_step_05 "$output_dir/04_umi" "$output_dir" "$threads" \
             "$DEFAULT_CONSENSUS_ROUNDS" "$DEFAULT_CONSENSUS_PRESET" "$keep_intermediates" \
             "${DEFAULT_CONSENSUS_RACON_ARGS:-}"
-        # Cleanup step 04: bin FASTQs and UMI refs no longer needed after consensus
-        if [ "$keep_intermediates" -eq 0 ]; then
+        # Cleanup step 04: bin FASTQs and UMI refs no longer needed after consensus.
+        # Not when 04_umi is a link to another run's folder (--start-at 5): that
+        # data is not this run's to delete. And only for samples whose consensus
+        # is complete (.done), so a failed sample keeps its bins for a re-run.
+        if [ "$keep_intermediates" -eq 0 ] && [ ! -L "$output_dir/04_umi" ]; then
             for _rpi_dir in "$output_dir"/04_umi/*/*; do
                 [ -d "$_rpi_dir" ] || continue
+                [ -f "$output_dir/05_consensus/$(basename "$(dirname "$_rpi_dir")")/$(basename "$_rpi_dir")/.done" ] || continue
                 rm -rf "$_rpi_dir/umi_ref" "$_rpi_dir/trim"
                 rm -rf "$_rpi_dir/read_binning/bins" "$_rpi_dir/UMIclusterfull"
             done

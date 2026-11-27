@@ -70,6 +70,18 @@ _step04_sample_failed() {
     printf '%s/%s\n' "$bname" "$fname" >> "$_step04_FAILED_LIST"
 }
 
+## Called by a worker before it processes one sample. Removes what an earlier
+## run left for this sample: old bins (the UMI tools add to the folder, so
+## bins of a previous input stayed and were counted as molecules) and the
+## step-05 "done" marker (so that step 05 builds the consensus from the new
+## bins and does not skip the sample as "already complete").
+_step04_fresh_sample() {
+    local bname="$1" fname="$2" odir="$3"
+    rm -rf "$odir"
+    # $odir is <outdir>/04_umi/<barcode>/<sample>
+    rm -f "${odir%/04_umi/*}/05_consensus/$bname/$fname/.done"
+}
+
 ## After all workers: report the samples that failed. Returns 1 only when
 ## none of the <n_tasks> samples produced UMI bins.
 _step04_report_failures() {
@@ -149,6 +161,7 @@ run_step_04() {
             local bname="$1" fq="$2" fname="$3"
             local odir="$_step04_OUTPUT_DIR/04_umi/$bname/$fname"
             echo "  Processing $bname / $fname ..."
+            _step04_fresh_sample "$bname" "$fname" "$odir"
             if ! LONGREAD_UMI_PATH="$_step04_LONGREAD_UMI_PATH" \
                 bash "$_step04_UMI_SCRIPT" \
                 -d "$fq" \
@@ -187,7 +200,7 @@ run_step_04() {
         export _step04_SIZE_THRESH="$size_thresh"
         export _step04_THREADS_PER_JOB="$_threads_per_job"
         export _step04_FAILED_LIST="$_failed"
-        export -f _step04_process_one _step04_sample_failed
+        export -f _step04_process_one _step04_sample_failed _step04_fresh_sample
 
         if [ "$_jobs" -gt 1 ] && command -v parallel >/dev/null 2>&1; then
             echo "  [parallel] $_jobs jobs × $_threads_per_job threads/job (UMI_PARALLEL_JOBS=$_jobs)"
@@ -307,6 +320,7 @@ run_step_04() {
         local bname="$1" fq="$2" fname="$3"
         local odir="$_step04_UMIC_OUTPUT_DIR/04_umi/$bname/$fname"
         echo "  Processing $bname / $fname ..."
+        _step04_fresh_sample "$bname" "$fname" "$odir"
         mkdir -p "$odir"
         if ! _step04_umic_stages "$fq" "$odir"; then
             _step04_sample_failed "$bname" "$fname" "$odir"
@@ -326,7 +340,7 @@ run_step_04() {
     export _step04_UMIC_SIZE_THRESH="$size_thresh"
     export _step04_UMIC_THREADS_PER_JOB="$_threads_per_job"
     export _step04_FAILED_LIST="$_failed_umic"
-    export -f _step04_umic_process_one _step04_umic_stages _step04_sample_failed
+    export -f _step04_umic_process_one _step04_umic_stages _step04_sample_failed _step04_fresh_sample
 
     if [ "$_jobs" -gt 1 ] && command -v parallel >/dev/null 2>&1; then
         echo "  [parallel] $_jobs jobs × $_threads_per_job threads/job (UMI_PARALLEL_JOBS=$_jobs)"
