@@ -70,7 +70,7 @@ The bare command above runs the pipeline on the bundled test fixtures (a quick w
 
 `config.yaml` is the single source of truth — every step parameter (input/output dirs, reference, RPI fasta, UMI method, thresholds) lives there. Override at the command line with `--config key=value`. See [`config.yaml`](config.yaml) in the repo root for the full schema with comments, and [Development](docs/development.md#running-the-pipeline-with-snakemake) for per-experiment YAMLs.
 
-Outputs land in `<output_dir>/01_concat/` through `<output_dir>/10_csv/`. Gene-level counting (step 11) is an optional [post-analysis](#post-analysis) step invoked separately. Snakemake automatically resumes if interrupted — the same command picks up where it left off.
+Outputs land in `<output_dir>/01_concat/` through `<output_dir>/10_csv/`. Gene-level counting (step 11) is an optional [post-analysis](#post-analysis) step: set `regions:` in the config to run it in the same workflow, or run `L3Rseq count` afterwards. Snakemake automatically resumes if interrupted — the same command picks up where it left off.
 
 ### Alternative: Bash dispatcher
 
@@ -96,11 +96,17 @@ This runs the core pipeline (steps 01–10). Use `--start-at` and `--stop-at` to
 --umi-parallel-jobs 8     # run 8 RPIs concurrently in step 04 (default: 1 = serial)
 ```
 
-**Performance notes.** Both paths produce the same outputs.
+**The two paths.** For the same samples both give the same corrected BAMs, CSV files and gene counts (checked by `tests/run_tests_snake.sh`). They differ in a few things around that:
+
+- Only `L3Rseq run` writes `pipeline_summary.tsv` and a run log, cleans and indexes the reference (or stages a copy when it is read-only), and accepts any barcode-folder and RPI names. Snakemake needs folders named `barcode<number>` and RPI names `RPI_<number>`.
+- Right-clip BLAST (step 09): `L3Rseq run` uses the databases in `resources/blast/` when they have been built (see [BLAST databases](docs/adaptation.md#blast-databases)); Snakemake uses BLAST only when `blast_db` is set in the config. Step 09 prints a warning when BLAST is off.
+- Both skip RPI files with fewer than 10 reads at step 04.
+
+**Performance notes.**
 
 - **Snakemake** wins on larger jobs — DAG parallelism runs different stages concurrently for different RPIs. Has per-rule overhead (~1-2s per rule for conda activation + tmp staging) which can dominate on very small datasets (<20 RPIs, fast amplicon refs). On amplicon-scale data with few samples, the bash dispatcher with `--umi-parallel-jobs N` may finish in less wall time. On genome-wide refs or 30+ RPIs, snakemake's DAG parallelism dominates.
 - **Bash dispatcher** `--umi-parallel-jobs N` only parallelizes step 04. Stages 05-10 still iterate RPIs serially within each step (though tools like racon/minimap2 use multiple threads internally).
-- The devcontainer also mounts a fast `/runs` Docker volume at `/workspace/runs` so pipeline outputs avoid the slow Windows-host bind on WSL2. Combining ext4 + RPI parallelism gave ~30× end-to-end speedup vs the 9P baseline on LibCheck. Details in [docs/pipeline_speed_investigation.md](docs/pipeline_speed_investigation.md).
+- The devcontainer also mounts a fast `/runs` Docker volume (linked as `/workspace/runs`) so pipeline outputs avoid the slow Windows-host bind on WSL2. Combining ext4 + RPI parallelism gave ~30× end-to-end speedup vs the 9P baseline on LibCheck. Details in [docs/pipeline_speed_investigation.md](docs/pipeline_speed_investigation.md).
 
 To override per-step defaults from a YAML file when using the bash dispatcher, pass the global `--config-file` flag before the subcommand: `L3Rseq --config-file my.yaml run ...`.
 
@@ -155,7 +161,7 @@ graph TD
 
 ```
 01 concat     Concatenate per-barcode FASTQ files
-02 trim       3-pass adapter trimming (cutadapt)
+02 trim       Read filter by adapter structure, and orientation (cutadapt, 3 passes; no bases are removed)
 03 demux      RPI barcode demultiplexing (cutadapt)
    filter     Optional: retain only on-target reads by rough mapping
 04 umi        UMI extraction and read grouping
@@ -181,7 +187,7 @@ L3Rseq regions --gff annotation.gff3 --output regions.tsv
 L3Rseq count   --input results/ --outdir results/ --regions regions.tsv
 ```
 
-Output goes to `results/11_count/`. Both commands are Python-backed (`src/l3rseq/`, `l3rseq_py` conda env) and pysam-accelerated.
+Output goes to `results/11_count/`. `count` runs in Python (`src/l3rseq/count.py`, pysam, `l3rseq_py` conda env); `regions` is a shell/awk script.
 
 ## Key features
 
@@ -192,7 +198,7 @@ Output goes to `results/11_count/`. Both commands are Python-backed (`src/l3rseq
 - **Gene-level counting** -- qPCR-style molecule counting with isoform discovery and housekeeping normalization
 - **Built-in viewer** -- browser-based [IGV.js alignment viewer](docs/adaptation.md#alignment-viewer) with SAM tag sorting/coloring
 - **Noise separation** -- per-read noise count distinguishes editing from residual sequencing errors
-- **Flexible entry** -- enter at any step with `--start-at` / `--stop-at`; re-runs skip completed samples
+- **Flexible entry** -- enter at any step with `--start-at` / `--stop-at`; with Snakemake, a re-run skips what is already complete
 - **Parallel execution** -- Snakemake DAG parallelism (recommended) or bash `--umi-parallel-jobs N` for step-04 RPI-level concurrency
 
 ## Output
@@ -201,9 +207,10 @@ The main output is in `10_csv/`:
 
 | File | Contents |
 |---|---|
-| `{barcode}_{RPI}.csv` | One row per original RNA molecule (3' end position, tail length/sequence, editing count, noise count, all variants) |
-| `{barcode}_{RPI}_quality_report.txt` | Aggregate quality metrics, substitution types, splicing efficiency |
-| `pipeline_summary.tsv` | Per-step read counts for QC |
+| `{barcode}_{barcode}_RPI_{n}.csv` (e.g. `barcode01_barcode01_RPI_1.csv`) | One row per original RNA molecule (3' end position, tail length/sequence, editing count, noise count, all variants). The first 11 columns are the SAM fields; the tag columns keep their SAM form (`3E:i:702`, `EC:i:5`, `VR:Z:...`) |
+| `{barcode}_{barcode}_RPI_{n}_quality_report.txt` | Aggregate quality metrics, substitution types, splicing efficiency |
+
+`pipeline_summary.tsv` (per-step read counts for QC) is written to the output folder itself, by `L3Rseq run` only.
 
 ## SAM tags
 
@@ -218,11 +225,12 @@ Step 09 annotates each read with custom SAM tags, visible in the viewer and expo
 | 3E | 3' end position on reference |
 | RC | Remaining right-clip length after correction |
 | RS | Remaining right-clip sequence (e.g., poly(A) tail) |
-| TL | Translocation flag (0 = normal, 1 = BLAST hit) |
+| TL | Translocation flag (1 = the right clip hits the organelle BLAST database; 0 otherwise, also when no BLAST database is available) |
 | SJ | Splice junction pattern (S/R/- per intron) |
 | SI | Splice index (count of spliced introns) |
 | IR | Intron retention count (count of retained introns) |
-| DS | Double-sorter key (combined sort value for two-axis sorting in the viewer) |
+| DS | Double-sorter key (3' end x 10000 + tail length; for two-axis sorting in the viewer). Not in the BAM for reads ending beyond position ~214,748, but always in the CSV |
+| mL | Matched length: reference span of the alignment after correction (M + D + N) |
 
 ## Docker usage
 
@@ -280,7 +288,7 @@ docker compose run l3rseq L3Rseq run \
   - On Linux, including Docker Engine installed directly inside WSL2, it is required unless your uid is 1000. Without it, the container runs as its built-in user (uid 1000) and cannot write to your output folder.
   - Docker Desktop (macOS; Windows with WSL2) handles file ownership for shared folders itself, so there the flag is not required.
 - **Output folder:** create it before `docker run`. On Linux, a folder that Docker creates for you is owned by root, and the pipeline cannot write to it.
-- **Input folder:** one sub-folder per native barcode containing `*.fastq.gz` files, plus the reference FASTA and the RPI barcode FASTA at the top level. List only the RPIs used in your library: an unused RPI gives an empty per-RPI file, which currently stops step 04.
+- **Input folder:** one sub-folder per native barcode containing `*.fastq.gz` files, plus the reference FASTA and the RPI barcode FASTA at the top level. RPIs that are not in your library are skipped at step 04 (their per-RPI files have fewer than 10 reads). Listing only the RPIs you used is still better: it keeps a handful of misassigned reads from turning into small spurious samples.
 - **Reference:** no index (`.fai`) is needed. The input folder is mounted read-only, so if the reference needs an index or a fix (e.g. Windows line endings), L3Rseq makes a copy in `reference/` inside the output folder and uses that; your file is not changed.
 
 ## Documentation

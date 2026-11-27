@@ -61,34 +61,37 @@ In Codespaces or VS Code Remote, check the Ports tab for port 8080 forwarding.
 **Symptom**: `racon` crashes with `Illegal instruction (core dumped)` on Macs
 with Apple Silicon (M1/M2/M3).
 
-**Cause**: The pre-built racon binary uses x86_64 instructions that are
-incompatible with ARM under emulation.
+**Cause**: An image built before v1.0.4, or built locally in a way that
+compiled racon for the build machine's CPU. The published image is
+multi-architecture, and its arm64 racon is built from source with baseline
+ARMv8 flags.
 
-**Solution**: Rebuild the Docker image with explicit platform targeting:
+**Solution**: Pull the current image (`docker pull
+ghcr.io/akihitomamiya-del/l3rseq:latest`). To build it yourself, run from the
+repository root:
 
 ```bash
-docker build --platform linux/amd64 -t l3rseq .
+docker build -f .devcontainer/build/Dockerfile -t l3rseq .
 ```
-
-Or use a native ARM build of racon if available in your conda channels.
 
 ---
 
 ## BLAST database setup
 
-**Symptom**: Step 09 skips BLAST or reports `BLAST database not found`.
+**Symptom**: Step 09 prints `WARNING: BLAST search of right clips is OFF`,
+every read has `TL:i:0`, and there is no `*_chimeric_rightclip.sam`.
 
-**Cause**: Large BLAST databases (TAIR10) are not in the repo -- build locally.
+**Cause**: The BLAST databases are not in the repository or the image; they
+are built locally.
 
-**Solution**:
+**Solution** (no conda environment is needed; `makeblastdb` is on the PATH):
 
 ```bash
-# From TAIR10 (requires Entrez env)
-conda activate Entrez && bash scripts/setup_blast_db.sh
+# Arabidopsis TAIR10 (downloads; not possible behind the Claude Code Sandbox firewall)
+bash scripts/setup_blast_db.sh
 
-# From a custom genome FASTA
-conda activate longread_umi
-makeblastdb -in my_genome.fasta -dbtype nucl -out resources/blast/mydb/mydb_db
+# Your own sequences
+bash scripts/setup_blast_db.sh --organelle-fasta my_mtDNA.fa --transcriptome-fasta my_cDNA.fa
 ```
 
 Pass `--blast-db resources/blast/mydb/mydb_db` to `L3Rseq run` or `L3Rseq correct`.
@@ -106,7 +109,8 @@ the barcode/RPI hierarchy created by steps 01-03.
 
 **Solution**:
 
-1. Verify input structure: `<outdir>/03_demux_all/<barcode>/<RPI>/reads.fastq.gz`
+1. Verify the step-03 output: `<outdir>/03_demux/<barcode>/<barcode>_RPI_<n>.fastq`
+   (`03_demux_all/` exists only after the RPI filter of the scripts in `examples/`)
 2. Check the RPI barcode file matches your library prep
 3. For re-runs, `rm -rf runs/MyRun` first -- leftover `03_demux_all/` breaks
    RPI filtering

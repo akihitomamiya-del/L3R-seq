@@ -509,7 +509,7 @@ Puppeteer-based headless screenshot tool for automated viewer verification.
 ### `tests/run_tests.sh` (1417 lines) — master suite
 Full pipeline on synthetic data: steps 01–10, both CT and CT,AG editing
 patterns, SLAM-seq, splice discovery, BLAST chimera detection, walk
-correction, viewer API checks. **156 checks, ~45s.**
+correction, viewer API checks. **199 checks, ~70s.**
 Flags: `--skip-preprocess`, `--quick`, `--no-viewer`, `--test <N|NAME>`.
 
 ### `tests/test_shell_functions.sh` (~310 lines)
@@ -539,7 +539,7 @@ preservation, spaces in paths.
 
 ### `igv_viewer/test_buttons.js` (353 lines)
 Puppeteer DOM tests for the alignment viewer: dataset loading, track toggles,
-display modes, sorting, coloring, dataset switching. **46 checks.**
+display modes, sorting, coloring, dataset switching. **94 checks.**
 
 ### `igv_viewer/test_stress.js` (339 lines)
 Scale stress tests: track cap enforcement, barcode group toggle, all view modes

@@ -17,7 +17,7 @@
 #                           splice=4, blast=5, viewer=6, plots=7, counting=8,
 #                           shell=9, dispatcher=dispatcher
 #
-# Timing reference (108 checks, all steps 01-10):
+# Timing reference (199 checks, all steps 01-10):
 #
 #   Codespaces 4-core (AMD EPYC 7763, 4 vCPU / 32 GB RAM):
 #     Full run:  ~90s

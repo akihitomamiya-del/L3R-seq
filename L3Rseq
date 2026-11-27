@@ -99,7 +99,7 @@ Usage: L3Rseq <subcommand> [options]
 
 Subcommands (preprocessing -- optional):
   concat       Concatenate per-barcode fastq.gz files
-  trim         3-pass adapter trimming
+  trim         Filter reads by adapter structure and orient them (3 cutadapt passes)
   demux        RPI barcode demultiplexing
 
 Subcommand (optional utility):
@@ -116,7 +116,7 @@ Subcommands (core pipeline):
 
 Analysis:
   regions          Prepare gene regions from GFF, BED, or coordinates
-  count            Gene-level read counting from mapped BAMs
+  count            Gene-level read counting (corrected BAMs of step 09, else step 07)
 
 Utility:
   discover-introns  Discover candidate intron positions from mapped reads
@@ -900,7 +900,7 @@ UMI & editing:
 Pipeline control:
   --start-at <n>          Start at step n (default: 1)
   --stop-at <n>           Stop after step n (default: 10)
-  --threads <n>           Threads for consensus/correction (default: all CPUs)
+  --threads <n>           Threads for steps 04 and 05 (default: all CPUs)
   --prefilter             Run optional filter step between demux and UMI
   --keep-intermediates    Keep all intermediate files (default: clean up)
   --verbose               Show full tool diagnostic output (minimap2, racon, bwa, etc.)

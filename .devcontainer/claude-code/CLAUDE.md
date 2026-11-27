@@ -359,9 +359,9 @@ clustering, custom SAM-tag IGV visualization, BLAST for sequence ID.
 ## Running tests
 
 ```bash
-bash tests/run_tests.sh                    # Full suite (156 checks, ~45s)
+bash tests/run_tests.sh                    # Full suite (199 checks, ~70s)
 bash tests/run_tests.sh --skip-preprocess  # Steps 04-10 only (~30s)
-bash tests/run_tests.sh --quick            # Smoke test (~26s, CI)
+bash tests/run_tests.sh --quick            # Smoke test (~45s, 118 checks, CI)
 bash tests/run_tests.sh --no-viewer        # Skip viewer auto-start
 bash tests/test_shell_functions.sh         # CIGAR/splice/BLAST helpers
 bash tests/test_docker_image.sh            # Host only — NOT inside container
@@ -378,7 +378,7 @@ All three must pass before any commit under `src/l3rseq/` or `tests/python/`.
 
 **Viewer tests**:
 ```bash
-cd igv_viewer && npm test                 # Puppeteer DOM (46 checks, synthetic)
+cd igv_viewer && npm test                 # Puppeteer DOM (94 checks, synthetic)
 cd igv_viewer && npm run test:stress      # Real data, auto-discovers
 node igv_viewer/test_stress.js runs/LibCheck   # Explicit dataset
 ```

@@ -15,13 +15,13 @@ L3Rseq ships with default adapter sequences and reference files for the *Arabido
 | UMI flanking sequences | `--umi-flank5 NNNNN --umi-flank3 NNNNN` |
 | BLAST databases | `bash scripts/setup_blast_db.sh --organelle-fasta your_mtDNA.fa --transcriptome-fasta your_cDNA.fa` then `--blast-db` / `--blast-db2` (see [below](#blast-databases)) |
 | Adapter sequences | `L3Rseq trim --adapter-fwd ... --adapter-rev ...` (defaults match the protocol in the manuscript; override for different library designs) |
-| Target extraction primers | `L3Rseq extract --target-fwd ... --target-rev ...` (users analyzing shorter amplicons may need to reduce `--min-overlap`). Use `--no-target-fwd` to skip the forward primer and trim only the reverse (adapter) side — useful for library checks or when the forward primer is unknown |
+| Target extraction primers | `L3Rseq extract --target-fwd ... --target-rev ...` (users analyzing shorter amplicons may need to reduce `--min-overlap`). With `L3Rseq run`, `--no-target-fwd` skips the forward primer and trims only the reverse (adapter) side — useful for library checks or when the forward primer is unknown |
 | Editing pattern | `--pattern AG` (for A-to-I editing), or `--pattern CT,AG` to count multiple editing types as primary editing |
-| Known editing positions | `--var known_sites.txt` (use when a control sample with established editing sites is available, in addition to or instead of LoFreq-detected positions) |
+| Known editing positions | `--var known_sites.txt` (use when a control sample with established editing sites is available; the file replaces the positions detected in step 08 for every sample, it is not added to them) |
 
 ### UMI bin size tuning
 
-The default `min_bin_size=3` balances consensus quality and yield. On real data (*Arabidopsis* ccmC), quality plateaus at n>=3 (89% error-free, 0.22 noise/1000bp). Increase to n>=4 or n>=5 for lower noise at the cost of fewer consensus reads.
+The default minimum of 3 reads per UMI group (`umi_size_thresh: 3` in the config, or `L3Rseq umi --size-thresh`) balances consensus quality and yield. On real data (*Arabidopsis* ccmC), quality plateaus at n>=3 (89% error-free, 0.22 noise/1000bp). Increase to n>=4 or n>=5 for lower noise at the cost of fewer consensus reads.
 
 To evaluate your data, generate bin analysis plots or use the viewer's [UMI analysis page](#alignment-viewer) (`/umi`):
 
@@ -209,10 +209,15 @@ Two BLAST databases are searched in order:
 2. **Transcriptome / cDNA** (`--blast-db2`) — a cDNA or transcript database.
    Reads that had no organellar hit but match here (e.g. ribosomal RNA
    contamination) are classified as chimeric artifacts and written to a
-   separate file (`abnormal_rightclip.sam`) for manual review.
+   separate file (`09_correct/<barcode>/<sample>/<sample>_chimeric_rightclip.sam`)
+   for manual review.
 
-The default databases are for *Arabidopsis thaliana* (TAIR10 ChrM and cDNA).
-For other organisms, build your own databases:
+**No BLAST database is shipped.** Until you build them, step 09 runs without
+BLAST: it says so in a warning, `TL` is 0 for every read and chimeric reads
+are not set aside. `bash scripts/setup_blast_db.sh` downloads and builds the
+*Arabidopsis thaliana* databases (TAIR10 ChrM and cDNA) in `resources/blast/`,
+where `L3Rseq run` and `L3Rseq correct` look for them by default. For other
+organisms, build your own:
 
 ```bash
 bash scripts/setup_blast_db.sh \
@@ -221,13 +226,14 @@ bash scripts/setup_blast_db.sh \
 ```
 
 Then pass `--blast-db <path>` and `--blast-db2 <path>` to `L3Rseq correct` or
-`L3Rseq run`.
+`L3Rseq run`. With Snakemake, set `blast_db` and `blast_db2` in the config;
+there BLAST is off unless they are set.
 
 > **When can you skip BLAST?** If your target gene is short and you do not
 > expect 3' extensions longer than 50 bp (e.g. short poly(A) tails only),
 > BLAST will rarely be triggered. The pipeline still runs without BLAST
-> databases — reads exceeding the threshold are simply left unannotated for
-> translocation status.
+> databases — reads exceeding the threshold then get `TL:i:0`, the same value
+> as a read that was searched and had no hit.
 
 ## Strand specificity and genome-wide mapping
 
@@ -246,7 +252,7 @@ If you plan to run step 09 on genome-mapped data, minus-strand genes will need t
 For genes with introns, L3Rseq can classify reads as spliced or unspliced:
 
 ```bash
-# If you know the intron coordinates
+# If you know the intron coordinates (0-based start, end not included, as in BED)
 L3Rseq run --introns "847-2891" ...
 
 # Using a BED file (multiple introns)
@@ -257,8 +263,9 @@ L3Rseq run --introns gene_annotation.gff3 ...
 
 # Discover introns from the data
 L3Rseq discover-introns --input out/07_map --outdir out/
-# Review the report, then use the candidate BED file
-L3Rseq run --introns out/candidate_introns.bed ...
+# Review the report, then use a candidate BED file (one per sample:
+# out/<barcode>_<sample>_candidate_introns.bed)
+L3Rseq run --introns out/barcode01_barcode01_RPI_1_candidate_introns.bed ...
 ```
 
 ---

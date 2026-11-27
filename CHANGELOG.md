@@ -4,6 +4,128 @@ All notable changes are documented here.
 
 ## [Unreleased]
 
+### Security
+- **Viewer: command injection closed.** `/api/pileup?region=` was pasted into
+  shell command lines, so a single request could run any command as the
+  viewer's user. The viewer had no login, listened on all network interfaces
+  and answered other web sites (`Access-Control-Allow-Origin: *`). Now: the
+  region is validated and no value is part of a command string; the server
+  listens on `127.0.0.1` unless `IGV_HOST` is set (VS Code/Codespaces port
+  forwarding still works; `docker run -p` needs `IGV_HOST=0.0.0.0`, as the
+  README and `docker-compose.yml` now show); no wildcard CORS header;
+  `/data/` and `/extdata/` serve only `.bam`, `.bai` and `.csi` (they served
+  every file of the workspace, including `.git`); symbolic links cannot lead
+  out of the served folders. If you ran the viewer of v1.2.1 or earlier on a
+  shared machine, treat anything readable from that container as exposed.
+- Viewer: a single request no longer stops the server (`GET /%`, a folder
+  such as `/js/`, an unreadable file, `?name=__proto__`, a malformed Host
+  header all did).
+
+### Fixed
+- **Published image (v1.2.0, v1.2.1): steps 09 and 11 and `--config-file` did
+  not work with `docker run`.** The image did not contain `src/`. Dev
+  containers were not affected (they mount the repository).
+- **Step 09 with a reference of more than one sequence** compared every read
+  on the second and later sequences with bases of the first sequence, so
+  editing count, noise count, mismatch list, 3' end and tail were wrong for
+  those reads, without a message. Each read is now compared with the sequence
+  it is aligned to. References with one sequence are unaffected.
+- **Step 10 CSV on long references:** for reads ending beyond position
+  ~214,748 step 09 cannot store the `DS` tag, and such a row then had one
+  column fewer than the header, shifting `editing_count`, `noise_count` and
+  the columns after them. The value is now restored in the CSV.
+- **`L3Rseq run --start-at N --input <earlier run> --outdir <new folder>`**
+  wrote the results of the steps it ran into the earlier run's folders
+  (through links) and, with `--start-at 5`, deleted the earlier run's UMI
+  bins. Only the steps before `--start-at` are linked now, and linked
+  folders are not cleaned.
+- **Step 04 into a folder with earlier results** kept the old UMI bins as
+  extra molecules, and step 05 then skipped the sample as "already complete"
+  and reused the old consensus. Each sample now starts from an empty folder
+  and its step-05 marker is removed. Step 05 no longer marks a sample
+  complete when its bins gave no consensus.
+- **Step 04 stopped the run at the first RPI file that was empty or too
+  small** (an RPI of the barcode FASTA that is not in the library). Files
+  with fewer than 10 reads are skipped, as Snakemake already did; a sample
+  for which the UMI tool fails is reported and skipped; the step fails only
+  if no sample gives UMI bins. With `--umi-parallel-jobs` > 1 a failing
+  sample used to be ignored silently.
+- **`L3Rseq regions --discover-from`** lost genes on sequences with
+  number-like names (1, 2, 10, ...) and found no reads when `07_map` was a
+  link.
+- `umi_size_thresh` in a `--config-file` was ignored by
+  `L3Rseq run --method umic-seq` (the group size stayed 3). One setting now
+  serves both UMI methods.
+- A `--config-file` that cannot be parsed stops the run (it printed a warning
+  and continued with built-in defaults).
+- `L3Rseq run` checks `--rpi-fasta`, `--probe` and `--ref` before the first
+  step, and rejects a non-numeric `--start-at`/`--stop-at` or start > stop
+  (which used to skip every step and print "pipeline complete").
+- Steps 01, 02 and 10 no longer stop the run without a message for a folder
+  without `*fastq.gz`, a barcode without reads, or a sample without corrected
+  reads; an `--input` without any `<barcode>/*.fastq.gz` is an error.
+- Step 07/08 on a reference that cannot be written to (e.g. Docker's
+  read-only input folder): a cleaned, indexed copy in `<outdir>/reference/`
+  is used. Step 08 adds `##contig` lines before filtering LoFreq's VCF
+  (htslib 1.24 warnings).
+- `run --threads N` now reaches step 04.
+- `scripts/setup_blast_db.sh` accepts relative `--dir` and FASTA paths.
+- Viewer: the `.fai` it writes for references was wrong when one sequence
+  name was the beginning of an earlier header line or a header had non-ASCII
+  characters. `scripts/patch-igv.js` now fails when its patterns are missing
+  (igv is pinned to 3.1.1).
+- `scripts/bump-version.sh` turns the `[Unreleased]` section into the
+  release instead of adding an empty section above it.
+- Step 09 on spliced alignments: the 3' end (`3E`, CSV `ThreePrime_end`),
+  the double-sorter (`DS`), the matched length (`mL`) and the start of the
+  tail-correction walk now count `N` (intron skip) operations in the step-07
+  CIGAR. They were computed as `aln_start - 1 + M + D`, so with a splice
+  preset (`map_preset: splice:hq`, where minimap2 writes introns as `N`) every
+  spliced molecule got a 3' end upstream by its intron length, and its right
+  clip was compared with the wrong stretch of reference. The default `lr:hq`
+  path (introns as `D`, converted to `N` after these metrics) was not
+  affected, and now gives identical values for the same molecule.
+  PacBio cox2 (splice:hq, 1,344-nt intron): 12,043 of 14,284 molecules in one
+  sample had `ThreePrime_end` 1,344 nt too small; after the fix `3E` equals
+  the alignment's reference end for all of them, and tail length / edit
+  count changed for 1% / 0.5% of molecules. Editing positions (`VR`) were
+  already correct. Outputs with `N` in step-07 CIGARs need steps 09-10 re-run.
+- Step 08 can now be re-run in place: `lofreq call --force-overwrite`.
+  Without it LoFreq refused to overwrite an existing `variants.vcf`; the
+  Snakemake `variants` rule failed, and the dispatcher (which ignores
+  per-sample errors) exited 0 while keeping stale variants. New regression
+  test in `tests/run_tests.sh` (Test 2).
+- `scripts/filter.sh` (`--prefilter`): keep primary alignments only
+  (`samtools fastq -F 0x904`); `-F 4` also emitted secondary/supplementary
+  records, i.e. duplicate or partial copies of a read.
+- Step 05 warns when an RPI yields 0 consensus sequences from its UMI bins
+  (racon failing on every bin was previously silent).
+- `longread_umi_L3Rseq/scripts/consensus_racon.sh`: `-a` (extra racon
+  arguments) passed only its first word through GNU parallel; all words are
+  now forwarded.
+
+### Changed
+- Step 09 prints a warning when the right-clip BLAST search is off (database
+  not given or not built). Before, nothing was said and every read got
+  `TL:i:0`.
+- Docker image: `bcftools` in the `LoFreq` env is pinned to 1.24 in a way
+  that holds (the old `1.21` pin was dropped by the solver on fresh builds);
+  `perl` is pinned to 5.32.1 next to GNU parallel (perl 5.44 crashed
+  `parallel --pipe`).
+- Release workflow: the image is published as `:<tag>`, tested (amd64, and
+  for the first time arm64), and only then `:latest` is moved. A tag with a
+  hyphen (`v1.2.2-rc1`) is built and tested without moving `:latest`.
+- `sanitize_fasta` (step 07): removed the "rewrap lines longer than 80"
+  branch, which could never run.
+- Tests: `tests/run_tests.sh` has 199 checks (was 171), including the first
+  test that runs UMIC-seq on reads, viewer security checks, and the two unit
+  test files that no runner called. New pytest file for step 09 on real SAM
+  files.
+- Documentation corrected where it contradicted the code (step 02 removes no
+  bases; BLAST databases are not shipped; `--var` replaces the step-08
+  positions; output file names; differences between the two execution
+  paths).
+
 ### Added
 - `demux_drop_ambiguous` config key (step 03, default `false`): move reads whose
   RPI barcode is within the allowed errors of two RPIs to
@@ -34,35 +156,6 @@ All notable changes are documented here.
   molecule. On PacBio HiFi amplicons this lost 29-65% of molecules for some
   genes (fixed, sequence-dependent cut positions); `--no-trimming` restored
   them with identical consensus bodies. See docs/troubleshooting.md.
-
-### Fixed
-- Step 09 on spliced alignments: the 3' end (`3E`, CSV `ThreePrime_end`),
-  the double-sorter (`DS`), the matched length (`mL`) and the start of the
-  tail-correction walk now count `N` (intron skip) operations in the step-07
-  CIGAR. They were computed as `aln_start - 1 + M + D`, so with a splice
-  preset (`map_preset: splice:hq`, where minimap2 writes introns as `N`) every
-  spliced molecule got a 3' end upstream by its intron length, and its right
-  clip was compared with the wrong stretch of reference. The default `lr:hq`
-  path (introns as `D`, converted to `N` after these metrics) was not
-  affected, and now gives identical values for the same molecule.
-  PacBio cox2 (splice:hq, 1,344-nt intron): 12,043 of 14,284 molecules in one
-  sample had `ThreePrime_end` 1,344 nt too small; after the fix `3E` equals
-  the alignment's reference end for all of them, and tail length / edit
-  count changed for 1% / 0.5% of molecules. Editing positions (`VR`) were
-  already correct. Outputs with `N` in step-07 CIGARs need steps 09-10 re-run.
-- Step 08 can now be re-run in place: `lofreq call --force-overwrite`.
-  Without it LoFreq refused to overwrite an existing `variants.vcf`; the
-  Snakemake `variants` rule failed, and the dispatcher (which ignores
-  per-sample errors) exited 0 while keeping stale variants. New regression
-  test in `tests/run_tests.sh` (Test 2).
-- `scripts/filter.sh` (`--prefilter`): keep primary alignments only
-  (`samtools fastq -F 0x904`); `-F 4` also emitted secondary/supplementary
-  records, i.e. duplicate or partial copies of a read.
-- Step 05 warns when an RPI yields 0 consensus sequences from its UMI bins
-  (racon failing on every bin was previously silent).
-- `longread_umi_L3Rseq/scripts/consensus_racon.sh`: `-a` (extra racon
-  arguments) passed only its first word through GNU parallel; all words are
-  now forwarded.
 
 ## [1.2.1] - 2026-04-25
 

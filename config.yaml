@@ -122,7 +122,11 @@ lofreq_args: ""
 # Step 09 — tail correction (Python, pysam-backed)
 # ---------------------------------------------------------------------------
 clip_thresh: 50
-# Optional BLAST DBs for chimera detection. Empty strings disable BLAST.
+# Optional BLAST DBs for chimera detection (prefix of the database files).
+# Snakemake: empty strings mean no BLAST. `L3Rseq --config-file ... run`: an
+# empty string means "use the default database in resources/blast/ if it has
+# been built" (scripts/setup_blast_db.sh), so BLAST can be on there with these
+# two lines left empty. Step 09 prints a warning whenever BLAST is off.
 blast_db:    ""   # chromosome DB (translocation detection)
 blast_db2:   ""   # cDNA DB (PCR chimera detection)
 
@@ -144,7 +148,7 @@ min_mapq:     0
 # Per-step thread allocation (Snakemake will not run more jobs than --cores)
 # ---------------------------------------------------------------------------
 threads:
-  umi:       4    # step 04 — internally parallel (starcode)
-  consensus: 4    # step 05 — racon polishing rounds
-  map:       4    # step 07 — minimap2
-  correct:   4    # step 09 — Python multiprocessing
+  umi:       4    # step 04 — UMI binning (cutadapt, vsearch, bwa, GNU parallel)
+  consensus: 4    # step 05 — racon polishing, one bin per thread
+  map:       4    # step 07 — minimap2 (scheduler reservation; the jobs take seconds)
+  correct:   4    # step 09 — scheduler reservation only: step 09 runs on one core
