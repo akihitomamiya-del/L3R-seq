@@ -25,6 +25,7 @@ import re
 import shutil
 import sys
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -318,15 +319,17 @@ def _compute_no_clip(
 # ============================================================================
 
 
-def _load_reference(ref_file: Path) -> str:
-    """Load a reference FASTA into a single uppercase string.
+def _load_reference(ref_file: Path) -> dict[str, str]:
+    """Load a reference FASTA as ``{sequence name: uppercase sequence}``.
 
-    Matches ``scripts/09_tail_correct.sh:57`` which concatenates all
-    non-header lines via awk. For multi-chromosome references, references
-    are concatenated in FAI order.
+    Each read is later compared with the sequence it is aligned to
+    (``read.reference_name``). Up to v1.2.1 all sequences were joined into
+    one string while read positions stay relative to their own sequence, so
+    with more than one sequence in the FASTA every read on the second and
+    later sequences was compared with bases of the first one.
     """
     with pysam.FastaFile(str(ref_file)) as fasta:
-        return "".join(fasta.fetch(ref).upper() for ref in fasta.references)
+        return {name: fasta.fetch(name).upper() for name in fasta.references}
 
 
 def _load_variants(var_file: Path | None) -> frozenset[str]:
@@ -399,7 +402,7 @@ def tail_correct_sample(
     *,
     input_sam_path: Path,
     output_dir: Path,
-    ref_seq: str,
+    ref_seqs: Mapping[str, str],
     known_variants: frozenset[str],
     pattern: str,
     count_pattern: str,
@@ -449,11 +452,22 @@ def tail_correct_sample(
                 if read.cigarstring is None or read.query_sequence is None:
                     continue
 
+                # The sequence this read is aligned to (positions in the
+                # SAM record are relative to it).
+                ref_name = read.reference_name
+                if ref_name is None or ref_name not in ref_seqs:
+                    raise ValueError(
+                        f"{input_sam_path}: read {read.query_name} is aligned to "
+                        f"'{ref_name}', which is not a sequence of the reference "
+                        "FASTA given with --ref. Use the reference the reads "
+                        "were mapped to in step 07."
+                    )
+
                 result = compute_correction(
                     cigar_str=read.cigarstring,
                     query_seq=read.query_sequence,
                     aln_start=read.reference_start + 1,
-                    ref_seq=ref_seq,
+                    ref_seq=ref_seqs[ref_name],
                     known_variants=known_variants,
                     pattern=pattern,
                     count_pattern=count_pattern,
@@ -548,14 +562,27 @@ def tail_correct_directory(
     """
     _LOG.info("[Step 09py] Tail correction (python orchestrator)")
 
-    ref_seq = _load_reference(ref_file)
-    _LOG.info("    Reference loaded: %dbp", len(ref_seq))
+    ref_seqs = _load_reference(ref_file)
+    total_bp = sum(len(seq) for seq in ref_seqs.values())
+    if len(ref_seqs) == 1:
+        _LOG.info("    Reference loaded: %dbp", total_bp)
+    else:
+        _LOG.info(
+            "    Reference loaded: %d sequences, %dbp in total",
+            len(ref_seqs),
+            total_bp,
+        )
 
     introns = parse_introns(introns_spec)
     if introns:
         _LOG.info("    Intron annotations loaded: %d intron(s)", len(introns))
 
     _log_blast_status(chrm_db, cdna_db, clip_thresh)
+    if len(ref_seqs) > 1 and (introns or var_file is not None or variants_dir is not None):
+        _LOG.info(
+            "    Note: editing sites and introns are matched by position only, "
+            "on every sequence of the reference (they carry no sequence name)."
+        )
 
     correct_root = output_dir / "09_correct"
     correct_root.mkdir(parents=True, exist_ok=True)
@@ -603,7 +630,7 @@ def tail_correct_directory(
             stats = tail_correct_sample(
                 input_sam_path=input_sam,
                 output_dir=sample_output_dir,
-                ref_seq=ref_seq,
+                ref_seqs=ref_seqs,
                 known_variants=known_variants,
                 pattern=pattern,
                 count_pattern=count_pattern,
