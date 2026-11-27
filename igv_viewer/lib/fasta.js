@@ -44,7 +44,13 @@ function sanitizeFasta(fastaPath) {
   }
 
   if (dirty) {
-    fs.writeFileSync(fastaPath, data);
+    try {
+      fs.writeFileSync(fastaPath, data);
+    } catch (e) {
+      // Read-only references folder: leave the file, do not stop the server.
+      console.warn(`  [warn] cannot rewrite ${path.basename(fastaPath)}: ${e.message}`);
+      return;
+    }
     console.log(`  Fixed FASTA: ${path.basename(fastaPath)}`);
   }
 
@@ -60,19 +66,31 @@ function sanitizeFasta(fastaPath) {
     const faiLines = [];
     let seqName = null, seqLen = 0, offset = 0, lineBases = 0, lineWidth = 0;
     let firstSeqLine = true;
+    // `pos` is the byte offset of the current line. (The offset of a sequence
+    // used to be looked up with text.indexOf(headerLine), which finds the
+    // FIRST line starting with that text and counts characters, not bytes:
+    // ">nad5" after ">nad5a", or a non-ASCII header, gave a wrong index.)
+    let pos = 0;
     for (const line of text.split("\n")) {
+      const lineBytes = Buffer.byteLength(line) + 1;
       if (line.startsWith(">")) {
         if (seqName) faiLines.push(`${seqName}\t${seqLen}\t${offset}\t${lineBases}\t${lineWidth}`);
         seqName = line.slice(1).split(/\s/)[0];
         seqLen = 0; firstSeqLine = true;
-        offset = text.indexOf(line) + line.length + 1;
+        offset = pos + lineBytes;
       } else if (seqName && line.length > 0) {
         seqLen += line.length;
         if (firstSeqLine) { lineBases = line.length; lineWidth = line.length + 1; firstSeqLine = false; }
       }
+      pos += lineBytes;
     }
     if (seqName) faiLines.push(`${seqName}\t${seqLen}\t${offset}\t${lineBases}\t${lineWidth}`);
-    fs.writeFileSync(faiPath, faiLines.join("\n") + "\n");
+    try {
+      fs.writeFileSync(faiPath, faiLines.join("\n") + "\n");
+    } catch (e) {
+      console.warn(`  [warn] cannot write ${path.basename(faiPath)}: ${e.message}`);
+      return;
+    }
     console.log(`  Rebuilt FAI:  ${path.basename(faiPath)}`);
   }
 }

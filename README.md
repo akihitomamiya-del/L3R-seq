@@ -236,7 +236,7 @@ docker run --rm -it \
     --user "$(id -u):$(id -g)" \
     -v ~/data/fastq:/data/input:ro \
     -v ~/results:/data/output \
-    -e IGV_DATA_DIR=/data/output -p 8080:8080 \
+    -e IGV_DATA_DIR=/data/output -e IGV_HOST=0.0.0.0 -p 127.0.0.1:8080:8080 \
     ghcr.io/akihitomamiya-del/l3rseq:latest bash
 
 # Inside the container:
@@ -244,6 +244,12 @@ L3Rseq run --input /data/input --outdir /data/output --ref /data/input/ref.fa \
     --rpi-fasta /data/input/rpi_barcodes.fasta --pattern CT
 L3Rseq viewer --dir /data/output    # open http://localhost:8080
 ```
+
+The viewer has no login. By default it listens only inside the container
+(`127.0.0.1`), which is what VS Code and Codespaces port forwarding use. With
+`docker run -p`, set `IGV_HOST=0.0.0.0` as above so that the published port
+reaches it, and publish the port on `127.0.0.1` so that only this computer
+can open it.
 
 ### docker compose
 

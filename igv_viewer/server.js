@@ -5,8 +5,8 @@ const http = require("http");
 const fs = require("fs");
 const path = require("path");
 const zlib = require("zlib");
-const { execSync } = require("child_process");
-const { generatePileup, SAMTOOLS } = require("./pileup");
+const { pipeline } = require("stream");
+const { generatePileup, SAMTOOLS, isValidRegion, runPipeline } = require("./pileup");
 
 const helpers = require("./lib/helpers");
 const bam = require("./lib/bam");
@@ -20,6 +20,13 @@ const fasta = require("./lib/fasta");
 process.on("SIGHUP", () => {});
 
 const PORT = process.env.IGV_PORT || 8080;
+// Listen on the loopback interface only, unless told otherwise. The viewer has
+// no login, so on all interfaces (the behaviour up to v1.2.1) every user and
+// container that can reach this machine could read the served files. VS Code
+// and Codespaces port forwarding connect from inside the container, so they
+// work with the loopback address. `docker run -p 8080:8080` needs
+// IGV_HOST=0.0.0.0 (the published port reaches the container from outside).
+const HOST = process.env.IGV_HOST || "127.0.0.1";
 const WORKSPACE = process.env.IGV_WORKSPACE || "/workspace";
 const SCAN_DIR = process.env.IGV_SCAN_DIR || WORKSPACE;  // --dir narrows discovery
 
@@ -41,6 +48,11 @@ const MIME = {
   ".sam": "text/plain", ".bed": "text/plain", ".gff3": "text/plain",
   ".vcf": "text/plain", ".csv": "text/csv", ".txt": "text/plain",
 };
+
+// The only file types the pages fetch below /data/ and /extdata/ (alignment
+// tracks). Everything else under the workspace or the data folder (.git,
+// scripts, configuration, logs, ...) is not served.
+const DATA_ROUTE_EXT = new Set([".bam", ".bai", ".csi"]);
 
 const ROUTES = {
   "/igv/": path.join(WORKSPACE, "igv_viewer/node_modules/igv/dist/"),
@@ -70,24 +82,79 @@ function resolvePath(urlPath) {
   for (const [prefix, base] of Object.entries(ROUTES)) {
     if (urlPath.startsWith(prefix)) {
       const rel = urlPath.slice(prefix.length);
+      const root = path.resolve(base);
       const resolved = path.resolve(base, rel);
-      if (!resolved.startsWith(path.resolve(base))) return null;
+      // "root + sep": /workspace must not also match /workspace-other.
+      if (resolved !== root && !resolved.startsWith(root + path.sep)) return null;
+      if ((prefix === "/data/" || prefix === "/extdata/") &&
+          !DATA_ROUTE_EXT.has(path.extname(resolved))) return null;
       return resolved;
     }
   }
   return null;
 }
 
+// True if `p`, after following symbolic links, is inside one of the folders
+// the viewer serves. Stops a link inside the tree from exposing a file
+// outside it (/workspace/runs -> /runs stays allowed: /runs is a served root).
+const SERVED_ROOTS = [WORKSPACE, DATA_DIR].filter(Boolean).map(d => {
+  try { return fs.realpathSync(d); } catch { return path.resolve(d); }
+});
+function insideServedRoots(p) {
+  let real;
+  try { real = fs.realpathSync(p); } catch { return false; }
+  return SERVED_ROOTS.some(r => real === r || real.startsWith(r + path.sep));
+}
+
+// Query parameters of a request. The base is fixed: the Host header is not
+// trusted (a malformed one made `new URL` throw and stopped the server).
+function queryParams(req) {
+  return new URL(req.url, "http://localhost").searchParams;
+}
+
+// Folder of a dataset by name, or null. Own properties only: "__proto__" or
+// "constructor" must not be found on the plain object.
+function datasetDir(datasets, name) {
+  if (typeof name !== "string" || !Object.prototype.hasOwnProperty.call(datasets, name)) return null;
+  const dir = datasets[name];
+  return typeof dir === "string" ? dir : null;
+}
+
 // ---------------------------------------------------------------------------
 // HTTP server
 // ---------------------------------------------------------------------------
 const server = http.createServer((req, res) => {
-  res.setHeader("Access-Control-Allow-Origin", "*");
+  // One bad request must never stop the server: anything a handler throws
+  // becomes a 500 (v1.2.1 exited on e.g. GET /% or GET /js/).
+  try {
+    handleRequest(req, res);
+  } catch (e) {
+    console.error(`[error] ${req.method} ${req.url}: ${e.message}`);
+    if (!res.headersSent) res.writeHead(500);
+    res.end("Internal error");
+  }
+});
+
+function handleRequest(req, res) {
+  // The pages are served from this same origin, so no cross-origin access is
+  // needed. Only a page on this machine may read responses from elsewhere
+  // (the wildcard used before let any web site the user visited read them).
+  const origin = req.headers.origin || "";
+  if (/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin)) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Vary", "Origin");
+  }
   res.setHeader("Access-Control-Allow-Headers", "Range");
   res.setHeader("Access-Control-Expose-Headers", "Content-Range, Content-Length, Accept-Ranges");
   if (req.method === "OPTIONS") { res.writeHead(204); res.end(); return; }
 
-  const urlPath = decodeURIComponent(req.url.split("?")[0]);
+  let urlPath;
+  try {
+    urlPath = decodeURIComponent(req.url.split("?")[0]);
+  } catch {
+    res.writeHead(400); res.end("Bad request"); return;
+  }
+  if (urlPath.includes("\0")) { res.writeHead(400); res.end("Bad request"); return; }
 
   // Health check endpoint
   if (urlPath === "/healthz") {
@@ -138,11 +205,11 @@ const server = http.createServer((req, res) => {
 
   // API: load tracks for a specific dataset (on demand)
   if (urlPath === "/api/tracks") {
-    const params = new URL(req.url, `http://${req.headers.host}`).searchParams;
+    const params = queryParams(req);
     const name = params.get("name");
     if (!name) { res.writeHead(400); res.end("Missing ?name= parameter"); return; }
     const datasets = discovery.discoverDatasets();
-    const dir = datasets[name];
+    const dir = datasetDir(datasets, name);
     if (!dir) { res.writeHead(404); res.end("Dataset not found"); return; }
     const data = discovery.loadDataset(dir);
     if (!data) { res.writeHead(404); res.end("No BAM files found"); return; }
@@ -155,11 +222,11 @@ const server = http.createServer((req, res) => {
 
   // API: viewer state summary
   if (urlPath === "/api/viewer-state") {
-    const params = new URL(req.url, `http://${req.headers.host}`).searchParams;
+    const params = queryParams(req);
     const name = params.get("name");
     if (!name) { res.writeHead(400); res.end("Missing ?name= parameter"); return; }
     const datasets = discovery.discoverDatasets();
-    const dir = datasets[name];
+    const dir = datasetDir(datasets, name);
     if (!dir) { res.writeHead(404); res.end("Dataset not found"); return; }
     const ds = discovery.loadDataset(dir);
     if (!ds) { res.writeHead(404); res.end("No BAM files found"); return; }
@@ -183,7 +250,9 @@ const server = http.createServer((req, res) => {
     try {
       const correctedTrack = ds.tracks.find(t => t.name.includes("corrected") || t.name.includes("step 09")) || ds.tracks[0];
       const correctedBam = bam.resolveTrackPath(correctedTrack.url);
-      const tags = execSync(`${SAMTOOLS} view "${correctedBam}" 2>/dev/null | head -5 | tr '\\t' '\\n' | grep -oP '^[A-Z]{2}(?=:)' | sort -u`, { encoding: "utf8", timeout: 10000 }).trim().split("\n");
+      const tags = runPipeline(
+        `"$1" view "$2" 2>/dev/null | head -5 | tr '\\t' '\\n' | grep -oP '^[A-Z]{2}(?=:)' | sort -u`,
+        [SAMTOOLS, correctedBam], { encoding: "utf8", timeout: 10000 }).trim().split("\n");
       if (tags.includes("EC")) state.sorting_tips.push("Sort by EC tag: groups reads by editing count");
       if (tags.includes("SC")) state.sorting_tips.push("Sort by SC tag: separates SLAM labeling gradient (0→high)");
       if (tags.includes("SJ")) state.sorting_tips.push("Sort by SJ tag: groups spliced (S) vs retained (R) vs unspanned (-)");
@@ -198,13 +267,14 @@ const server = http.createServer((req, res) => {
 
   // API: text-based pileup view
   if (urlPath === "/api/pileup") {
-    const params = new URL(req.url, `http://${req.headers.host}`).searchParams;
+    const params = queryParams(req);
     const name = params.get("name");
     const region = params.get("region") || "";
     const width = parseInt(params.get("width") || "120", 10);
     if (!name) { res.writeHead(400); res.end("Missing ?name= parameter"); return; }
+    if (region && !isValidRegion(region)) { res.writeHead(400); res.end("Invalid region"); return; }
     const datasets = discovery.discoverDatasets();
-    const dir = datasets[name];
+    const dir = datasetDir(datasets, name);
     if (!dir) { res.writeHead(404); res.end("Dataset not found"); return; }
     const pileupDeps = {
       discoverTracks: bam.discoverTracks,
@@ -223,11 +293,11 @@ const server = http.createServer((req, res) => {
 
   // API: UMI bin size statistics
   if (urlPath === "/api/umi-stats") {
-    const params = new URL(req.url, `http://${req.headers.host}`).searchParams;
+    const params = queryParams(req);
     const name = params.get("name");
     if (!name) { res.writeHead(400); res.end("Missing ?name= parameter"); return; }
     const datasets = discovery.discoverDatasets();
-    const dir = datasets[name];
+    const dir = datasetDir(datasets, name);
     if (!dir) { res.writeHead(404); res.end("Dataset not found"); return; }
     const data = stats.discoverUmiStats(dir);
     data.dataset = name;
@@ -239,11 +309,11 @@ const server = http.createServer((req, res) => {
 
   // API: gene count data
   if (urlPath === "/api/gene-counts") {
-    const params = new URL(req.url, `http://${req.headers.host}`).searchParams;
+    const params = queryParams(req);
     const name = params.get("name");
     if (!name) { res.writeHead(400); res.end("Missing ?name= parameter"); return; }
     const datasets = discovery.discoverDatasets();
-    const dir = datasets[name];
+    const dir = datasetDir(datasets, name);
     if (!dir) { res.writeHead(404); res.end("Dataset not found"); return; }
     const data = stats.discoverGeneCounts(dir);
     data.dataset = name;
@@ -255,7 +325,7 @@ const server = http.createServer((req, res) => {
 
   // API: per-base coverage for a specific gene and sample
   if (urlPath === "/api/gene-coverage") {
-    const params = new URL(req.url, `http://${req.headers.host}`).searchParams;
+    const params = queryParams(req);
     const name = params.get("name");
     const gene = params.get("gene");
     const sample = params.get("sample");
@@ -263,11 +333,16 @@ const server = http.createServer((req, res) => {
       res.writeHead(400); res.end("Missing ?name=, ?gene=, or ?sample= parameter"); return;
     }
     const datasets = discovery.discoverDatasets();
-    const dir = datasets[name];
+    const dir = datasetDir(datasets, name);
     if (!dir) { res.writeHead(404); res.end("Dataset not found"); return; }
     const sampleParts = sample.split("/");
     const covFileName = sampleParts.join("_") + "_" + gene + ".depth.tsv";
-    const covPath = path.join(dir, "11_count", "coverage", covFileName);
+    const covDir = path.join(dir, "11_count", "coverage");
+    const covPath = path.resolve(covDir, covFileName);
+    // gene and sample become part of a file name: it must stay in covDir.
+    if (!covPath.startsWith(path.resolve(covDir) + path.sep)) {
+      res.writeHead(400); res.end("Invalid gene or sample"); return;
+    }
     const data = stats.readCoverageFile(covPath);
     data.gene = gene;
     data.sample = sample;
@@ -283,7 +358,16 @@ const server = http.createServer((req, res) => {
   const filePath = resolvePath(urlPath);
   if (!filePath) { res.writeHead(404); res.end("Not found"); return; }
   const stat = helpers.statSafe(filePath);
-  if (!stat) { res.writeHead(404); res.end("Not found"); return; }
+  // Regular files only (a folder made the read stream fail and stopped the
+  // server), and nothing that a symbolic link takes outside the served folders.
+  if (!stat || !stat.isFile() || !insideServedRoots(filePath)) {
+    res.writeHead(404); res.end("Not found"); return;
+  }
+  // pipeline() closes the file when the client goes away and reports read
+  // errors here instead of raising them.
+  const send = (...streams) => pipeline(...streams, res, (err) => {
+    if (err && err.code !== "ERR_STREAM_PREMATURE_CLOSE") console.warn(`[warn] ${urlPath}: ${err.message}`);
+  });
 
   const ext = path.extname(filePath);
   const mime = MIME[ext] || "application/octet-stream";
@@ -302,7 +386,7 @@ const server = http.createServer((req, res) => {
         "Content-Length": end - start + 1,
         "Accept-Ranges": "bytes",
       });
-      fs.createReadStream(filePath, { start, end }).pipe(res);
+      send(fs.createReadStream(filePath, { start, end }));
       return;
     }
   }
@@ -319,13 +403,13 @@ const server = http.createServer((req, res) => {
     headers["Content-Encoding"] = "gzip";
     delete headers["Content-Length"];
     res.writeHead(200, headers);
-    fs.createReadStream(filePath).pipe(zlib.createGzip()).pipe(res);
+    send(fs.createReadStream(filePath), zlib.createGzip());
   } else {
     headers["Content-Length"] = stat.size;
     res.writeHead(200, headers);
-    fs.createReadStream(filePath).pipe(res);
+    send(fs.createReadStream(filePath));
   }
-});
+}
 
 // Sanitize all reference FASTA files before starting
 const refDir = path.join(WORKSPACE, "resources/references");
@@ -336,9 +420,12 @@ for (const f of helpers.readdirSafe(refDir)) {
   }
 }
 
-server.listen(PORT, () => {
-  console.log(`IGV.js server running at http://localhost:${PORT}`);
+server.listen(PORT, HOST, () => {
+  console.log(`IGV.js server running at http://localhost:${PORT} (listening on ${HOST})`);
   console.log("Open this URL in your browser (port will be auto-forwarded in Codespaces/VS Code)");
+  if (HOST === "127.0.0.1") {
+    console.log("Reachable from this machine/container only. For `docker run -p`, start with IGV_HOST=0.0.0.0.");
+  }
 });
 
 function shutdown(signal) {

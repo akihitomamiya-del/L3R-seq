@@ -20,7 +20,10 @@ services:
       - ${L3RSEQ_INPUT}:/data/input:ro    # read-only: source data cannot be modified
       - ${L3RSEQ_OUTPUT}:/data/output     # read-write: pipeline writes results here
     ports:
-      - "${L3RSEQ_PORT:-8080}:8080"
+      # Published on this computer only (127.0.0.1). The viewer has no login.
+      - "127.0.0.1:${L3RSEQ_PORT:-8080}:8080"
     environment:
       - IGV_DATA_DIR=/data/output
+      # Inside the container the viewer must accept the published port.
+      - IGV_HOST=0.0.0.0
     working_dir: /workspace

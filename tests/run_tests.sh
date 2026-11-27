@@ -1252,6 +1252,47 @@ else
         fail "API /pileup: no response"
     fi
 
+    # --- Requests the viewer must refuse (v1.2.1 ran or crashed on them) ---
+    _vcode() { curl -s -o /dev/null -m 20 -w '%{http_code}' "$@"; }
+    _v="http://localhost:8080"
+    # A region is pasted into no command line any more; shell syntax in it
+    # must be rejected, and nothing may run.
+    _v_mark="$OUTPUT_DIR/viewer_injection_marker"
+    rm -f "$_v_mark"
+    check_exact "Viewer: region with a shell command is rejected" \
+        "$(_vcode -G "$_v/api/pileup" --data-urlencode "name=$_pileup_ds" --data-urlencode "region=test_gene:1-100; touch $_v_mark #")" "400"
+    check_exact "Viewer: region with \$(...) is rejected" \
+        "$(_vcode -G "$_v/api/pileup" --data-urlencode "name=$_pileup_ds" --data-urlencode "region=\$(touch $_v_mark)")" "400"
+    check_exact "Viewer: region starting with '-' (a samtools option) is rejected" \
+        "$(_vcode -G "$_v/api/pileup" --data-urlencode "name=$_pileup_ds" --data-urlencode "region=-o$_v_mark")" "400"
+    if [ -e "$_v_mark" ]; then
+        fail "Viewer: a command from the region parameter was executed"
+        rm -f "$_v_mark"
+    else
+        pass "Viewer: nothing from the region parameter was executed"
+    fi
+    check_exact "Viewer: a valid region still works" \
+        "$(_vcode -G "$_v/api/pileup" --data-urlencode "name=$_pileup_ds" --data-urlencode "region=test_gene:1-200")" "200"
+    # Each of these stopped the v1.2.1 server.
+    check_exact "Viewer: malformed URL gives 400" "$(_vcode "$_v/%")" "400"
+    check_exact "Viewer: a folder is not a file (404)" "$(_vcode "$_v/js/")" "404"
+    check_exact "Viewer: dataset name __proto__ gives 404" "$(_vcode "$_v/api/tracks?name=__proto__")" "404"
+    check_exact "Viewer: still running after the bad requests" "$(_vcode "$_v/healthz")" "200"
+    # Only alignment files are served from the workspace.
+    check_exact "Viewer: /data/ does not serve other workspace files" "$(_vcode "$_v/data/L3Rseq")" "404"
+    check_exact "Viewer: /data/ does not serve .git" "$(_vcode "$_v/data/.git/config")" "404"
+    check_exact "Viewer: gene name cannot leave the coverage folder" \
+        "$(_vcode -G "$_v/api/gene-coverage" --data-urlencode "name=$_pileup_ds" --data-urlencode "sample=x" --data-urlencode "gene=/../../../../etc/x")" "400"
+    if curl -s -D - -o /dev/null -H 'Origin: http://example.org' "$_v/healthz" | grep -qi '^access-control-allow-origin'; then
+        fail "Viewer: answers are readable from other web sites (CORS header sent)"
+    else
+        pass "Viewer: no cross-origin access for other web sites"
+    fi
+    if command -v ss >/dev/null 2>&1; then
+        check_exact "Viewer: listens on the loopback address only" \
+            "$(ss -ltn 2>/dev/null | awk '$4 ~ /:8080$/ {print $4}' | sort -u | tr '\n' ' ')" "127.0.0.1:8080 "
+    fi
+
     # IGV.js patches — verify tag value 0 fixes survived
     _igv_path="$PIPELINE_DIR/igv_viewer/node_modules/igv/dist/igv.min.js"
     if grep -q 'e.tags()\[n\]??"' "$_igv_path" 2>/dev/null; then

@@ -2,9 +2,27 @@
 // Uses samtools to read BAMs and generates a formatted text representation.
 const fs = require("fs");
 const path = require("path");
-const { execSync } = require("child_process");
+const { execSync, execFileSync } = require("child_process");
 
 const SCRIPTS_DIR = path.join(__dirname, "scripts");
+
+// A region is "name" or "name:start" or "name:start-end". It comes from the
+// query string, so it is checked before any use: no whitespace, quotes or
+// shell characters, and no leading "-" (samtools would read that as an
+// option). Sequence names may contain + . | = and similar.
+const REGION_RE = /^[A-Za-z0-9_.+|=@~^%#][A-Za-z0-9_.+|=@~^%#,/-]*(:\d+(-\d+)?)?$/;
+function isValidRegion(region) {
+  return typeof region === "string" && region.length <= 200 && REGION_RE.test(region);
+}
+
+// Run a small shell pipeline WITHOUT building a command string from values.
+// The script text is fixed; every value is passed as a positional parameter
+// ("$1", "$2", ...), which the shell uses as data and never parses as code.
+// (Up to v1.2.1 values were pasted into the command string, so a crafted
+// ?region= ran arbitrary commands.)
+function runPipeline(script, args, opts) {
+  return execFileSync("/bin/sh", ["-c", script, "sh", ...args], opts);
+}
 
 // Find samtools in conda environments (not in default PATH for Node.js)
 function findSamtools() {
@@ -32,6 +50,8 @@ const SAMTOOLS = findSamtools();
 function generatePileup(outdir, region, width, callback, deps) {
   const { discoverTracks, resolveTrackPath, bamReferenceName, readdirSafe } = deps;
   try {
+    if (region && !isValidRegion(region)) return callback("Invalid region");
+    width = Number.isInteger(width) && width > 0 ? Math.min(width, 1000) : 120;
     const tracks = discoverTracks(outdir);
     if (tracks.length === 0) return callback("No tracks found");
 
@@ -52,7 +72,7 @@ function generatePileup(outdir, region, width, callback, deps) {
     let viewRegion = region;
     if (!viewRegion && refName) {
       try {
-        const idxstats = execSync(`${SAMTOOLS} idxstats "${firstBamPath}" 2>/dev/null`, { encoding: "utf8", timeout: 10000 });
+        const idxstats = runPipeline('"$1" idxstats "$2" 2>/dev/null', [SAMTOOLS, firstBamPath], { encoding: "utf8", timeout: 10000 });
         const line = idxstats.split("\n").find(l => l.startsWith(refName));
         if (line) {
           const refLen = parseInt(line.split("\t")[1], 10);
@@ -73,15 +93,16 @@ function generatePileup(outdir, region, width, callback, deps) {
 
       const label = track.name.split(" — ")[1] || track.name;
       let readCount = 0;
-      try { readCount = parseInt(execSync(`${SAMTOOLS} view -c "${bamPath}" 2>/dev/null`, { encoding: "utf8", timeout: 10000 }).trim(), 10); } catch {}
+      try { readCount = parseInt(runPipeline('"$1" view -c "$2" 2>/dev/null', [SAMTOOLS, bamPath], { encoding: "utf8", timeout: 10000 }).trim(), 10); } catch {}
 
       lines.push(`── ${label} (${readCount} reads) ──`);
       if (readCount === 0) { lines.push("  (empty)"); lines.push(""); continue; }
 
       // Tag summary
       try {
-        const out = execSync(
-          `${SAMTOOLS} view "${bamPath}" 2>/dev/null | head -200 | awk -f "${SCRIPTS_DIR}/tag_summary.awk"`,
+        const out = runPipeline(
+          '"$1" view "$2" 2>/dev/null | head -200 | awk -f "$3"',
+          [SAMTOOLS, bamPath, path.join(SCRIPTS_DIR, "tag_summary.awk")],
           { encoding: "utf8", timeout: 10000 }
         );
         if (out.trim()) lines.push(out.trimEnd());
@@ -89,8 +110,9 @@ function generatePileup(outdir, region, width, callback, deps) {
 
       // CIGAR summary
       try {
-        const out = execSync(
-          `${SAMTOOLS} view "${bamPath}" 2>/dev/null | head -200 | awk -f "${SCRIPTS_DIR}/cigar_summary.awk"`,
+        const out = runPipeline(
+          '"$1" view "$2" 2>/dev/null | head -200 | awk -f "$3"',
+          [SAMTOOLS, bamPath, path.join(SCRIPTS_DIR, "cigar_summary.awk")],
           { encoding: "utf8", timeout: 10000 }
         );
         if (out.trim()) lines.push(out.trimEnd());
@@ -98,8 +120,10 @@ function generatePileup(outdir, region, width, callback, deps) {
 
       // Sample reads
       try {
-        const out = execSync(
-          `${SAMTOOLS} view "${bamPath}" ${viewRegion || ""} 2>/dev/null | head -8 | awk -f "${SCRIPTS_DIR}/sample_reads.awk"`,
+        // ${3:+"$3"}: the region as one word when it is set, nothing otherwise
+        const out = runPipeline(
+          '"$1" view "$2" ${3:+"$3"} 2>/dev/null | head -8 | awk -f "$4"',
+          [SAMTOOLS, bamPath, viewRegion || "", path.join(SCRIPTS_DIR, "sample_reads.awk")],
           { encoding: "utf8", timeout: 10000 }
         );
         if (out.trim()) {
@@ -111,8 +135,9 @@ function generatePileup(outdir, region, width, callback, deps) {
       // Depth sparkline
       if (viewRegion && refPath) {
         try {
-          const out = execSync(
-            `${SAMTOOLS} depth -r "${viewRegion}" "${bamPath}" 2>/dev/null | awk -v width=${width} -f "${SCRIPTS_DIR}/depth_sparkline.awk"`,
+          const out = runPipeline(
+            '"$1" depth -r "$2" "$3" 2>/dev/null | awk -v width="$4" -f "$5"',
+            [SAMTOOLS, viewRegion, bamPath, String(width), path.join(SCRIPTS_DIR, "depth_sparkline.awk")],
             { encoding: "utf8", timeout: 15000 }
           );
           if (out.trim()) lines.push(out.trimEnd());
@@ -129,4 +154,4 @@ function generatePileup(outdir, region, width, callback, deps) {
   }
 }
 
-module.exports = { generatePileup, SAMTOOLS };
+module.exports = { generatePileup, SAMTOOLS, isValidRegion, runPipeline };
