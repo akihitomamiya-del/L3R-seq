@@ -1,7 +1,7 @@
 """CIGAR string parsing and rebuilding for L3Rseq tail correction.
 
-Replaces ``scripts/09a_parse_cigar.sh`` (parse) and
-``scripts/09d_rebuild_cigar.sh`` (rebuild). The bash versions used a mix of
+Replaces ``legacy/09a_parse_cigar.sh@v1.2.1`` (parse) and
+``legacy/09d_rebuild_cigar.sh@v1.2.1`` (rebuild). The bash versions used a mix of
 single-pass awk and grep+sed; this module uses simple regex tokenization,
 which is faster, easier to test, and removes the need for the worker-level
 ``set +e`` / ``_require_int`` validation guards in the bash pipeline.
@@ -47,7 +47,7 @@ class ParsedCigar:
 def parse_cigar(cigar_str: str) -> ParsedCigar:
     """Parse a CIGAR string into total M, total D, and trailing soft-clip length.
 
-    Mirrors ``scripts/09a_parse_cigar.sh:20-34``. Single-pass tokenization
+    Mirrors ``legacy/09a_parse_cigar.sh@v1.2.1:20-34``. Single-pass tokenization
     (no per-op subprocess invocations like the bash version uses).
 
     Args:
@@ -81,7 +81,7 @@ def parse_cigar(cigar_str: str) -> ParsedCigar:
 def rebuild_cigar(cigar_str: str, match_counter: int) -> tuple[str, int]:
     """Rebuild a CIGAR string after right-clip walk correction.
 
-    Mirrors ``scripts/09d_rebuild_cigar.sh:8-37`` exactly. The function moves
+    Mirrors ``legacy/09d_rebuild_cigar.sh@v1.2.1:8-37`` exactly. The function moves
     ``match_counter`` bases from the trailing soft-clip into the trailing M
     operation, clamping the new soft-clip to 0 if it would go negative. When
     the new soft-clip becomes 0, it is dropped entirely (no ``0S`` suffix).

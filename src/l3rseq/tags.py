@@ -1,6 +1,6 @@
 """SAM tag construction for L3Rseq step 09 tail correction.
 
-Produces the 13 tags that ``scripts/09_tail_correct.sh`` emits per read, in
+Produces the 13 tags that ``legacy/09_tail_correct.sh@v1.2.1`` emits per read, in
 bash-compatible order, as pysam-format tuples ``(tag_name, value, type_char)``.
 
 Tag set
@@ -25,7 +25,7 @@ IR  i     Intron retained count — emitted together with SJ
 ==  ====  ==============================================================
 
 The order and conditional logic mirrors
-``scripts/09_tail_correct.sh:142-148`` and ``:229-235`` exactly. The
+``legacy/09_tail_correct.sh@v1.2.1:142-148`` and ``:229-235`` exactly. The
 differential test in Phase 1b compares ``samtools view`` output byte-for-byte
 against the bash version, so any reordering here will fail that gate.
 """
@@ -96,7 +96,7 @@ class Step09TagValues:
 def build_tags(values: Step09TagValues) -> list[TagTuple]:
     """Build the 13 step-09 SAM tags in bash-compatible order.
 
-    Mirrors the awk tag append logic in ``scripts/09_tail_correct.sh:142-148``
+    Mirrors the awk tag append logic in ``legacy/09_tail_correct.sh@v1.2.1:142-148``
     (no-right-clip path) and ``:229-235`` (with-right-clip path). Both paths
     emit the same tag set in the same order.
 

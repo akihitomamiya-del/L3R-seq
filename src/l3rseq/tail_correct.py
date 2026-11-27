@@ -1,9 +1,14 @@
 """Orchestrator for L3Rseq step 09 tail correction (Phase 1b rewrite).
 
-Replaces ``scripts/09_tail_correct.sh`` + subscripts 09a/09c/09d/09e/09f.
-The bash per-read subprocess spawn loop (which dominates runtime per
-``docs/step09_baseline.md``) becomes an in-process pysam iteration at
-htslib speed.
+Replaces the bash step 09 (``09_tail_correct.sh`` + subscripts 09a/09c/09d/
+09e/09f). Its per-read subprocess loop became an in-process pysam iteration.
+
+The bash scripts were removed from the repository after v1.2.1. Comments of
+the form ``legacy/09_tail_correct.sh@v1.2.1:LINE`` in this package point to
+them as they are at tag v1.2.1 (folder ``scripts/legacy/``), for readers who
+want to compare the two implementations. Note that the bash version predates
+two fixes made here only: the N-aware 3' end (7d75e68) and the per-sequence
+reference lookup.
 
 Architecture:
 
@@ -46,7 +51,7 @@ _LOG = logging.getLogger("l3rseq.tail_correct")
 _ATGC_TAIL_RE = re.compile(r"^[ATGCatgc]+$")
 
 #: M-op length extractor, matches ``grep -Eo '[0-9]+M'`` in the bash
-#: per-read worker (``scripts/09_tail_correct.sh:213``).
+#: per-read worker (``legacy/09_tail_correct.sh@v1.2.1:213``).
 _M_OP_RE = re.compile(r"(\d+)M")
 _N_OP_RE = re.compile(r"(\d+)N")
 
@@ -68,7 +73,7 @@ class CorrectionResult:
             reads, this is the original CIGAR (unchanged).
         tags: Step-09 SAM tags as pysam tuples. For chimeric reads, an
             empty list (tags are stripped — matches the bash
-            ``cut -f1-11`` at ``scripts/09_tail_correct.sh:175``).
+            ``cut -f1-11`` at ``legacy/09_tail_correct.sh@v1.2.1:175``).
     """
 
     kind: ReadKind
@@ -94,7 +99,7 @@ class SampleStats:
 def _sum_m_ops(cigar_str: str) -> int:
     """Sum the lengths of all M operations in a CIGAR string.
 
-    Matches ``scripts/09_tail_correct.sh:213`` and
+    Matches ``legacy/09_tail_correct.sh@v1.2.1:213`` and
     ``09d_rebuild_cigar.sh:16`` which use
     ``grep -Eo '[0-9]+M' | grep -Eo '[0-9]+' | awk '{a+=$1}'``.
     """
@@ -116,7 +121,7 @@ def _sum_n_ops(cigar_str: str) -> int:
 def _extract_rightclip_seq(query_sequence: str, new_tail_s: int) -> str:
     """Extract the remaining right-clip nucleotides.
 
-    Matches ``scripts/09_tail_correct.sh:222-223``::
+    Matches ``legacy/09_tail_correct.sh@v1.2.1:222-223``::
 
         rightclip_seq_new=$(echo "$seq" | grep -Eio "[ATGC]{$N}$" || true)
 
@@ -152,7 +157,7 @@ def compute_correction(
     :mod:`walk`, :mod:`variants`, :mod:`splice` modules and returns the
     new CIGAR plus the 13 step-09 SAM tags.
 
-    Mirrors the per-read body of ``scripts/09_tail_correct.sh:93-240``.
+    Mirrors the per-read body of ``legacy/09_tail_correct.sh@v1.2.1:93-240``.
 
     Args:
         cigar_str: The read's CIGAR string (from SAM field 6).
@@ -184,7 +189,7 @@ def compute_correction(
     total_n = _sum_n_ops(cigar_str)
 
     # cDNA hit → PCR chimera. Strip tags, return as-is. Matches
-    # scripts/09_tail_correct.sh:172-177.
+    # legacy/09_tail_correct.sh@v1.2.1:172-177.
     if blast_cdna_hit:
         return CorrectionResult(
             kind=ReadKind.CHIMERIC,
@@ -213,7 +218,7 @@ def compute_correction(
     # With right-clip: walk correct
     rightclip_seq = query_seq[-rightclip_n:]
     # Ref position of the first clipped base (1-based) — matches
-    # scripts/09_tail_correct.sh:184, plus N (the bash version predates
+    # legacy/09_tail_correct.sh@v1.2.1:184, plus N (the bash version predates
     # splice-preset input).
     ref_position = aln_start - 1 + total_m + total_d + total_n + 1
     match_counter = walk_correction(
@@ -235,7 +240,7 @@ def compute_correction(
         final_cigar = convert_intron_d_to_n(new_cigar, aln_start, introns)
 
     # Metrics use post-splice new_total_m + ORIGINAL total_d + N (matches
-    # scripts/09_tail_correct.sh:213-216).
+    # legacy/09_tail_correct.sh@v1.2.1:213-216).
     new_total_m = _sum_m_ops(final_cigar)
     terminus = aln_start - 1 + new_total_m + total_d + total_n
     matched_length = new_total_m + total_d + total_n
@@ -278,7 +283,7 @@ def _compute_no_clip(
     count_pattern: str,
     introns: list[Intron],
 ) -> CorrectionResult:
-    """No-right-clip fast path. Matches scripts/09_tail_correct.sh:114-152."""
+    """No-right-clip fast path. Matches legacy/09_tail_correct.sh@v1.2.1:114-152."""
     variants = call_variants(
         query_seq, cigar_str, ref_seq, aln_start, pattern, count_pattern
     )
@@ -379,7 +384,7 @@ def _preserve_blast_outputs(
 ) -> None:
     """Copy raw BLAST outputs into the sample output dir for inspection.
 
-    Matches ``scripts/09_tail_correct.sh:461-469``.
+    Matches ``legacy/09_tail_correct.sh@v1.2.1:461-469``.
     """
     if blast_result.query_fasta_path and blast_result.query_fasta_path.exists():
         shutil.copy(
@@ -413,7 +418,7 @@ def tail_correct_sample(
 ) -> SampleStats:
     """Process one sample's mapped_only SAM into corrected + chimeric BAMs.
 
-    Mirrors the per-sample body of ``scripts/09_tail_correct.sh:246-478``.
+    Mirrors the per-sample body of ``legacy/09_tail_correct.sh@v1.2.1:246-478``.
     Single-threaded — per-read parallelism deferred until the differential
     test passes and the benchmark shows it's needed.
     """
@@ -558,7 +563,7 @@ def tail_correct_directory(
 ) -> None:
     """Iterate all barcode/rpi samples in ``input_dir`` and correct each.
 
-    Mirrors ``scripts/09_tail_correct.sh:246-480`` outer loop.
+    Mirrors ``legacy/09_tail_correct.sh@v1.2.1:246-480`` outer loop.
     """
     _LOG.info("[Step 09py] Tail correction (python orchestrator)")
 
@@ -661,7 +666,7 @@ def main(argv: list[str] | None = None) -> int:
         prog="python -m l3rseq.tail_correct",
         description=(
             "Step 09 tail correction — pysam-based rewrite of "
-            "scripts/09_tail_correct.sh"
+            "legacy/09_tail_correct.sh@v1.2.1"
         ),
     )
     parser.add_argument(

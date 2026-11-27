@@ -255,7 +255,7 @@ use in the tail correction step.
 
 ---
 
-### Step 09 — Correct (`scripts/09_tail_correct.sh`)
+### Step 09 — Correct (`src/l3rseq/tail_correct.py`)
 
 Resolves the 3' soft-clipped region of each mapped read — the sequence
 extending beyond the reference endpoint. The CIGAR string is parsed, and a
@@ -512,10 +512,11 @@ patterns, SLAM-seq, splice discovery, BLAST chimera detection, walk
 correction, viewer API checks. **199 checks, ~70s.**
 Flags: `--skip-preprocess`, `--quick`, `--no-viewer`, `--test <N|NAME>`.
 
-### `tests/test_shell_functions.sh` (~310 lines)
-Unit tests for shell functions in isolation: CIGAR rebuild, intron parsing,
-splice junction detection, D→N conversion, BLAST batch helpers, and
-`_require_int`/`_require_str` validation guards for step 09.
+### `tests/test_shell_functions.sh`
+Unit tests for shell functions in isolation: `prepare_reference` (step 07),
+`setup_blast_db.sh` with relative paths, and the CSV columns of step 10. The
+step-09 helpers (CIGAR, splice, BLAST) are Python and tested in
+`tests/python/`.
 
 ### `tests/test_dispatcher.sh` (139 lines)
 Tests L3Rseq CLI argument parsing: help, version, subcommand routing, unknown
@@ -528,10 +529,6 @@ tests pass. **Run on host, not inside container.**
 ### `tests/test_real_data.sh` (456 lines)
 Validates pipeline on real/user-provided data: output files, SAM tags, edit
 counts, splice annotations. Configurable start/stop steps.
-
-### `tests/test_splice_real_data.sh` (390 lines)
-End-to-end splice workflow validation: mapping, intron discovery, step 09
-correction with splice annotation, step 10 metrics.
 
 ### `tests/test_bind_mount.sh` (277 lines)
 Docker bind-mount I/O: read-only inputs, writable outputs, UID/GID

@@ -48,7 +48,7 @@ L3Rseq has two equivalent execution paths:
 - **Bash dispatcher** — `L3Rseq run --input ... --outdir ... [flags]` (the original)
 - **Snakefile** — `snakemake --cores N --configfile config.yaml` (Phase 2 addition)
 
-Both produce the same outputs (verified by `tests/benchmarks/diff_step09.sh` and `diff_step11.sh` for the steps that have Python reimplementations). Use whichever fits your workflow — the dispatcher is simpler for one-off CLI runs, while Snakemake gives you resume-from-failure, DAG parallelism across `{barcode, RPI}` samples, and a declarative configuration surface.
+For the same samples both give the same corrected BAMs, CSVs and gene counts (checked by `tests/run_tests_snake.sh`; the README lists what differs around that). Use whichever fits your workflow — the dispatcher is simpler for one-off CLI runs, while Snakemake gives you resume-from-failure, DAG parallelism across `{barcode, RPI}` samples, and a declarative configuration surface.
 
 ### Quick start
 

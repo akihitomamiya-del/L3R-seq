@@ -126,6 +126,22 @@ All notable changes are documented here.
   positions; output file names; differences between the two execution
   paths).
 
+### Removed
+- The bash implementation of step 09 (`scripts/legacy/`, replaced by
+  `src/l3rseq/tail_correct.py` in v1.2.0), its benchmarks
+  (`tests/benchmarks/bench_step09*.sh`, `diff_step09.sh`) and the shell tests
+  of its helpers. It no longer matched the Python step 09 (no N-aware 3' end,
+  no per-sequence reference lookup). It stays readable at tag v1.2.1.
+- `tests/test_splice_real_data.sh`: it sourced a script path that no longer
+  existed and needed data that is not in the repository.
+- Finished planning and review notes from `docs/`
+  (`PIPELINE_MODERNIZATION.md`, `pipeline_speed_investigation.md`,
+  `pipeline_fast_storage_plan.md`, `parallel_step04_rollout_plan.md`,
+  `umic_seq_speedup_plan.md`, `snakemake_skip_correct.md`,
+  `step09_baseline.md`, `step09_phase1b_comparison.md`,
+  `HANDOFF_sudo_restriction.md`, `REVIEW_firewall_hardening.md`). They are
+  in the git history at tag v1.2.1.
+
 ### Added
 - `demux_drop_ambiguous` config key (step 03, default `false`): move reads whose
   RPI barcode is within the allowed errors of two RPIs to

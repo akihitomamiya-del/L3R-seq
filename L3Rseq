@@ -583,11 +583,8 @@ cmd_correct() {
     _resolve_ref "$ref_file" "$output_dir"
     ref_file="$REF_RESOLVED"
 
-    # Phase 1b: route step 09 through the pysam-backed Python orchestrator.
-    # Byte-identical to the bash version per tests/benchmarks/diff_step09.sh
-    # and ~25× faster at 4 threads per docs/step09_phase1b_comparison.md.
-    # The legacy bash implementation at scripts/09_tail_correct.sh is retained
-    # until Phase 1c as a fallback and for `bash tests/benchmarks/diff_step09.sh`.
+    # Step 09 is the Python module src/l3rseq/tail_correct.py (pysam). The
+    # bash implementation it replaced was removed after v1.2.1.
     local _py_args=(
         --input "$input_dir"
         --outdir "$output_dir"

@@ -1,6 +1,6 @@
 """Tests for src/l3rseq/variants.py — CIGAR-walk variant calling.
 
-The bash equivalent (scripts/09e_call_variants.sh) has no standalone unit
+The bash equivalent (legacy/09e_call_variants.sh@v1.2.1) has no standalone unit
 tests in test_shell_functions.sh — it's only exercised end-to-end. These
 pytest cases provide the unit-level coverage that was missing and document
 the exact CIGAR-walk semantics.

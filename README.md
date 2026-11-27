@@ -106,7 +106,7 @@ This runs the core pipeline (steps 01–10). Use `--start-at` and `--stop-at` to
 
 - **Snakemake** wins on larger jobs — DAG parallelism runs different stages concurrently for different RPIs. Has per-rule overhead (~1-2s per rule for conda activation + tmp staging) which can dominate on very small datasets (<20 RPIs, fast amplicon refs). On amplicon-scale data with few samples, the bash dispatcher with `--umi-parallel-jobs N` may finish in less wall time. On genome-wide refs or 30+ RPIs, snakemake's DAG parallelism dominates.
 - **Bash dispatcher** `--umi-parallel-jobs N` only parallelizes step 04. Stages 05-10 still iterate RPIs serially within each step (though tools like racon/minimap2 use multiple threads internally).
-- The devcontainer also mounts a fast `/runs` Docker volume (linked as `/workspace/runs`) so pipeline outputs avoid the slow Windows-host bind on WSL2. Combining ext4 + RPI parallelism gave ~30× end-to-end speedup vs the 9P baseline on LibCheck. Details in [docs/pipeline_speed_investigation.md](docs/pipeline_speed_investigation.md).
+- The devcontainer also mounts a fast `/runs` Docker volume (linked as `/workspace/runs`) so pipeline outputs avoid the slow Windows-host bind on WSL2. Combining ext4 + RPI parallelism gave ~30× end-to-end speedup vs the 9P baseline on LibCheck.
 
 To override per-step defaults from a YAML file when using the bash dispatcher, pass the global `--config-file` flag before the subcommand: `L3Rseq --config-file my.yaml run ...`.
 
@@ -300,7 +300,6 @@ docker compose run l3rseq L3Rseq run \
 | [Code overview](docs/code-overview.md) | Architecture, data flow, per-file summaries |
 | [Development](docs/development.md) | Viewer development, Snakemake, config model, Docker builds |
 | [Testing](docs/testing.md) | Test suite structure, coverage gaps, known issues |
-| [Pipeline modernization](docs/PIPELINE_MODERNIZATION.md) | Phase 0–4 history: Python port, Snakefile, config consolidation |
 
 ## License
 

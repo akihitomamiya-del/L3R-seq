@@ -7,8 +7,6 @@
 # Step bodies are unchanged; only inlined per-sample loops have been hoisted
 # into `_process_sample_NN` functions so they can be called from `shell:`.
 #
-# See docs/PIPELINE_MODERNIZATION.md for the full Phase 2 plan.
-#
 # Usage (from repo root):
 #   conda activate l3rseq_py
 #   snakemake --cores 4 --use-conda --configfile config.yaml

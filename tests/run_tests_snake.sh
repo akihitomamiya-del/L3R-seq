@@ -25,9 +25,7 @@
 #      tests/data/test_regions.tsv and `min_frac=0.3`, matching the bash
 #      side.
 #
-#   4. Diffs the equivalent files between the two output trees. The diff
-#      pattern is borrowed from tests/benchmarks/diff_step09.sh and
-#      tests/benchmarks/diff_step11.sh:
+#   4. Diffs the equivalent files between the two output trees:
 #        - step 09: `samtools view | sort | cmp` for each corrected BAM
 #        - step 11: text diff of gene_counts_all.tsv (set-equal via sort)
 #                   and per-sample / coverage TSVs
@@ -280,8 +278,7 @@ if [ "$MODE" = "skip-correct" ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# Step 3: diff step-09 corrected BAMs (samtools view | sort | cmp pattern,
-#         lifted from tests/benchmarks/diff_step09.sh). Skipped in
+# Step 3: diff step-09 corrected BAMs (samtools view | sort | cmp). Skipped in
 #         skip-correct mode — step 09 doesn't run, so there are no BAMs.
 # ---------------------------------------------------------------------------
 TMPDIR=$(mktemp -d)

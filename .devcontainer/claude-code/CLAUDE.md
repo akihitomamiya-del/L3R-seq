@@ -58,8 +58,8 @@ Step 04 runs N RPIs concurrently via `--umi-parallel-jobs N` (or
 `UMI_PARALLEL_JOBS=N`). Default 1. Threads divided evenly. Output
 byte-identical to serial. On 64-core hosts: `longread-umi` → 8 (~4-8×);
 `umic-seq` → 4 (~6-7×, internal multiprocessing.Pool — don't oversubscribe).
-Benchmarks: `docs/parallel_step04_rollout_plan.md`,
-`docs/umic_seq_speedup_plan.md`.
+(The benchmark notes were removed from `docs/` after v1.2.1; they are in the
+git history at that tag.)
 
 ## Fast output volume (`/runs`)
 
@@ -68,7 +68,6 @@ hook symlinks `/workspace/runs → /runs`. `TMPDIR=/runs/.tmp`. Survives
 container rebuilds; only `docker volume rm l3rseq-runs` deletes it.
 Bypasses Windows-host 9P overhead — ~30× speedup on Windows/WSL2.
 **No-op on native Linux** (already on ext4) but kept for portability.
-Background: `docs/pipeline_speed_investigation.md`.
 
 Inspect/back-up:
 ```bash
@@ -177,12 +176,11 @@ address the issue.
   multi-chromosome reference matching via FAI.
 - **Test flags**: don't add `--no-viewer` by default — the test suite
   handles viewer restart. Use `--quick` for fast iteration.
-- **Step 09 error handling**: `09_tail_correct.sh` uses `set -euo pipefail`
-  at file level, but per-read worker `_process_one_read()` starts with
-  `set +e`. Validation guards (`_require_int`, `_require_str`) check
-  `RESULT_*` after each subscript — silent failures get `FAILED` status +
-  `BUG:` warning. Other scripts use strict mode.
-- **Known issues**: `docs/development.md` § "Known issues" tracks bugs
+- **Step 09 is Python only** (`src/l3rseq/tail_correct.py`). The bash
+  version (`scripts/legacy/`) and its benchmarks were removed after v1.2.1;
+  code comments written as `legacy/09_tail_correct.sh@v1.2.1:LINE` point to it
+  at that tag.
+- **Known issues**: `docs/testing.md` § "Known issues" tracks bugs
   (coverage ignoring min-mapq, stale file globs after rename) and test
   gaps. Consult before working on steps 07-11 or the test suite.
 - **RPI-filter rerun**: `rm -rf` previous OUTDIR before rerunning
@@ -193,8 +191,8 @@ address the issue.
 
 The bash → Python modernization (Phases 0–4) is complete: step 09 + 11
 run from `src/l3rseq/` under `l3rseq_py`, the Snakefile wraps all 11
-steps, `config.yaml` is the single source of truth. History:
-`docs/PIPELINE_MODERNIZATION.md`.
+steps, `config.yaml` is the single source of truth. (The phase-by-phase
+history, `docs/PIPELINE_MODERNIZATION.md`, was removed after v1.2.1.)
 
 - **Pre-commit check trio for Python changes** (run before any commit
   under `src/l3rseq/` or `tests/python/`):
@@ -224,15 +222,14 @@ steps, `config.yaml` is the single source of truth. History:
   devcontainer. No `pip install -e .` shortcut; `src/l3rseq/` is on
   `pythonpath = ["src"]` (pyproject) and `PYTHONPATH=src` for module entry.
 - **Port shell tests verbatim** when rewriting bash → Python: every case
-  in `tests/test_shell_functions.sh` ports to pytest with same I/O. See
-  `tests/python/test_cigar.py`, `test_splice.py`.
+  of the shell test ports to pytest with the same inputs and outputs (as
+  `tests/python/test_cigar.py` and `test_splice.py` did for step 09).
 - **Differential test before flipping the dispatcher to Python**: prove
   byte-identical SAM/BAM output on full quick-test fixtures
   (`samtools view | sort | diff`). Document any deviation in the commit.
-  Pattern: `tests/benchmarks/diff_step09.sh`, `diff_step11.sh`.
+  Pattern: `tests/benchmarks/diff_step11.sh`, `tests/run_tests_snake.sh`.
 - **Benchmark with `date +%s.%N`**, not bash `SECONDS` (integer rounding
-  hides sub-10s signal). See `tests/benchmarks/bench_step09.sh` for the
-  multi-iteration min/median/mean pattern.
+  hides sub-10s signal); run several iterations and report min/median/mean.
 
 ## Running the pipeline with Snakemake
 
@@ -266,8 +263,8 @@ parallelism, resume-from-failure, and `skip_correct`.
   Step 06 falls into the trim-rev-only branch
   (`scripts/06_extract.sh:50-62`). Snakemake-native equivalent of the bash
   `--no-target-fwd` flag.
-- **No RNA editing analysis**: `skip_correct: true` (merged 2026-04-29,
-  `docs/snakemake_skip_correct.md`). DAG resolves to
+- **No RNA editing analysis**: `skip_correct: true` (merged 2026-04-29).
+  DAG resolves to
   `concat → trim → demux → umi → consensus → extract → map → count`,
   skipping `variants`/`correct`/`export_csv`. Still requires `regions:
   <path>`. `count.py:260-264` falls back from `09_correct/` to `07_map/`.

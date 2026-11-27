@@ -1,7 +1,7 @@
 """Tests for src/l3rseq/walk.py — right-clip walk correction.
 
 The walk algorithm is the per-base inner loop of step 09 tail correction.
-The bash equivalent (scripts/09c_walk_correction.sh) has no standalone unit
+The bash equivalent (legacy/09c_walk_correction.sh@v1.2.1) has no standalone unit
 tests in test_shell_functions.sh — it is only exercised end-to-end by the
 integration tests. These pytest cases provide the unit-level coverage that
 was missing.

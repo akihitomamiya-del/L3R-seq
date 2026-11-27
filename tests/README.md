@@ -88,17 +88,10 @@ identical output regardless of the host OS.
 
 ## Real data tests
 
-Separate from the synthetic suite, real data validation scripts exist:
-
-```bash
-bash tests/test_splice_real_data.sh   # 892 ccmFc reads, intron discovery + splice annotation (~20 sec)
-```
-
-The splice test activates its own conda environment and uses BLAST databases
-for chimeric read filtering.
-
-For the real-data guide and testing details, see the
-[README](../README.md#running-on-real-data).
+Separate from the synthetic suite, `tests/test_real_data.sh` checks the
+outputs of a run on your own data (it needs `--ref` and `--input` or
+`--reads`; no real data is in the repository). Run it with `--help` for the
+options.
 
 ## Regenerating test data
 

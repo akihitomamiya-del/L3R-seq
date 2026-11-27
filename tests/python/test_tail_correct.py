@@ -2,8 +2,8 @@
 
 These exercise the pure-Python per-read orchestration logic (the function
 that wires cigar/walk/variants/splice together) without touching pysam.
-The pysam I/O layer is exercised by the differential test in
-tests/benchmarks/diff_step09.sh.
+The pysam I/O layer is exercised by tests/python/test_tail_correct_io.py and
+by the expected outputs of tests/run_tests.sh.
 """
 
 from __future__ import annotations

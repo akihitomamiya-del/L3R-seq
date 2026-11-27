@@ -1,6 +1,6 @@
 """BLAST subprocess wrapper for L3Rseq step 09 chimera detection.
 
-Replaces ``scripts/09b_blast_rightclip.sh``. Runs ``blastn`` (via
+Replaces ``legacy/09b_blast_rightclip.sh@v1.2.1``. Runs ``blastn`` (via
 ``subprocess.run``) on batches of right-clipped sequences against two
 reference databases:
 
@@ -20,7 +20,7 @@ Semantics match the bash exactly:
 
 All BLAST I/O is file-based; intermediate files are left in ``workdir`` and
 their paths returned so the orchestrator can preserve them alongside the
-corrected BAM (matches ``scripts/09_tail_correct.sh:461-469`` which copies
+corrected BAM (matches ``legacy/09_tail_correct.sh@v1.2.1:461-469`` which copies
 the raw results into the sample output dir).
 """
 
@@ -31,14 +31,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 #: blastn tabular output columns for the ChrM search. Matches
-#: ``scripts/09b_blast_rightclip.sh:42``.
+#: ``legacy/09b_blast_rightclip.sh@v1.2.1:42``.
 _CHRM_OUTFMT = (
     "6 qseqid sseqid pident length mismatch gapopen "
     "qstart qend sstart send evalue bitscore"
 )
 
 #: cDNA output adds one more column (``stitle``) for the subject title.
-#: Matches ``scripts/09b_blast_rightclip.sh:69``.
+#: Matches ``legacy/09b_blast_rightclip.sh@v1.2.1:69``.
 _CDNA_OUTFMT = _CHRM_OUTFMT + " stitle"
 
 
@@ -88,7 +88,7 @@ def blast_db_exists(db_path: Path | None) -> bool:
 def _write_query_fasta(queries: list[tuple[int, str]], path: Path) -> None:
     """Write the query batch as FASTA with ``>Rightclip_<idx>`` headers.
 
-    Format matches ``scripts/09b_blast_rightclip.sh:22``::
+    Format matches ``legacy/09b_blast_rightclip.sh@v1.2.1:22``::
 
         >Rightclip_<idx>
         <sequence>
@@ -103,7 +103,7 @@ def _parse_hits(tabular_path: Path) -> frozenset[int]:
 
     The first column (``qseqid``) has the form ``Rightclip_<idx>``. Returns
     a frozenset of the parsed integer indices, matching the bash pipeline
-    ``cut -f1 | sort -u`` in ``scripts/09b_blast_rightclip.sh:47,76``.
+    ``cut -f1 | sort -u`` in ``legacy/09b_blast_rightclip.sh@v1.2.1:47,76``.
     """
     hits: set[int] = set()
     if not tabular_path.exists():
@@ -131,7 +131,7 @@ def _run_blastn(
     """Run ``blastn`` once. stderr is suppressed and failures are tolerated.
 
     Matches the bash ``|| true`` fallthrough in
-    ``scripts/09b_blast_rightclip.sh:43,71``: if blastn crashes or produces
+    ``legacy/09b_blast_rightclip.sh@v1.2.1:43,71``: if blastn crashes or produces
     no output, the orchestrator still continues — reads just get walk-
     corrected without BLAST filtering.
     """
@@ -167,7 +167,7 @@ def run_batch_blast(
 ) -> BatchBlastResult:
     """Run batch BLAST against ChrM and cDNA DBs on a set of rightclip queries.
 
-    Mirrors ``scripts/09b_blast_rightclip.sh:25-80`` with the bash's
+    Mirrors ``legacy/09b_blast_rightclip.sh@v1.2.1:25-80`` with the bash's
     ``init_blast_batch`` / ``collect_blast_query`` / ``lookup_*`` functions
     folded into a single call: the caller passes the full query list and
     gets back frozensets to use with ``in`` checks.
@@ -178,7 +178,7 @@ def run_batch_blast(
             empty result.
         chrm_db: Path to the ChrM BLAST DB (no file extension). ``None`` or
             missing DB disables all BLAST — matches the bash
-            ``blast_available`` gate at ``scripts/09_tail_correct.sh:322``.
+            ``blast_available`` gate at ``legacy/09_tail_correct.sh@v1.2.1:322``.
         cdna_db: Path to the cDNA BLAST DB. Only searched for reads that
             had no ChrM hit. ``None`` or missing DB disables cDNA search.
         workdir: Directory for intermediate files (query FASTA, raw outputs).

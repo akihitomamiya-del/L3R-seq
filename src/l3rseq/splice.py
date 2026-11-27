@@ -1,6 +1,6 @@
 """Intron splicing detection and CIGAR D→N conversion for L3Rseq step 09.
 
-Replaces ``scripts/09f_splice_check.sh``. Three public functions:
+Replaces ``legacy/09f_splice_check.sh@v1.2.1``. Three public functions:
 
 * :func:`parse_introns` — load intron coordinates from shorthand,
   BED, or GFF3/GTF.
@@ -21,19 +21,19 @@ from dataclasses import dataclass
 from pathlib import Path
 
 # Minimum length for a CIGAR D or N operation to be considered a candidate
-# splice junction (matches scripts/09f_splice_check.sh:149).
+# splice junction (matches legacy/09f_splice_check.sh@v1.2.1:149).
 _MIN_DEL_LEN = 50
 
 # Tolerance (bp) on each side when matching a CIGAR deletion to an annotated
-# intron (matches scripts/09f_splice_check.sh:200).
+# intron (matches legacy/09f_splice_check.sh@v1.2.1:200).
 _BOUNDARY_TOL = 10
 
 # Required length match: deletion must be at least this fraction of the
-# annotated intron length (matches scripts/09f_splice_check.sh:202).
+# annotated intron length (matches legacy/09f_splice_check.sh@v1.2.1:202).
 _MIN_LEN_RATIO_PCT = 80
 
 # Minimum read coverage on each flank of an intron required for the read
-# to be considered "spanning" the intron (matches scripts/09f_splice_check.sh:182).
+# to be considered "spanning" the intron (matches legacy/09f_splice_check.sh@v1.2.1:182).
 _FLANK_REQUIRED = 20
 
 
@@ -82,7 +82,7 @@ class SpliceResult:
 def parse_introns(spec: str) -> list[Intron]:
     """Parse an intron specification into a list of :class:`Intron` objects.
 
-    Mirrors ``scripts/09f_splice_check.sh:19-58``. Three input formats:
+    Mirrors ``legacy/09f_splice_check.sh@v1.2.1:19-58``. Three input formats:
 
     * **Shorthand**: ``"500-2100"`` or ``"500-2100,3500-4200"``. Numbers are
       taken as-is (already 0-based half-open).
@@ -180,7 +180,7 @@ def _parse_gff(path: Path) -> list[Intron]:
         return []
 
     # Infer introns from sorted exon gaps. Matches the bash logic in
-    # scripts/09f_splice_check.sh:99-110.
+    # legacy/09f_splice_check.sh@v1.2.1:99-110.
     exons.sort(key=lambda pair: pair[0])
     inferred: list[Intron] = []
     prev_end = 0
@@ -199,7 +199,7 @@ def _parse_gff(path: Path) -> list[Intron]:
 def check_splice(cigar_str: str, aln_start: int, introns: list[Intron]) -> SpliceResult:
     """Classify each annotated intron as spliced, retained, or not-spanned.
 
-    Mirrors ``scripts/09f_splice_check.sh:115-219``.
+    Mirrors ``legacy/09f_splice_check.sh@v1.2.1:115-219``.
 
     Walks the CIGAR to find large deletions (and N intron-skips) of length
     ``>= 50``, then for each annotated intron determines whether the read
@@ -254,7 +254,7 @@ def check_splice(cigar_str: str, aln_start: int, introns: list[Intron]) -> Splic
     for intron in introns:
         # Spanning check: read must extend at least _FLANK_REQUIRED bp before
         # intron start AND _FLANK_REQUIRED bp after intron end. Matches the
-        # bash conditions at scripts/09f_splice_check.sh:182.
+        # bash conditions at legacy/09f_splice_check.sh@v1.2.1:182.
         if (
             aln_start_0 > intron.start - _FLANK_REQUIRED
             or read_end_ref < intron.end + _FLANK_REQUIRED
@@ -298,7 +298,7 @@ def convert_intron_d_to_n(
 ) -> str:
     """Rewrite intron-matching D operations as N for proper SAM semantics.
 
-    Mirrors ``scripts/09f_splice_check.sh:224-291``.
+    Mirrors ``legacy/09f_splice_check.sh@v1.2.1:224-291``.
 
     Walks the CIGAR; for each D operation of length ≥ 50, checks whether it
     matches an annotated intron (within ±10 bp on each side AND ≥ 80% of the

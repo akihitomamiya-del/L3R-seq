@@ -1,6 +1,6 @@
 """CIGAR-walk variant calling for L3Rseq tail correction (step 09).
 
-Replaces ``scripts/09e_call_variants.sh``. The bash version is a single awk
+Replaces ``legacy/09e_call_variants.sh@v1.2.1``. The bash version is a single awk
 pass that walks the CIGAR and compares each base to a pre-loaded reference,
 emitting variant strings and counting editing events by pattern category.
 This Python version does the same in pure Python — no awk subprocess, no
@@ -31,7 +31,7 @@ class VariantResult:
         variants_str: Semicolon-separated variant string in the format
             ``"<1-based-pos><ref><alt>;<pos><ref><alt>;..."``. Trailing
             ``";"`` is preserved to match the bash version's printf output
-            (``scripts/09e_call_variants.sh:49``). Empty string if no
+            (``legacy/09e_call_variants.sh@v1.2.1:49``). Empty string if no
             variants were found.
         ec: Editing count — number of variant entries whose ref+alt suffix
             matches one of the comma-separated primary patterns.
@@ -60,7 +60,7 @@ def call_variants(
 ) -> VariantResult:
     """Walk a read's CIGAR and call mismatch variants against the reference.
 
-    Mirrors ``scripts/09e_call_variants.sh:33-77`` exactly. Single-pass CIGAR
+    Mirrors ``legacy/09e_call_variants.sh@v1.2.1:33-77`` exactly. Single-pass CIGAR
     walk that emits variant strings and counts editing events by pattern
     category.
 

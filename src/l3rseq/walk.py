@@ -1,6 +1,6 @@
 """Right-clip walk correction for L3Rseq tail correction (step 09).
 
-Replaces ``scripts/09c_walk_correction.sh``. The bash version grep'd the
+Replaces ``legacy/09c_walk_correction.sh@v1.2.1``. The bash version grep'd the
 variant file once per right-clip base; this version takes a pre-loaded
 frozenset of mismatch strings (loaded once by the caller), eliminating
 ~N grep invocations per read where N is the clip length.
@@ -21,7 +21,7 @@ def walk_correction(
 ) -> int:
     """Walk a right-clip sequence against the reference, returning matched bases.
 
-    Mirrors ``scripts/09c_walk_correction.sh:9-55`` exactly. Walks base-by-base
+    Mirrors ``legacy/09c_walk_correction.sh@v1.2.1:9-55`` exactly. Walks base-by-base
     from the start of the right-clip and the corresponding reference position,
     advancing both pointers on a nucleotide match (or a tolerated editing
     variant) and stopping at the first real mismatch.
@@ -36,7 +36,7 @@ def walk_correction(
         ref_position: 1-based reference position of the FIRST clipped base.
             The caller computes this as
             ``aln_start - 1 + total_m + total_d + 1``
-            (see ``scripts/09_tail_correct.sh:184``).
+            (see ``legacy/09_tail_correct.sh@v1.2.1:184``).
         rightclip_seq: The right-clip nucleotide sequence (uppercase ATGC).
             Its length determines the maximum walk distance.
         known_variants: Frozen set of mismatch strings of the form
@@ -68,7 +68,7 @@ def walk_correction(
     while rightclip_position < rightclip_n:
         # Get reference base at 1-based cur_ref_pos. Slicing returns "" on
         # out-of-bounds, matching the bash substring semantics
-        # (scripts/09c_walk_correction.sh:30).
+        # (legacy/09c_walk_correction.sh@v1.2.1:30).
         ref_base = ref_seq[cur_ref_pos - 1 : cur_ref_pos]
         clip_base = rightclip_seq[rightclip_position]
 
@@ -80,7 +80,7 @@ def walk_correction(
             continue
 
         # Mismatch — check if it's a known editing variant.
-        # Mismatch encoding matches scripts/09c_walk_correction.sh:42:
+        # Mismatch encoding matches legacy/09c_walk_correction.sh@v1.2.1:42:
         # "${ref_position}${ref_base_char}${clip_base_char}"
         mismatch = f"{cur_ref_pos}{ref_base}{clip_base}"
         if mismatch in known_variants:

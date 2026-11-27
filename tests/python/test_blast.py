@@ -69,7 +69,7 @@ class TestEmptyAndMissingDb:
 
     def test_no_chrm_db_short_circuits_entirely(self, tmp_path: Path) -> None:
         # Matches bash: if ChrM DB is missing, no BLAST runs at all,
-        # regardless of cDNA DB presence (scripts/09_tail_correct.sh:322).
+        # regardless of cDNA DB presence (legacy/09_tail_correct.sh@v1.2.1:322).
         queries = [(1, "ACGT"), (2, "TTTT")]
         with patch("l3rseq.blast.subprocess.run") as mock_run:
             result = run_batch_blast(queries, None, None, tmp_path)
