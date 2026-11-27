@@ -243,12 +243,19 @@ run_step_10() {
         local _sam="$_cdir/${_rpi_prefix}corrected.sam"
         if [ -f "$_sam" ]; then
             local _corrected _abnormal _ec_sum
-            _corrected=$(grep -cv '^@' "$_sam")
+            # `|| true`: grep exits 1 when it counts 0 lines (a sample with no
+            # corrected read), which stopped the run after all CSVs were written.
+            _corrected=$(grep -cv '^@' "$_sam" || true)
             _chimeric=0
             if [ -f "$_cdir/${_rpi_prefix}chimeric_rightclip.sam" ]; then
                 _chimeric=$(grep -cv '^@' "$_cdir/${_rpi_prefix}chimeric_rightclip.sam" 2>/dev/null) || _chimeric=0
             fi
-            _ec_sum=$(grep -v '^@' "$_sam" | grep -oE 'EC:i:[0-9]+' | sed 's/EC:i://' | awk '{s+=$1} END{print s+0}')
+            _ec_sum=$(awk '!/^@/ { line = $0
+                    while (match(line, /EC:i:[0-9]+/)) {
+                        s += substr(line, RSTART + 5, RLENGTH - 5)
+                        line = substr(line, RSTART + RLENGTH)
+                    } }
+                END { printf "%.0f\n", s }' "$_sam")
             _summary_append "$output_dir" "$_bname" "$_rname" "09" "corrected_reads" "$_corrected" || echo "  WARNING: Failed to write summary metric" >&2
             _summary_append "$output_dir" "$_bname" "$_rname" "09" "chimeric_clips" "$_chimeric" || echo "  WARNING: Failed to write summary metric" >&2
             _summary_append "$output_dir" "$_bname" "$_rname" "09" "total_editing_count" "$_ec_sum" || echo "  WARNING: Failed to write summary metric" >&2

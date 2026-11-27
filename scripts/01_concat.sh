@@ -18,8 +18,14 @@ run_step_01() {
         [ -d "$input_dir/$barcode_dir" ] || continue
 
         local n_files
-        n_files=$(ls "$input_dir/$barcode_dir"/*fastq.gz 2>/dev/null | wc -l)
+        n_files=$(find "$input_dir/$barcode_dir" -maxdepth 1 -name '*fastq.gz' | wc -l)
         echo "  $barcode_dir: $n_files fastq.gz files"
+        if [ "$n_files" -eq 0 ]; then
+            # (`ls ... | wc -l` failed here under pipefail and stopped the
+            # run without a message, also for the barcodes still to come.)
+            echo "  WARNING: no *fastq.gz file in $input_dir/$barcode_dir, skipped" >&2
+            continue
+        fi
 
         local out_name
         if [ -n "$prefix" ]; then
@@ -32,6 +38,11 @@ run_step_01() {
             > "$output_dir/01_concat/${out_name}.fastq.gz"
 
     done
+
+    if ! compgen -G "$output_dir/01_concat/*.fastq.gz" > /dev/null; then
+        echo "[Step 01] ERROR: no reads found. --input must contain one folder per barcode, each with *fastq.gz files (got: $input_dir)" >&2
+        return 1
+    fi
 
     echo "[Step 01] Done. Output in $output_dir/01_concat/"
 

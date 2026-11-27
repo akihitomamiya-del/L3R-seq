@@ -20,8 +20,8 @@
 # Precedence in the dispatcher:
 #     CLI flag > YAML value (YAML_*) > fallback DEFAULT_*
 #
-# The loader never crashes the dispatcher. Any error is reported to stderr
-# and the fallback values remain active.
+# A config file that was asked for but cannot be loaded stops the dispatcher
+# (l3rseq_load_config returns 1); it does not fall back to the defaults.
 
 # ---------------------------------------------------------------------------
 # _fallback_defaults — pure-bash defaults (the floor of the precedence stack)
@@ -87,9 +87,10 @@ _fallback_defaults() {
 #
 # On success: writes `DEFAULT_<KEY>=<value>` and `YAML_<KEY>=<value>` lines
 # to stdout; the caller evals them to overlay defaults and expose run-scoped
-# keys. On any failure (missing file, no l3rseq_py env, malformed YAML):
-# writes nothing to stdout, logs a warning to stderr, and returns 0 so the
-# dispatcher keeps running on fallback values.
+# keys. With no file name, or a file that does not exist, it writes nothing
+# and returns 0. If the file exists but cannot be loaded (no python, YAML
+# syntax error) it writes nothing to stdout, explains on stderr and returns 1:
+# the dispatcher stops, because the file was asked for with --config-file.
 # ---------------------------------------------------------------------------
 l3rseq_load_config() {
     local yaml_path="${1:-}"
@@ -111,16 +112,17 @@ l3rseq_load_config() {
     elif command -v python3 >/dev/null 2>&1; then
         py="python3"
     else
-        echo "[load_config] python3 not found; staying on fallback defaults" >&2
-        return 0
+        echo "[load_config] python3 not found: cannot read $yaml_path" >&2
+        return 1
     fi
 
+    # stderr is not captured: python's messages go to the terminal, and only
+    # the assignments on stdout are handed to `eval`.
     local output
     if ! output="$(PYTHONPATH="$src_dir" "$py" -m l3rseq.config \
-                    --config-file "$yaml_path" --mode bash 2>&1)"; then
-        echo "[load_config] failed to parse $yaml_path:" >&2
-        echo "$output" >&2
-        return 0
+                    --config-file "$yaml_path" --mode bash)"; then
+        echo "[load_config] failed to parse $yaml_path" >&2
+        return 1
     fi
     printf '%s\n' "$output"
 }
