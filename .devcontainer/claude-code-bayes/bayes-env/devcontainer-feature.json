@@ -1,0 +1,6 @@
+{
+  "id": "bayes-env",
+  "version": "1.0.0",
+  "name": "Bayesian modelling conda env (bayes)",
+  "description": "Adds a `bayes` conda env (NumPyro/JAX, PyMC + nutpie, CmdStanPy + CmdStan, ArviZ) to an image that already has /opt/miniforge. Analysis tooling only; the L3Rseq pipeline does not use it."
+}

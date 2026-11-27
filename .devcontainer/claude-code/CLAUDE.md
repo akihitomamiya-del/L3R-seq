@@ -82,6 +82,7 @@ docker run --rm -v l3rseq-runs:/data -v "$PWD:/out" alpine \
 |---|---|
 | `devcontainer.json` (root) | Default for Codespaces. Pre-built ghcr image. No Claude CLI. |
 | `claude-code/` | Builds Dockerfile. Adds Claude CLI, firewall, dev tooling. |
+| `claude-code-bayes/` | Same as `claude-code/`, plus a `bayes` conda env (NumPyro/JAX, PyMC, CmdStan) installed from an exact package list, optional GPU pass-through, and a fixed pipeline image tag. Analysis only; see its README. |
 | `build/` | Builds Dockerfile. For testing local image changes. |
 
 ## Docker image publishing
@@ -90,7 +91,15 @@ Base: `ghcr.io/akihitomamiya-del/l3rseq`. CI publishes on version tags:
 ```bash
 git tag v1.0.XX && git push origin v1.0.XX
 ```
-Then rebuild devcontainer to pick up the new image.
+The workflow builds amd64 + arm64, publishes `:v1.0.XX`, tests that image,
+and only then moves `:latest`. A tag with a hyphen (`v1.0.XX-rc1`) is built
+and tested but never becomes `:latest`: use one to rehearse a release, in
+particular after a Dockerfile change (it cannot be built inside this
+container).
+
+Which image a dev container is built on: `claude-code/` follows `:latest`
+(rebuild to pick up a release); `claude-code-bayes/` stays on the tag in its
+`devcontainer.json` (`L3RSEQ_IMAGE_TAG`) until that is changed on purpose.
 
 ## Branch protection
 
@@ -106,6 +115,8 @@ Three copies — update all three when changing this file:
 3. `/workspace/CLAUDE.md` — **gitignored**, may not exist
 
 Quick sync: `cp .devcontainer/claude-code/CLAUDE.md ~/.claude/CLAUDE.md`
+(in the `claude-code-bayes/` container also append
+`.devcontainer/claude-code-bayes/CLAUDE.bayes.md`; its README has the command).
 
 ## Before starting work
 

@@ -143,6 +143,13 @@ All notable changes are documented here.
   in the git history at tag v1.2.1.
 
 ### Added
+- Dev container "L3Rseq Pipeline (Claude Code + Bayes)"
+  (`.devcontainer/claude-code-bayes/`): the Claude Code Sandbox container plus
+  a `bayes` conda env for Bayesian modelling (NumPyro/JAX, PyMC + nutpie,
+  CmdStanPy + CmdStan, ArviZ) installed from an exact package list, optional
+  GPU pass-through, and a fixed pipeline image tag (`L3RSEQ_IMAGE_TAG`, a new
+  build argument of `claude-code/Dockerfile`, default `latest`). Analysis
+  tooling; the pipeline does not use it.
 - `demux_drop_ambiguous` config key (step 03, default `false`): move reads whose
   RPI barcode is within the allowed errors of two RPIs to
   `<barcode>_unclassified_ambiguous.fastq` instead of letting cutadapt give them

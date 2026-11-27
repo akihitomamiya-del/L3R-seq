@@ -4,7 +4,10 @@
 # included) with dev tooling, Claude CLI, and a network firewall
 # for safe --dangerously-skip-permissions use.
 # ============================================================
-FROM ghcr.io/akihitomamiya-del/l3rseq:latest
+# L3RSEQ_IMAGE_TAG chooses the release of the pipeline image. "latest" here;
+# the Claude Code + Bayes config (../claude-code-bayes/) passes a fixed tag.
+ARG L3RSEQ_IMAGE_TAG=latest
+FROM ghcr.io/akihitomamiya-del/l3rseq:${L3RSEQ_IMAGE_TAG}
 
 ARG TZ
 ENV TZ="${TZ:-America/Los_Angeles}"

@@ -1,0 +1,91 @@
+// Claude Code Sandbox + Bayesian modelling env.
+// Same image, firewall, mounts and commands as ../claude-code/devcontainer.json
+// (it builds that Dockerfile unchanged); the only additions are the local
+// `bayes-env` Feature, optional GPU pass-through, one JAX env var and the
+// CLAUDE.bayes.md addendum and a fixed pipeline image tag. Keep the rest in
+// sync with ../claude-code/. See README.md in this folder, in particular
+// before switching to this container from the Claude Code Sandbox one.
+{
+  "name": "L3Rseq Pipeline (Claude Code + Bayes)",
+  "build": {
+    "dockerfile": "../claude-code/Dockerfile",
+    "context": "../..",
+    "args": {
+      // Release of the pipeline image this container is built on. Fixed (not
+      // "latest") so that a rebuild does not change the pipeline tools under
+      // running analyses; the pipeline code itself comes from /workspace.
+      "L3RSEQ_IMAGE_TAG": "v1.2.1",
+      "TZ": "${localEnv:TZ:UTC}",
+      "CLAUDE_CODE_VERSION": "latest",
+      "GIT_DELTA_VERSION": "0.18.2",
+      "ZSH_IN_DOCKER_VERSION": "1.2.0"
+    }
+  },
+  "runArgs": [
+    "--cap-add=NET_ADMIN",
+    "--cap-add=NET_RAW"
+  ],
+  // Pass the host GPU through (--gpus all) for the `bayes` env (CUDA jaxlib).
+  // "optional" skips it only when Docker has no nvidia runtime; it does not
+  // check that the driver works. If host `nvidia-smi` fails (e.g. an
+  // unattended NVIDIA update not yet followed by a reboot), the container
+  // won't start ("failed to fulfil mount request ... nvidia ..."): reboot the
+  // host, or start CPU-only with the VS Code setting
+  // "dev.containers.gpuAvailability": "none" + Rebuild Container.
+  "hostRequirements": {
+    "gpu": "optional"
+  },
+  "features": {
+    "ghcr.io/devcontainers/features/github-cli:1": {},
+    // Local Feature: builds the `bayes` conda env on top of the Claude Code
+    // image from an exact package list (bayes-env/install.sh, README.md).
+    "./bayes-env": {}
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "GitHub.codespaces",
+        "anthropic.claude-code",
+        "eamodio.gitlens",
+        // mermaid renders natively via VS Code's built-in mermaid-markdown-features
+        "mechatroner.rainbow-csv"
+      ],
+      "settings": {
+        "terminal.integrated.defaultProfile.linux": "zsh"
+      }
+    }
+  },
+  "remoteUser": "vscode",
+  "updateRemoteUserUID": true,
+  "mounts": [
+    "source=claude-code-bashhistory-${devcontainerId},target=/commandhistory,type=volume",
+    "source=claude-code-config-${devcontainerId},target=/home/vscode/.claude,type=volume",
+    "source=l3rseq-runs,target=/runs,type=volume"
+  ],
+  "containerEnv": {
+    "NODE_OPTIONS": "--max-old-space-size=4096",
+    "CLAUDE_CONFIG_DIR": "/home/vscode/.claude",
+    "POWERLEVEL9K_DISABLE_GITSTATUS": "true",
+    "IGV_DATA_DIR": "/runs",
+    "PUPPETEER_SKIP_DOWNLOAD": "true",
+    // JAX would otherwise reserve 75% of GPU memory at first use
+    "XLA_PYTHON_CLIENT_PREALLOCATE": "false"
+  },
+  "remoteEnv": {
+    "ANTHROPIC_API_KEY": "${localEnv:ANTHROPIC_API_KEY}",
+    "CLAUDE_CODE_OAUTH_TOKEN": "${localEnv:CLAUDE_CODE_OAUTH_TOKEN}",
+    "TMPDIR": "/runs/.tmp"
+  },
+  "workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind,consistency=delegated",
+  "workspaceFolder": "/workspace",
+  "forwardPorts": [8080],
+  "portsAttributes": {
+    "8080": { "label": "IGV Viewer", "onAutoForward": "notify" }
+  },
+  "postCreateCommand": "mkdir -p ~/.claude && cp /workspace/.devcontainer/claude-code/CLAUDE.md ~/.claude/CLAUDE.md && cat /workspace/.devcontainer/claude-code-bayes/CLAUDE.bayes.md >> ~/.claude/CLAUDE.md && cd /workspace/igv_viewer && npm install && sudo /usr/local/bin/fix-runs-perms.sh && mkdir -p /runs/.tmp && (test -L /workspace/runs || (test -d /workspace/runs && mv /workspace/runs /workspace/runs.bind-old || true; ln -s /runs /workspace/runs))",
+  "postStartCommand": {
+    "firewall": "sudo /usr/local/bin/start-firewall.sh",
+    "igv-viewer": "setsid -f node /workspace/igv_viewer/server.js > /tmp/igv-server.log 2>&1"
+  },
+  "waitFor": "postStartCommand"
+}
