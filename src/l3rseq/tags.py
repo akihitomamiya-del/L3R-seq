@@ -138,7 +138,8 @@ def build_tags(values: Step09TagValues) -> list[TagTuple]:
                 f"{values.doublesorter} exceeds int32 range; DS will be "
                 "omitted for reads with reference positions > ~215kb. "
                 "This is expected on genome-wide references and does not "
-                "affect EC/3E/VR/SJ correctness.",
+                "affect EC/3E/VR/SJ correctness. Step 10 still writes the "
+                "value to the CSV (computed from 3E and RC).",
                 file=sys.stderr,
             )
             _warned_ds_overflow = True

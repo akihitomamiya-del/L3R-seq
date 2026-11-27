@@ -452,6 +452,40 @@ fi
 echo ""
 
 # ============================================================================
+# Step 10: every CSV row has the header's columns, also without a DS tag
+# ============================================================================
+
+echo "--- 10_export_csv.sh (DS left out by step 09 on long references) ---"
+
+_X_TMP=$(mktemp -d)
+mkdir -p "$_X_TMP/in/bc_RPI_1" "$_X_TMP/out/10_csv"
+# Two step-09 records: the second ends beyond position 214,748, where step 09
+# cannot write DS (3' end x 10000 + tail length) as a SAM integer.
+{
+    printf '@SQ\tSN:long\tLN:300000\n'
+    printf 'near\t0\tlong\t1\t60\t8M2S\t*\t0\t0\tACGTACGTAA\tIIIIIIIIII\t3E:i:8\tRC:i:2\tRS:Z:AA\tTL:i:0\tDS:i:80002\tEC:i:0\tNC:i:0\tmL:i:8\tVR:Z:\n'
+    printf 'far\t0\tlong\t250001\t60\t8M2S\t*\t0\t0\tACGTACGTAA\tIIIIIIIIII\t3E:i:250008\tRC:i:2\tRS:Z:AA\tTL:i:0\tEC:i:1\tNC:i:0\tmL:i:8\tVR:Z:250003CT;\n'
+} > "$_X_TMP/in/bc_RPI_1/bc_RPI_1_corrected.sam"
+(
+    source "$PIPELINE_DIR/scripts/10_export_csv.sh"
+    _process_sample_10 bc bc_RPI_1 "$_X_TMP/in/bc_RPI_1" "$_X_TMP/out" \
+        "QNAME,FLAG,RNAME,POS,MAPQ,CIGAR,RNEXT,PNEXT,TLEN,SEQ,QUAL,ThreePrime_end,ThreePrime_tail_length,ThreePrime_tail_seq,translocation,double_sorter,editing_count" \
+        "noise_count,matched_length,All_mismatches" "splice_pattern,introns_spliced,introns_retained"
+) > /dev/null 2>&1
+_X_CSV="$_X_TMP/out/10_csv/bc_bc_RPI_1.csv"
+check_exact "step 10: every row has the header's 20 columns" \
+    "$(awk -F, '{print NF}' "$_X_CSV" | sort -u | tr '\n' ' ')" "20 "
+check_exact "step 10: a row with DS is copied unchanged" \
+    "$(sed -n 2p "$_X_CSV")" "near,0,long,1,60,8M2S,*,0,0,ACGTACGTAA,IIIIIIIIII,3E:i:8,RC:i:2,RS:Z:AA,TL:i:0,DS:i:80002,EC:i:0,NC:i:0,mL:i:8,VR:Z:"
+check_exact "step 10: a missing DS is restored from 3E and RC" \
+    "$(awk -F, 'NR==3 {print $16}' "$_X_CSV")" "DS:i:2500080002"
+check_exact "step 10: editing_count stays in its own column" \
+    "$(awk -F, 'NR==3 {print $17}' "$_X_CSV")" "EC:i:1"
+rm -rf "$_X_TMP"
+
+echo ""
+
+# ============================================================================
 # Summary
 # ============================================================================
 

@@ -185,8 +185,24 @@ _process_sample_10() {
         header="${header},${header_sj}"
     fi
 
-    # Strip SAM header, convert tabs to commas, add CSV header
-    sed '/^@/d' "$corrected_sam" | sed 's/\t/,/g' > "$csv_file"
+    # Strip SAM header, convert tabs to commas, add CSV header.
+    # Step 09 leaves the DS tag out when its value (3' end x 10000 + tail
+    # length) does not fit a SAM integer, i.e. for reads ending beyond
+    # position ~214,748 of a long reference. Such a row had one column fewer
+    # than the header, so every later column was shifted. The value is put
+    # back here from 3E and RC (%.0f: mawk's %d stops at 2^31).
+    awk -F'\t' '
+        /^@/ { next }
+        {
+            if ($16 !~ /^DS:/ && $12 ~ /^3E:i:/ && $13 ~ /^RC:i:/) {
+                ds = sprintf("DS:i:%.0f", substr($12, 6) * 10000 + substr($13, 6))
+                for (i = NF; i >= 16; i--) $(i + 1) = $i
+                $16 = ds
+            }
+            line = $1
+            for (i = 2; i <= NF; i++) line = line "," $i
+            print line
+        }' "$corrected_sam" > "$csv_file"
     { echo "$header"; cat "$csv_file"; } > "${csv_file}.tmp" && mv "${csv_file}.tmp" "$csv_file"
 
     # Generate quality report
