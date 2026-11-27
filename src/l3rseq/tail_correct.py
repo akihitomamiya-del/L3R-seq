@@ -31,7 +31,7 @@ from pathlib import Path
 
 import pysam
 
-from l3rseq.blast import BatchBlastResult, run_batch_blast
+from l3rseq.blast import BatchBlastResult, blast_db_exists, run_batch_blast
 from l3rseq.cigar import parse_cigar, rebuild_cigar
 from l3rseq.splice import Intron, check_splice, convert_intron_d_to_n, parse_introns
 from l3rseq.tags import Step09TagValues, TagTuple, build_tags
@@ -491,6 +491,43 @@ def tail_correct_sample(
     )
 
 
+def _log_blast_status(
+    chrm_db: Path | None, cdna_db: Path | None, clip_thresh: int
+) -> None:
+    """Say once, before the samples, which right-clip BLAST searches are off.
+
+    Without the organelle database no right clip is searched at all (the cDNA
+    search only runs on clips that missed the organelle database), so no read
+    is marked as a translocation or set aside as chimeric. That used to
+    happen without any message.
+    """
+    if not blast_db_exists(chrm_db):
+        reason = (
+            "no organelle database given (--blast-db)"
+            if chrm_db is None
+            else f"organelle database not found: {chrm_db}"
+        )
+        _LOG.warning(
+            "    WARNING: BLAST search of right clips is OFF (%s). Clips longer "
+            "than %d nt are not checked: no read is marked as a translocation "
+            "(TL stays 0) and chimeric reads are not set aside. Build the "
+            "databases with scripts/setup_blast_db.sh.",
+            reason,
+            clip_thresh,
+        )
+    elif not blast_db_exists(cdna_db):
+        reason = (
+            "no cDNA database given (--blast-db2)"
+            if cdna_db is None
+            else f"cDNA database not found: {cdna_db}"
+        )
+        _LOG.warning(
+            "    WARNING: right clips are searched against the organelle "
+            "database only (%s): chimeric reads are not set aside.",
+            reason,
+        )
+
+
 def tail_correct_directory(
     *,
     input_dir: Path,
@@ -517,6 +554,8 @@ def tail_correct_directory(
     introns = parse_introns(introns_spec)
     if introns:
         _LOG.info("    Intron annotations loaded: %d intron(s)", len(introns))
+
+    _log_blast_status(chrm_db, cdna_db, clip_thresh)
 
     correct_root = output_dir / "09_correct"
     correct_root.mkdir(parents=True, exist_ok=True)

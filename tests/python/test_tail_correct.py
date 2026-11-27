@@ -8,11 +8,17 @@ tests/benchmarks/diff_step09.sh.
 
 from __future__ import annotations
 
+import logging
+from pathlib import Path
+
+import pytest
+
 from l3rseq.splice import Intron
 from l3rseq.tail_correct import (
     CorrectionResult,
     ReadKind,
     _extract_rightclip_seq,
+    _log_blast_status,
     _sum_m_ops,
     compute_correction,
 )
@@ -389,3 +395,53 @@ class TestCorrectionResultDataclass:
         assert isinstance(result, CorrectionResult)
         assert result.kind == ReadKind.CORRECTED
         assert len(result.tags) >= 9  # at least the mandatory 9 tags
+
+
+# ============================================================================
+# BLAST status message (step 09 says when the right-clip search is off)
+# ============================================================================
+
+
+def _touch_blast_db(prefix: Path) -> Path:
+    """Create the sidecar files that make ``prefix`` look like a BLAST DB."""
+    prefix.parent.mkdir(parents=True, exist_ok=True)
+    for ext in (".nhr", ".nin", ".nsq"):
+        Path(str(prefix) + ext).touch()
+    return prefix
+
+
+class TestBlastStatusMessage:
+    def test_no_organelle_db_given(self, caplog: pytest.LogCaptureFixture) -> None:
+        with caplog.at_level(logging.WARNING, logger="l3rseq.tail_correct"):
+            _log_blast_status(None, None, 50)
+        assert "BLAST search of right clips is OFF" in caplog.text
+        assert "--blast-db" in caplog.text
+        assert "50 nt" in caplog.text
+
+    def test_organelle_db_path_missing(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        missing = tmp_path / "nowhere" / "chrm_db"
+        with caplog.at_level(logging.WARNING, logger="l3rseq.tail_correct"):
+            _log_blast_status(missing, None, 50)
+        assert "BLAST search of right clips is OFF" in caplog.text
+        assert str(missing) in caplog.text
+
+    def test_only_cdna_db_missing(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        chrm = _touch_blast_db(tmp_path / "chrm" / "chrm_db")
+        with caplog.at_level(logging.WARNING, logger="l3rseq.tail_correct"):
+            _log_blast_status(chrm, tmp_path / "cdna" / "cdna_db", 50)
+        assert "is OFF" not in caplog.text
+        assert "organelle database only" in caplog.text
+        assert "chimeric reads are not set aside" in caplog.text
+
+    def test_both_dbs_present_is_silent(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        chrm = _touch_blast_db(tmp_path / "chrm" / "chrm_db")
+        cdna = _touch_blast_db(tmp_path / "cdna" / "cdna_db")
+        with caplog.at_level(logging.WARNING, logger="l3rseq.tail_correct"):
+            _log_blast_status(chrm, cdna, 50)
+        assert caplog.text == ""

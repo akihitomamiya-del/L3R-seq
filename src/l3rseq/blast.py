@@ -68,7 +68,7 @@ class BatchBlastResult:
     cdna_raw_path: Path | None
 
 
-def _blast_db_exists(db_path: Path | None) -> bool:
+def blast_db_exists(db_path: Path | None) -> bool:
     """Check if a BLAST DB exists.
 
     BLAST DBs consist of multiple files (``.nhr``, ``.nin``, ``.nsq``, …) —
@@ -193,7 +193,7 @@ def run_batch_blast(
     if not queries:
         return _empty_result()
 
-    if not _blast_db_exists(chrm_db):
+    if not blast_db_exists(chrm_db):
         return _empty_result()
 
     # chrm_db is guaranteed non-None from this point
@@ -210,7 +210,7 @@ def run_batch_blast(
     # cDNA search (optional, only for reads that missed ChrM)
     cdna_hits: frozenset[int] = frozenset()
     cdna_raw: Path | None = None
-    if _blast_db_exists(cdna_db):
+    if blast_db_exists(cdna_db):
         assert cdna_db is not None
         missed_chrm = [q for q in queries if q[0] not in chrm_hits]
         if missed_chrm:

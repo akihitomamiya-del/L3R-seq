@@ -14,7 +14,7 @@ from l3rseq.blast import BatchBlastResult, run_batch_blast
 
 
 def _make_fake_blast_db(path: Path) -> None:
-    """Create dummy sidecar files matching path.* so _blast_db_exists returns True."""
+    """Create dummy sidecar files matching path.* so blast_db_exists returns True."""
     path.parent.mkdir(parents=True, exist_ok=True)
     (path.parent / f"{path.name}.nhr").write_bytes(b"")
     (path.parent / f"{path.name}.nin").write_bytes(b"")
