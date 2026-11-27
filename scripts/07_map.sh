@@ -10,21 +10,19 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 ## agree on whether a reference has to be written to.
 _fasta_has_cr()              { grep -q $'\r' "$1" 2>/dev/null; }
 _fasta_lacks_final_newline() { [ "$(tail -c 1 "$1" | wc -l)" -eq 0 ]; }
-# NOTE: this test never succeeds as written: after `exit 0` awk still runs
-# END, whose `exit 1` sets the status (POSIX; same in mawk and gawk). So long
-# lines have never been rewrapped; samtools faidx and minimap2 accept them.
-# Kept unchanged here; fixing or removing it is a separate decision.
-_fasta_has_long_lines()      { awk '/^[^>]/ && length > 80 { exit 0 } END { exit 1 }' "$1"; }
 _fai_missing_or_stale()      { [ ! -f "$1.fai" ] || [ "$1" -nt "$1.fai" ]; }
 
-## Sanitize a FASTA reference: strip \r, ensure trailing newline, wrap long
-## lines to 80 chars, and regenerate .fai if the FASTA was modified.
+## Sanitize a FASTA reference: strip \r, ensure trailing newline, and
+## regenerate .fai if the FASTA was modified or the index is missing or stale.
+## Sequence lines are left at their length: samtools faidx and minimap2
+## accept any line length. (A "rewrap lines longer than 80" branch existed
+## here until v1.2.1 but its test could never succeed, so it never ran.)
 sanitize_fasta() {
     local fa="$1"
     [ -f "$fa" ] || return 0
     local dirty=0
 
-    # Check for \r (Windows line endings) or lines > 80 chars in sequence
+    # Windows line endings
     if _fasta_has_cr "$fa"; then
         sed 's/\r//g' "$fa" > "${fa}.tmp" && mv "${fa}.tmp" "$fa"
         dirty=1
@@ -38,16 +36,6 @@ sanitize_fasta() {
         echo "  Added trailing newline to $(basename "$fa")"
     fi
 
-    # Wrap sequence lines longer than 80 chars
-    if _fasta_has_long_lines "$fa"; then
-        local tmp="${fa}.rewrap.tmp"
-        awk '/^>/ { print; next }
-             { for (i=1; i<=length; i+=80) print substr($0, i, 80) }' "$fa" > "$tmp"
-        mv "$tmp" "$fa"
-        dirty=1
-        echo "  Rewrapped long sequence lines in $(basename "$fa")"
-    fi
-
     # Regenerate .fai if FASTA was modified or .fai is missing/stale
     if [ "$dirty" -eq 1 ] || _fai_missing_or_stale "$fa"; then
         samtools faidx "$fa"
@@ -59,7 +47,7 @@ sanitize_fasta() {
 ## write next to this reference.
 _reference_needs_write() {
     _fasta_has_cr "$1" || _fasta_lacks_final_newline "$1" \
-        || _fasta_has_long_lines "$1" || _fai_missing_or_stale "$1"
+        || _fai_missing_or_stale "$1"
 }
 
 ## True if the reference and its .fai can be rewritten in place. `test -w`
