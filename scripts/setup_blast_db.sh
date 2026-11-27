@@ -73,6 +73,18 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+# The script changes into each database folder below, so paths given
+# relative to the caller's directory are made absolute first.
+_abs_path() {
+    case "$1" in
+        /*) printf '%s\n' "$1" ;;
+        *)  printf '%s/%s\n' "$PWD" "$1" ;;
+    esac
+}
+BLAST_DIR="$(_abs_path "$BLAST_DIR")"
+[ -n "$ORGANELLE_FASTA" ] && ORGANELLE_FASTA="$(_abs_path "$ORGANELLE_FASTA")"
+[ -n "$TRANSCRIPTOME_FASTA" ] && TRANSCRIPTOME_FASTA="$(_abs_path "$TRANSCRIPTOME_FASTA")"
+
 # Use TAIR10 naming for backward compatibility when using defaults
 if [ "$USE_DEFAULT_NAMING" -eq 1 ]; then
     ORGANELLE_NAME="TAIR10_ChrM"

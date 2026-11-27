@@ -422,6 +422,36 @@ rm -rf "$_PR_TMP"
 echo ""
 
 # ============================================================================
+# setup_blast_db.sh: paths given relative to the caller's directory
+# ============================================================================
+
+echo "--- setup_blast_db.sh (relative paths) ---"
+
+if command -v makeblastdb >/dev/null 2>&1; then
+    _SB_TMP=$(mktemp -d)
+    printf '>chrM\nACGTACGTACGTACGTACGTACGTACGTACGTACGTACGT\n' > "$_SB_TMP/mt.fa"
+    printf '>tx1\nTTGACCATGACCATGACCATGACCATGACCATGACCATGA\n' > "$_SB_TMP/cdna.fa"
+    # Both the --dir folder and the FASTA files are relative; the script
+    # changes directory twice (once per database) while it runs.
+    if (cd "$_SB_TMP" && bash "$PIPELINE_DIR/scripts/setup_blast_db.sh" --dir db \
+            --organelle-fasta mt.fa --organelle-name mito \
+            --transcriptome-fasta cdna.fa --transcriptome-name tx) > "$_SB_TMP/setup.log" 2>&1; then
+        pass "setup_blast_db.sh: relative --dir and FASTA paths: exit 0"
+    else
+        fail "setup_blast_db.sh: relative --dir and FASTA paths failed (see $_SB_TMP/setup.log)"
+    fi
+    check_exact "setup_blast_db.sh: organelle DB built under the caller's --dir" \
+        "$(find "$_SB_TMP/db/mito" -maxdepth 1 -name 'mito_db.n*' 2>/dev/null | head -1 | wc -l | tr -d ' ')" "1"
+    check_exact "setup_blast_db.sh: transcriptome DB is next to it, not nested inside it" \
+        "$(find "$_SB_TMP/db/tx" -maxdepth 1 -name 'tx_db.n*' 2>/dev/null | head -1 | wc -l | tr -d ' ')" "1"
+    rm -rf "$_SB_TMP"
+else
+    echo "  [SKIP] setup_blast_db.sh (makeblastdb not on PATH)"
+fi
+
+echo ""
+
+# ============================================================================
 # Summary
 # ============================================================================
 
