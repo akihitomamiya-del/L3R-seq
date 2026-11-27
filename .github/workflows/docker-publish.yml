@@ -1,4 +1,8 @@
 name: Publish Docker image
+# Order: build both platforms -> publish the multi-arch image as :<tag> ->
+# test that image -> only then move :latest to it. A tag with a hyphen
+# (e.g. v1.2.2-rc1) is built, published as :<tag> and tested, but never
+# becomes :latest, so a release can be rehearsed first.
 on:
   push:
     tags: ['v*']
@@ -77,19 +81,35 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # :latest is NOT set here; the `promote` job does that after the tests.
       - name: Create and push multi-arch manifest
         working-directory: /tmp/digests
         run: |
           docker buildx imagetools create \
             -t ${{ env.IMAGE }}:${{ github.ref_name }} \
-            -t ${{ env.IMAGE }}:latest \
             $(printf '${{ env.IMAGE }}@sha256:%s ' *)
 
   test:
     needs: merge
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            arch: amd64
+            allow_failure: false
+          # The arm64 image (Apple silicon) had never been run by CI before
+          # v1.2.2. Its result is shown but does not hold back :latest yet;
+          # set allow_failure to false once it has passed on a release.
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            allow_failure: true
+    runs-on: ${{ matrix.runner }}
+    continue-on-error: ${{ matrix.allow_failure }}
     container:
-      image: ghcr.io/akihitomamiya-del/l3rseq:latest
+      # The image just published for this tag (the `env` context is not
+      # available here, so the name is written out).
+      image: ghcr.io/akihitomamiya-del/l3rseq:${{ github.ref_name }}
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -165,12 +185,15 @@ jobs:
             cmp "$f" "$ro/out/run/10_csv/$(basename "$f")" \
               || { echo "::error::read-only reference run differs from the built-in reference run"; exit 1; }
           done
+      # Browser tests on amd64 only: Chrome for Testing has no linux-arm64 build.
       - name: Install Chrome for Puppeteer
+        if: matrix.arch == 'amd64'
         run: |
           cd igv_viewer
           SHELL_PATH=$(npx puppeteer browsers install chrome-headless-shell --format '{{path}}')
           echo "PUPPETEER_EXECUTABLE_PATH=$SHELL_PATH" >> "$GITHUB_ENV"
       - name: Run viewer tests (Puppeteer)
+        if: matrix.arch == 'amd64'
         shell: bash
         run: |
           export PATH="/opt/miniforge/bin:/opt/miniforge/condabin:$PATH"
@@ -185,3 +208,28 @@ jobs:
         run: |
           export PATH="/opt/miniforge/bin:/opt/miniforge/condabin:$PATH"
           ./L3Rseq viewer --stop 2>/dev/null || true
+
+  # Move :latest to the tested image. Skipped for pre-release tags (v1.2.2-rc1)
+  # and when the amd64 tests fail, so :latest never points at an untested or
+  # failing image.
+  promote:
+    needs: test
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Point :latest at the tested image
+        run: |
+          docker buildx imagetools create \
+            -t ${{ env.IMAGE }}:latest \
+            ${{ env.IMAGE }}:${{ github.ref_name }}
