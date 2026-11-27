@@ -238,7 +238,7 @@ _discover_from_bams() {
         _parse_gff_regions "$gff_file" "$feature_type" "gene" "$name_pattern" "$chr_filter" \
             > "$tmpdir/genes_unsorted.tsv"
     fi
-    sort -t$'\t' -k2,2 -k3,3n "$tmpdir/genes_unsorted.tsv" > "$tmpdir/genes.tsv"
+    LC_ALL=C sort -t$'\t' -k2,2 -k3,3n "$tmpdir/genes_unsorted.tsv" > "$tmpdir/genes.tsv"
     local n_genes
     n_genes=$(wc -l < "$tmpdir/genes.tsv")
     echo "  Found $n_genes gene(s) in GFF" >&2
@@ -258,7 +258,8 @@ _discover_from_bams() {
     fi
 
     local n_reads=0
-    find "$bam_base" -name "*_primary.sort.bam" -print0 | while IFS= read -r -d '' bam; do
+    # -L: 07_map may be a link (`L3Rseq run --start-at` links earlier steps).
+    find -L "$bam_base" -name "*_primary.sort.bam" -print0 | while IFS= read -r -d '' bam; do
         samtools view -F 0x904 "$bam" 2>/dev/null || true
     done | awk '
     {
@@ -286,19 +287,24 @@ _discover_from_bams() {
     # reads.tsv: chr\tmidpoint
     awk -F'\t' -v min_reads="$min_reads" '
     NR == FNR {
-        # Load genes (sorted by chr, start)
+        # Load genes (sorted by start within each sequence) and index them
+        # by sequence name.
         ng++
-        g_name[ng] = $1; g_chr[ng] = $2; g_start[ng] = $3
-        g_end[ng] = $4; g_strand[ng] = $5; g_src[ng] = $6
+        g_name[ng] = $1; g_chr[ng] = $2; g_start[ng] = $3 + 0
+        g_end[ng] = $4 + 0; g_strand[ng] = $5; g_src[ng] = $6
+        on_chr[$2]++; by_chr[$2, on_chr[$2]] = ng
         next
     }
     {
-        # For each read midpoint, find overlapping genes
-        chr = $1; pos = $2
-        for (i = 1; i <= ng; i++) {
-            if (g_chr[i] < chr) continue
-            if (g_chr[i] > chr) break
-            # Same chromosome
+        # For each read midpoint, look only at the genes of its sequence.
+        # (The genes used to be scanned as one list ordered by sequence
+        # name, comparing names with < and >. awk compares names that look
+        # like numbers as numbers, so with sequences named 1, 2, 10 the scan
+        # stopped early and genes on some sequences got no reads.)
+        chr = $1; pos = $2 + 0
+        n = on_chr[chr]
+        for (k = 1; k <= n; k++) {
+            i = by_chr[chr, k]
             if (g_start[i] > pos) break
             if (g_end[i] >= pos) counts[i]++
         }
