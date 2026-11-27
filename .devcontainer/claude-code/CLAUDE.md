@@ -254,10 +254,14 @@ parallelism, resume-from-failure, and `skip_correct`.
   `rpi_fasta`, pass via `--configfile`. Override paths with
   `--config key=val`. Co-locate a `RUN_NOTES.md` capturing experimental
   decisions — that's the durable scientific record.
-- **`--configfile` REPLACES the default; does not merge**. Whatever YAML
-  you pass becomes the entire `config` dict — every key the Snakefile
-  reads must be present or `KeyError`. Start from a verbatim copy.
-  **Don't drop the `threads:` block** even when using defaults.
+- **`--configfile` is laid over the repo's `config.yaml` when Snakemake runs
+  from the repo root** (checked with Snakemake 9.19, 2026-11-27: a dry run
+  with a file lacking `min_frac` works there). A key missing from your file
+  then silently takes the shipped test-fixture value (`ref`, `rpi_fasta`,
+  `target_fwd`, `min_frac: 0.95`, ...). From any other folder (`-s
+  /path/Snakefile`) only your file is used and a missing key is a
+  `KeyError`. Either way: start from a verbatim copy and keep every key,
+  including the `threads:` block.
 - **`--config` idiom**: single flag, space-separated `key=val` pairs:
   ```
   --config output_dir=/runs/foo skip_correct=true regions=/runs/foo/regions.tsv
@@ -320,7 +324,9 @@ parallelism, resume-from-failure, and `skip_correct`.
     filter to genes with ≥N reads in step-7 BAMs. Use post-run for curated list.
 - **Ultra-long reads can trip cutadapt at step 02**. Concatemer/artifact
   reads (>4 MB) raise `OverflowError: FASTA/FASTQ record does not fit
-  into buffer` (cutadapt 4.9 has no `--buffer-size`). Pre-filter:
+  into buffer`. cutadapt 4.9 does accept `--buffer-size <bytes>` (not shown
+  in its help; it worked for a 5 Mb read with `-j 4`, 2026-11-27), but the
+  step scripts do not pass it yet, so pre-filter:
   ```bash
   zcat barcode_X.fastq.gz | \
     awk 'NR%4==1 {h=$0; getline s; getline p; getline q;
