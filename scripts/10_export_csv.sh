@@ -210,6 +210,14 @@ _process_sample_10() {
     _write_quality_report "$corrected_sam" "$report_file" "$bname / $rpi_name"
 }
 
+# After a failed sample: remove its CSV and report.
+_process_sample_10_on_failure() {
+    local bname="$1" rpi_name="$2" output_dir="$4"
+    rm -f "$output_dir/10_csv/${bname}_${rpi_name}.csv" \
+          "$output_dir/10_csv/${bname}_${rpi_name}.csv.tmp" \
+          "$output_dir/10_csv/${bname}_${rpi_name}_quality_report.txt"
+}
+
 run_step_10() {
     local input_dir="$1"
     local output_dir="$2"
@@ -261,5 +269,6 @@ run_step_10() {
             _summary_append "$output_dir" "$_bname" "$_rname" "09" "total_editing_count" "$_ec_sum" || echo "  WARNING: Failed to write summary metric" >&2
         fi
     done
+    report_failed_samples 10 || return 1
     echo "[Step 10] Done. Output in $output_dir/10_csv/"
 }

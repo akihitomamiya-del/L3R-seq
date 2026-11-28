@@ -123,6 +123,20 @@ _process_sample_07() {
     samtools flagstat "$odir/${prefix}mapped_only.sam" > "$odir/${prefix}mapped_only.flagstat.txt"
 }
 
+# After a failed sample: remove its alignment files, so that steps 08 and 09
+# cannot pick up a partial result or the files of an earlier run. The
+# minimap2 log stays.
+_process_sample_07_on_failure() {
+    local bname="$1" rpi_name="$2" output_dir="$4"
+    local odir="$output_dir/07_map/$bname/$rpi_name" prefix="${rpi_name}_"
+    rm -f "$odir/${prefix}aligned.sam" "$odir/${prefix}aligned.bam" \
+          "$odir/${prefix}aligned.sort.bam" "$odir/${prefix}aligned.sort.bam.bai" \
+          "$odir/${prefix}aligned.flagstat.txt" \
+          "$odir/${prefix}primary.bam" "$odir/${prefix}primary.sort.bam" \
+          "$odir/${prefix}primary.sort.bam.bai" \
+          "$odir/${prefix}mapped_only.sam" "$odir/${prefix}mapped_only.flagstat.txt"
+}
+
 run_step_07() {
     local input_dir="$1"
     local output_dir="$2"
@@ -156,5 +170,6 @@ run_step_07() {
             _summary_append "$output_dir" "$_bname" "$_rname" "07" "mapped_reads" "$_mapped" || echo "  WARNING: Failed to write summary metric" >&2
         fi
     done
+    report_failed_samples 07 || return 1
     echo "[Step 07] Done. Output in $output_dir/07_map/"
 }

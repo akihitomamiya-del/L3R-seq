@@ -695,9 +695,10 @@ rm -f "$_rerun_mark"
 # --no-baq must run cleanly.
 _la_out="$OUTPUT_DIR/lofreq_args_check"
 rm -rf "$_la_out"
+_la_rc=0
 "$PIPELINE_DIR/L3Rseq" variants --input "$OUT/07_map" --outdir "$_la_out" --ref "$REF" \
-    --pattern CT --lofreq-args --definitely-not-a-lofreq-option > "$_la_out.bogus.log" 2>&1 || true
-if grep -q 'lofreq failed' "$_la_out.bogus.log"; then
+    --pattern CT --lofreq-args --definitely-not-a-lofreq-option > "$_la_out.bogus.log" 2>&1 || _la_rc=$?
+if grep -q 'lofreq failed' "$_la_out.bogus.log" && [ "$_la_rc" -ne 0 ]; then
     pass "Step 08 --lofreq-args forwarded to lofreq (bogus option rejected)"
 else
     fail "Step 08 --lofreq-args: bogus option was not passed to lofreq"
@@ -712,6 +713,119 @@ else
     fail "Step 08 --lofreq-args --no-baq failed (see $_la_out.nobaq.log)"
 fi
 rm -rf "$_la_out" "$_la_out.bogus.log" "$_la_out.nobaq.log"
+
+# Regression (N1): a sample whose tool fails must make the step, and the run,
+# end with an error. Until v1.2.2 `iterate_samples` called each sample as
+# `callback ... || true`: the failure was dropped, bash ignored `set -e` in
+# the callback (so it carried on after the failed command), the files of an
+# earlier run stayed, and `L3Rseq` ended with exit status 0.
+# Each case has one good sample and one that fails; inputs are Test 2's files.
+_fs="$OUTPUT_DIR/failed_sample"
+rm -rf "$_fs"
+_fs_g1="barcode01/barcode01_RPI_1"
+_fs_g2="barcode01/barcode01_RPI_2"
+_fs_run() {   # _fs_run <label> <L3Rseq arguments...>: prints the exit status
+    local _label="$1"; shift
+    local _rc=0
+    "$PIPELINE_DIR/L3Rseq" "$@" > "$_fs/$_label.log" 2>&1 || _rc=$?
+    echo "$_rc"
+}
+_fs_listed() {  # 0 if the log lists the sample as failed
+    grep -q "^    $2\$" "$_fs/$1.log"
+}
+
+# Step 06: a consensus file that cutadapt cannot read.
+mkdir -p "$_fs/in06/barcode01" "$_fs/in06/barcode09/barcode09_RPI_9"
+cp -r "$OUT/05_consensus/$_fs_g1" "$_fs/in06/barcode01/"
+echo "this is not fasta" > "$_fs/in06/barcode09/barcode09_RPI_9/consensus_bad.fa"
+check_exact "Step 06: exit status when one sample fails" \
+    "$(_fs_run 06 extract --input "$_fs/in06" --outdir "$_fs/out")" "1"
+if _fs_listed 06 "barcode09/barcode09_RPI_9"; then
+    pass "Step 06: the failed sample is named at the end of the step"
+else
+    fail "Step 06: the failed sample is not named (see $_fs/06.log)"
+fi
+check_exact "Step 06: the other sample is still processed" \
+    "$(count_fasta_seqs "$_fs/out/06_extract/$_fs_g1/barcode01_RPI_1_extracted_trimmed.fa")" \
+    "$(count_fasta_seqs "$OUT/06_extract/$_fs_g1/barcode01_RPI_1_extracted_trimmed.fa")"
+check_exact "Step 06: no FASTA is left for the failed sample" \
+    "$(find "$_fs/out/06_extract/barcode09" -name '*.fa' | wc -l | tr -d ' ')" "0"
+
+# Step 07: one sample's BAM cannot be written (its path is a directory), and
+# a BAM of an "earlier run" is in its folder.
+mkdir -p "$_fs/in07/barcode01" "$_fs/out/07_map/$_fs_g2/barcode01_RPI_2_aligned.bam"
+cp -r "$OUT/06_extract/$_fs_g1" "$OUT/06_extract/$_fs_g2" "$_fs/in07/barcode01/"
+echo "earlier run" > "$_fs/out/07_map/$_fs_g2/barcode01_RPI_2_primary.sort.bam"
+check_exact "Step 07: exit status when one sample fails" \
+    "$(_fs_run 07 map --input "$_fs/in07" --outdir "$_fs/out" --ref "$REF")" "1"
+if _fs_listed 07 "$_fs_g2"; then
+    pass "Step 07: the failed sample is named at the end of the step"
+else
+    fail "Step 07: the failed sample is not named (see $_fs/07.log)"
+fi
+if [ -s "$_fs/out/07_map/$_fs_g1/barcode01_RPI_1_primary.sort.bam.bai" ]; then
+    pass "Step 07: the other sample is still processed"
+else
+    fail "Step 07: the other sample has no indexed BAM"
+fi
+check_exact "Step 07: no BAM, new or old, is left for the failed sample" \
+    "$(find "$_fs/out/07_map/$_fs_g2" -type f -name '*.bam' | wc -l | tr -d ' ')" "0"
+
+# Step 07 with a preset minimap2 does not know, into a folder that holds an
+# earlier complete run: every sample fails and the old BAMs must not stay.
+mkdir -p "$_fs/out_preset/07_map"
+cp -r "$OUT/07_map/barcode01" "$_fs/out_preset/07_map/"
+check_exact "Step 07: exit status with an unknown --preset" \
+    "$(_fs_run 07_preset map --input "$_fs/in07" --outdir "$_fs/out_preset" --ref "$REF" --preset no-such-preset)" "1"
+check_exact "Step 07: BAMs of the earlier run left after the failed re-run" \
+    "$(find "$_fs/out_preset/07_map" -name '*.bam' | wc -l | tr -d ' ')" "0"
+
+# Step 08: a BAM that LoFreq cannot read.
+mkdir -p "$_fs/in08/barcode01" "$_fs/in08/barcode09/barcode09_RPI_9" \
+    "$_fs/out/08_variants/barcode09/barcode09_RPI_9"
+cp -r "$OUT/07_map/$_fs_g1" "$_fs/in08/barcode01/"
+echo "not a BAM" > "$_fs/in08/barcode09/barcode09_RPI_9/barcode09_RPI_9_aligned.sort.bam"
+echo "100CT" > "$_fs/out/08_variants/barcode09/barcode09_RPI_9/observed_variants.txt"   # earlier run
+check_exact "Step 08: exit status when one sample fails" \
+    "$(_fs_run 08 variants --input "$_fs/in08" --outdir "$_fs/out" --ref "$REF" --pattern CT)" "1"
+if _fs_listed 08 "barcode09/barcode09_RPI_9"; then
+    pass "Step 08: the failed sample is named at the end of the step"
+else
+    fail "Step 08: the failed sample is not named (see $_fs/08.log)"
+fi
+if grep -q '^    lofreq: ' "$_fs/08.log"; then
+    pass "Step 08: LoFreq's own error message is shown"
+else
+    fail "Step 08: LoFreq's error message is not in the log"
+fi
+if cmp -s "$_fs/out/08_variants/$_fs_g1/observed_variants.txt" "$OUT/08_variants/$_fs_g1/observed_variants.txt"; then
+    pass "Step 08: the other sample is still processed"
+else
+    fail "Step 08: the other sample's variants differ from Test 2's"
+fi
+check_exact "Step 08: variant files left for the failed sample" \
+    "$(find "$_fs/out/08_variants/barcode09" -type f | wc -l | tr -d ' ')" "0"
+
+# Step 10: a corrected SAM that cannot be read (a directory).
+mkdir -p "$_fs/in10/barcode01" "$_fs/in10/$_fs_g2/barcode01_RPI_2_corrected.sam"
+cp -r "$OUT/09_correct/$_fs_g1" "$_fs/in10/barcode01/"
+check_exact "Step 10: exit status when one sample fails" \
+    "$(_fs_run 10 export --input "$_fs/in10" --outdir "$_fs/out")" "1"
+check_exact "Step 10: only the good sample has a CSV" \
+    "$(cd "$_fs/out/10_csv" && ls *.csv | tr '\n' ' ')" "barcode01_barcode01_RPI_1.csv "
+
+# `L3Rseq run`: a failure in step 06 stops the run before step 07.
+mkdir -p "$_fs/run/05_consensus/barcode01" "$_fs/run/05_consensus/barcode09/barcode09_RPI_9"
+cp -r "$OUT/05_consensus/$_fs_g1" "$_fs/run/05_consensus/barcode01/"
+echo "this is not fasta" > "$_fs/run/05_consensus/barcode09/barcode09_RPI_9/consensus_bad.fa"
+check_exact "L3Rseq run: exit status when a sample fails in step 06" \
+    "$(_fs_run run run --input "$_fs/run" --outdir "$_fs/run" --ref "$REF" --start-at 6 --stop-at 10)" "1"
+if [ ! -d "$_fs/run/07_map" ] && grep -q 'ERROR: L3Rseq pipeline failed' "$_fs/run.log"; then
+    pass "L3Rseq run: stops after the failed step and says so"
+else
+    fail "L3Rseq run: went on after a failed sample (see $_fs/run.log)"
+fi
+rm -rf "$_fs"
 echo "  ⏱ Test 2: $(( SECONDS - T_START ))s"
 echo ""
 fi  # should_run 2

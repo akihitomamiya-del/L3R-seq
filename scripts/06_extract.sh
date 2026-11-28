@@ -62,6 +62,13 @@ _process_sample_06() {
     fi
 }
 
+# After a failed sample: remove what step 07 would read (the logs stay).
+_process_sample_06_on_failure() {
+    local bname="$1" rpi_name="$2" output_dir="$4"
+    rm -f "$output_dir/06_extract/$bname/$rpi_name/${rpi_name}_extracted_uncut.fa" \
+          "$output_dir/06_extract/$bname/$rpi_name/${rpi_name}_extracted_trimmed.fa"
+}
+
 run_step_06() {
     local input_dir="$1"
     local output_dir="$2"
@@ -91,5 +98,6 @@ run_step_06() {
             _summary_append "$output_dir" "$_bname" "$_rname" "06" "extracted_seqs" "$_n" || echo "  WARNING: Failed to write summary metric" >&2
         fi
     done
+    report_failed_samples 06 || return 1
     echo "[Step 06] Done. Output in $output_dir/06_extract/"
 }

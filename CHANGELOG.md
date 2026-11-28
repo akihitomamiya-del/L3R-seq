@@ -4,6 +4,21 @@ All notable changes are documented here.
 
 ## [Unreleased]
 
+### Changed
+- **`L3Rseq run`, `extract`, `map`, `variants`, `export`: a sample whose tool
+  fails now makes the step end with an error** (exit status 1) after the
+  other samples of that step are done; the failed samples are listed, their
+  output files of that step are removed, and `L3Rseq run` stops before the
+  next step. Until now steps 06, 07, 08 and 10 dropped the failure: the run
+  went on without the sample and ended with exit status 0, and files of an
+  earlier run in the same folder stayed and looked current (for example
+  after a wrong `--preset`, a full disk or an unreadable file). A sample that
+  is merely skipped (no input from the step before) is still a warning.
+  Snakemake runs already stopped on such failures and are unchanged.
+- Step 08: when LoFreq fails, its last messages are shown (they were
+  discarded), and a failing `bcftools view` is an error instead of an empty
+  variant list.
+
 ## [1.2.2] - 2026-11-28
 
 ### Security

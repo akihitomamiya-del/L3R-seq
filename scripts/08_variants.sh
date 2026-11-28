@@ -24,10 +24,13 @@ _process_sample_08() {
     # Call variants with LoFreq. --force-overwrite: without it LoFreq refuses
     # to replace an existing variants.vcf ("Cowardly refusing to overwrite"),
     # so re-running step 08 in an existing output directory always failed.
-    if ! lofreq call --force-overwrite ${_lofreq_opt[@]+"${_lofreq_opt[@]}"} -f "$ref_file" \
+    # LoFreq's messages are shown only when it fails (it is noisy otherwise).
+    local _lofreq_err
+    if ! { _lofreq_err=$(lofreq call --force-overwrite ${_lofreq_opt[@]+"${_lofreq_opt[@]}"} -f "$ref_file" \
         -o "$odir/variants.vcf" \
-        "$sort_bam" 2>/dev/null; then
+        "$sort_bam" 2>&1 >&3); } 3>&1; then
         echo "  ERROR: lofreq failed for $bname/$rpi_name" >&2
+        [ -n "$_lofreq_err" ] && echo "$_lofreq_err" | tail -n 5 | sed 's/^/    lofreq: /' >&2
         return 1
     fi
 
@@ -44,12 +47,22 @@ _process_sample_08() {
         _vcf="$_vcf_contigs"
     fi
 
-    # Filter for the specified editing pattern
+    # Filter for the specified editing pattern. grep's exit status 1 (no
+    # variant of the pattern) is not an error; a failing bcftools is. (Until
+    # v1.2.2 a trailing `|| true` hid both.)
     bcftools view --no-header -i "AF > $min_af" "$_vcf" | \
         awk '{print $2 $4 $5}' | \
-        grep -E "$_var_regex" \
-        > "$odir/observed_variants.txt" || true
+        { grep -E "$_var_regex" || [ $? -eq 1 ]; } \
+        > "$odir/observed_variants.txt"
     rm -f "$_vcf_contigs"
+}
+
+# After a failed sample: remove its variant files, so that step 09 does not
+# use the list of an earlier run.
+_process_sample_08_on_failure() {
+    local bname="$1" rpi_name="$2" output_dir="$4"
+    local odir="$output_dir/08_variants/$bname/$rpi_name"
+    rm -f "$odir/variants.vcf" "$odir/observed_variants.txt" "$odir/.variants.contigs.vcf"
 }
 
 run_step_08() {
@@ -95,5 +108,6 @@ run_step_08() {
             _summary_append "$output_dir" "$_bname" "$_rname" "08" "variant_positions" "$_nvar" || echo "  WARNING: Failed to write summary metric" >&2
         fi
     done
+    report_failed_samples 08 || return 1
     echo "[Step 08] Done. Output in $output_dir/08_variants/"
 }
