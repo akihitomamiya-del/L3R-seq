@@ -4,6 +4,8 @@ All notable changes are documented here.
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-11-28
+
 ### Security
 - **Viewer: command injection closed.** `/api/pileup?region=` was pasted into
   shell command lines, so a single request could run any command as the
