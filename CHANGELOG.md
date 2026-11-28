@@ -38,8 +38,18 @@ All notable changes are documented here.
   run the viewer tests with `PUPPETEER_EXECUTABLE_PATH` set to the Chrome in
   `/opt/puppeteer-cache`.
 - Release workflow: `actions/download-artifact` v7 (v6 ran on Node 20).
+- **`L3Rseq count` / Snakemake `rule count`: input that cannot be counted is
+  an error, not a table of zeros.** A BAM without index, an unreadable BAM,
+  or a regions file whose sequence names are not in the BAM files (`Chr1`
+  against `chr1`) gave a count of 0 for every gene and exit status 0. The
+  step now stops before writing anything and names the problem. If only some
+  of the names are missing (regions for sequences that are not in the
+  reference), the counts for those are 0 as before and a warning lists them.
 
 ### Fixed
+- **Step 11 coverage ignored `--min-mapq`**: the per-base coverage files
+  counted reads that the gene counts left out. No change with the default
+  `--min-mapq 0`.
 - **Reads longer than about 2 Mb stopped step 02** (`OverflowError:
   FASTA/FASTQ record does not fit into buffer`): on more than one core
   cutadapt reads its input in pieces of 4 MB. Steps 02, 03 and 04 now run
