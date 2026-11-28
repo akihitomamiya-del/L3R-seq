@@ -6,6 +6,7 @@
 #           <barcode>_unclassified_ambiguous.fastq; default 0)
 
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 # Two RPIs can both match one read when their edit distance is at most the sum
 # of their allowed errors (with -e 1: 2 edits; the 36-RPI set has 12 such pairs,
@@ -71,7 +72,7 @@ PY
         [ -s "$fq" ] || continue
         # No --rc: step 03 wrote every read in the orientation its RPI matched
         # in, so a partner at the same barcode position matches forward too.
-        cutadapt --cores=0 --action=none -e "$error_rate" -O "$min_overlap" \
+        cutadapt_long_reads --cores=0 --action=none -e "$error_rate" -O "$min_overlap" \
             -a "file:$tmp/$rpi.partners.fasta" \
             -o "$tmp/ambiguous.fastq" \
             --untrimmed-output "$tmp/kept.fastq" \
@@ -136,7 +137,7 @@ run_step_03() {
             continue
         fi
 
-        cutadapt --cores=0 --rc --action=none \
+        cutadapt_long_reads --cores=0 --rc --action=none \
             -e "$error_rate" -O "$min_overlap" \
             -a "file:$rpi_file" \
             -o "$output_dir/03_demux/$bname/${bname}_{name}.fastq" \

@@ -71,6 +71,16 @@ if [ -z ${THREADS+x} ]; then THREADS=$(nproc 2>/dev/null || echo 1); fi
 _TOOL_STDERR=/dev/null
 [ "${L3RSEQ_VERBOSE:-0}" = "1" ] && _TOOL_STDERR=/dev/stderr
 
+# Exit status of this script: 1 = the reads gave no usable UMI (the two
+# "ERROR: No UMI..." messages below; normal for an RPI that is not in the
+# library), 2 = a tool failed (killed, out of memory or disk, not installed).
+# Until v1.2.2 tool failures were not checked: the script went on with a
+# partial or empty file and reported fewer bins, or none, as a normal result.
+tool_failed() {
+  echo "[umi_binning_single] ERROR: $1 failed (exit status $2). Re-run with --verbose to see the tool's messages." >&2
+  exit 2
+}
+
 ### Setup output directories ---------------------------------------------------
 mkdir -p $OUT_DIR
 TRIM_DIR=$OUT_DIR/trim
@@ -91,13 +101,26 @@ echo "[umi_binning_single] Extracting UMIs with cutadapt --revcomp..."
 FLANK3_RC=$(echo "$FLANK3" | tr 'ACGTacgt' 'TGCAtgca' | rev)
 FLANK5_RC=$(echo "$FLANK5" | tr 'ACGTacgt' 'TGCAtgca' | rev)
 
-$CUTADAPT -j $THREADS -e 0.2 -O 11 \
-  -m $UMI_LENGTH -M $UMI_LENGTH \
-  --discard-untrimmed \
-  --revcomp \
-  -g "${FLANK3_RC}...${FLANK5_RC}" \
-  -o $UMI_DIR/umi_extracted.fq \
-  $TRIM_DIR/reads_tf.fq > $UMI_DIR/umi_trim.log 2>&1
+# A read longer than cutadapt's 4 MB input buffer stops it ("record does not
+# fit into buffer") after part of the reads; then it is run again with a 64 MB
+# buffer and, if needed, on one core (no limit). Same output either way.
+for CUTADAPT_EXTRA in "" "--buffer-size=64000000" "--cores=1"; do
+  CUTADAPT_RC=0
+  $CUTADAPT -j $THREADS -e 0.2 -O 11 \
+    -m $UMI_LENGTH -M $UMI_LENGTH \
+    --discard-untrimmed \
+    --revcomp \
+    -g "${FLANK3_RC}...${FLANK5_RC}" \
+    -o $UMI_DIR/umi_extracted.fq $CUTADAPT_EXTRA \
+    $TRIM_DIR/reads_tf.fq > $UMI_DIR/umi_trim.log 2>&1 || CUTADAPT_RC=$?
+  [ "$CUTADAPT_RC" -ne 0 ] && [ "$CUTADAPT_EXTRA" != "--cores=1" ] \
+    && grep -q 'does not fit into buffer' $UMI_DIR/umi_trim.log || break
+  echo "[umi_binning_single] A read is too long for cutadapt's input buffer; running cutadapt again."
+done
+if [ "$CUTADAPT_RC" -ne 0 ]; then
+  tail -n 3 $UMI_DIR/umi_trim.log >&2
+  tool_failed "cutadapt (UMI extraction)" "$CUTADAPT_RC"
+fi
 
 # Check output
 if [ ! -s "$UMI_DIR/umi_extracted.fq" ]; then
@@ -120,7 +143,8 @@ echo "[umi_binning_single] Clustering UMIs..."
 # Deduplicate (without -relabel; we sort and relabel deterministically below)
 $USEARCH -fastx_uniques $UMI_DIR/umi.fa \
   -fastaout $UMI_DIR/umi_u_unsorted.fa \
-  -sizeout -minuniquesize 1 -strand both 2>"$_TOOL_STDERR"
+  -sizeout -minuniquesize 1 -strand both 2>"$_TOOL_STDERR" \
+  || tool_failed "vsearch fastx_uniques" $?
 
 # Sort deterministically: descending size (primary), lexicographic sequence
 # (secondary). This ensures identical umi1, umi2, ... labels regardless of
@@ -151,7 +175,8 @@ $USEARCH -cluster_fast $UMI_DIR/umi_u.fa \
   -id 0.90 \
   -centroids $UMI_DIR/umi_c.fa \
   -uc $UMI_DIR/umi_c.txt \
-  -sizein -sizeout -strand both $USEARCH_MINSIZE_FLAG $USEARCH_MINSEQLENGTH_FLAG 2>"$_TOOL_STDERR"
+  -sizein -sizeout -strand both $USEARCH_MINSIZE_FLAG $USEARCH_MINSEQLENGTH_FLAG 2>"$_TOOL_STDERR" \
+  || tool_failed "vsearch cluster_fast" $?
 
 CLUSTER_COUNT=$(grep -c '^>' $UMI_DIR/umi_c.fa)
 echo "[umi_binning_single] $CLUSTER_COUNT UMI clusters after dedup + clustering."
@@ -217,17 +242,21 @@ echo "[umi_binning_single] $REF_COUNT UMI references after singleton removal."
 echo "[umi_binning_single] Mapping UMI references to extracted UMIs..."
 
 # Index per-read extracted UMIs (one UMI per read, named by read)
-$BWA index $UMI_DIR/umi.fa 2>"$_TOOL_STDERR"
+$BWA index $UMI_DIR/umi.fa 2>"$_TOOL_STDERR" || tool_failed "bwa index" $?
 
 # Map UMI references against extracted UMIs
 # -n 2: search radius of 2 mismatches (broad search, ensures reads whose
 #        singleton reference was removed can find the nearest real reference)
 # -N: report all hits (needed for best-match assignment in gawk)
 $BWA aln $UMI_DIR/umi.fa $UMI_DIR/umi_ref.fa \
-  -n 2 -t $THREADS -N 2>"$_TOOL_STDERR" > $BINNING_DIR/umi_map.sai
+  -n 2 -t $THREADS -N 2>"$_TOOL_STDERR" > $BINNING_DIR/umi_map.sai \
+  || tool_failed "bwa aln" $?
 $BWA samse -n 10000000 $UMI_DIR/umi.fa \
   $BINNING_DIR/umi_map.sai $UMI_DIR/umi_ref.fa 2>"$_TOOL_STDERR" | \
   $SAMTOOLS view -F 4 - > $BINNING_DIR/umi_map.sam
+PIPE_RC=("${PIPESTATUS[@]}")
+[ "${PIPE_RC[0]}" -eq 0 ] || tool_failed "bwa samse" "${PIPE_RC[0]}"
+[ "${PIPE_RC[1]}" -eq 0 ] || tool_failed "samtools view" "${PIPE_RC[1]}"
 
 ### Filter and assign reads to bins --------------------------------------------
 # NM <= 1: strict assignment (max 1 mismatch accepted).
@@ -284,7 +313,8 @@ $GAWK \
       print match_umi[read], read, match_err[read]
     }
   }
-' $BINNING_DIR/umi_map.sam > $BINNING_DIR/umi_bin_map.txt
+' $BINNING_DIR/umi_map.sam > $BINNING_DIR/umi_bin_map.txt \
+  || tool_failed "gawk (UMI match filter)" $?
 
 ASSIGNED=$(wc -l < $BINNING_DIR/umi_bin_map.txt)
 echo "[umi_binning_single] $ASSIGNED reads assigned to bins."
@@ -345,7 +375,8 @@ cat $TRIM_DIR/reads_tf.fq | \
     --pipe \
   "mkdir -p $BINNING_DIR/bins/job{#}; \
   cat | umi_binning $BINNING_DIR/umi_bin_map.txt \
-  $BINNING_DIR/bins/job{#}"
+  $BINNING_DIR/bins/job{#}" \
+  || tool_failed "read binning (GNU parallel)" $?
 
 ### Aggregate bins -------------------------------------------------------------
 
@@ -373,7 +404,8 @@ find $BINNING_DIR/bins/*/*/ -name "*bins.fastq" | sed 's|.*/||' | \
     --env aggregate_bins \
     -j $THREADS \
     "aggregate_bins '$BINNING_DIR/bins/*/*/'{/} \
-    $BINNING_DIR/bins {/} {#}"
+    $BINNING_DIR/bins {/} {#}" \
+  || tool_failed "bin aggregation (GNU parallel)" $?
 
 # Clean up job directories
 rm -r $BINNING_DIR/bins/job*

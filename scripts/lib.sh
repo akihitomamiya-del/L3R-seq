@@ -91,6 +91,33 @@ require_input() {
     fi
 }
 
+# cutadapt for raw reads, which can be longer than cutadapt's input buffer.
+# On more than one core cutadapt reads its input in pieces of 4 MB and stops
+# with "OverflowError: FASTA/FASTQ record does not fit into buffer" when one
+# record is larger (a Nanopore read above ~2 Mb, usually a concatemer or
+# another artefact). The same command is then run again with a 64 MB buffer
+# and, if a record is larger still, on one core, where there is no limit.
+# The result is the same as from a run that needed no second try: output
+# order does not depend on the buffer or the number of cores.
+# Usage: cutadapt_long_reads <cutadapt arguments...>   (stdout: the report)
+cutadapt_long_reads() {
+    local _out _err _rc=0 _i
+    local _extra=("" "--buffer-size=64000000" "--cores=1")
+    local _what=("" "with a 64 MB buffer" "on one core")
+    _out=$(mktemp); _err=$(mktemp)
+    for _i in 0 1 2; do
+        _rc=0
+        # An option given twice: cutadapt uses the last one.
+        cutadapt "$@" ${_extra[$_i]} > "$_out" 2> "$_err" || _rc=$?
+        [ "$_rc" -ne 0 ] && [ "$_i" -lt 2 ] \
+            && grep -q 'does not fit into buffer' "$_err" || break
+        echo "    a read is too long for cutadapt's input buffer; running again ${_what[$((_i + 1))]}" >&2
+    done
+    cat "$_out"; cat "$_err" >&2
+    rm -f "$_out" "$_err"
+    return "$_rc"
+}
+
 # Step logging helpers.
 log_step_start() { echo "[Step $1] $2 ..."; }
 log_step_done()  { echo "[Step $1] Done. Output in $3"; }

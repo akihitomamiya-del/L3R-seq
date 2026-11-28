@@ -4,6 +4,7 @@
 # Requires: INPUT_DIR, OUTPUT_DIR, ADAPTER_FWD, ADAPTER_REV, ADAPTER_TRIM3, ERROR_RATE
 
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 run_step_02() {
     local input_dir="$1"
@@ -28,21 +29,21 @@ run_step_02() {
         echo "  Processing $fname ..."
 
         # Pass 1: Discard reads with two 3' adapters in the same direction
-        cutadapt --cores=0 --rc -e "$error_rate" --discard-trimmed \
+        cutadapt_long_reads --cores=0 --rc -e "$error_rate" --discard-trimmed \
             -g "${adapter_fwd}...${adapter_fwd}" \
             -o "$odir/${fname}_trim1.fastq.gz" \
             "$fq" \
             > "$odir/${fname}_trim1_report.log"
 
         # Pass 2: Discard reads with two 3' adapters in the opposite direction
-        cutadapt --cores=0 --rc -e "$error_rate" --discard-trimmed \
+        cutadapt_long_reads --cores=0 --rc -e "$error_rate" --discard-trimmed \
             -g "${adapter_fwd}...${adapter_rev}" \
             -o "$odir/${fname}_trim2.fastq.gz" \
             "$odir/${fname}_trim1.fastq.gz" \
             > "$odir/${fname}_trim2_report.log"
 
         # Pass 3: Discard reads with no detectable 3' adapter
-        cutadapt --cores=0 --action=none -e "$error_rate" --rc --discard-untrimmed \
+        cutadapt_long_reads --cores=0 --action=none -e "$error_rate" --rc --discard-untrimmed \
             -a "$adapter_trim3" \
             -o "$odir/${fname}_trim3.fastq.gz" \
             "$odir/${fname}_trim2.fastq.gz" \

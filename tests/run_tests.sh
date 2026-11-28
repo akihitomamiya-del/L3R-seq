@@ -120,6 +120,7 @@ while [ $# -gt 0 ]; do
                 preprocess)  RUN_TEST="1" ;;
                 negative)    RUN_TEST="1c" ;;
                 smallrpi)    RUN_TEST="1e" ;;
+                longread)    RUN_TEST="1f" ;;
                 pipeline)    RUN_TEST="2" ;;
                 slam)        RUN_TEST="3" ;;
                 splice)      RUN_TEST="4" ;;
@@ -483,6 +484,117 @@ check_exact "Step 04 (umic-seq): UMI bins for barcode01_RPI_1" \
 echo "  ⏱ Test 1e: $(( SECONDS - T_START ))s"
 echo ""
 fi  # should_run 1e
+
+# ---------------------------------------------------------------------------
+# Test 1f: reads longer than cutadapt's input buffer (steps 02-04), and a
+# failing tool in step 04
+# ---------------------------------------------------------------------------
+# On more than one core cutadapt reads its input in pieces of 4 MB and stops
+# with "record does not fit into buffer" at a longer record (a Nanopore read
+# above ~2 Mb). Until v1.2.2 that stopped step 02, and the UMI script of step
+# 04 did not look at cutadapt's exit status and went on with the reads before
+# the long one. Steps 02-04 now run cutadapt again with a larger buffer.
+# The long read here is a real fixture read with 5 Mb put into its middle.
+
+if should_run 1f; then
+T_START=$SECONDS
+echo "[TEST 1f] Reads longer than cutadapt's buffer; a failing tool in step 04"
+echo ""
+
+_lr="$OUTPUT_DIR/long_read"
+rm -rf "$_lr"
+mkdir -p "$_lr/concat" "$_lr/demux/barcode01" "$_lr/two/barcode01"
+_lr_fix="$DATA_DIR/demux/barcode01/barcode01_RPI_1.fastq"
+head -n 4 "$_lr_fix" | awk -v n=5000 '
+    BEGIN { srand(11); for (i = 0; i < 1000; i++) { unit = unit substr("ACGT", int(rand() * 4) + 1, 1); qual = qual "I" } }
+    NR == 1 { print "@long_read_5Mb" }
+    NR == 2 { printf "%s", substr($0, 1, 200); for (i = 0; i < n; i++) printf "%s", unit; print substr($0, 201) }
+    NR == 3 { print "+" }
+    NR == 4 { printf "%s", substr($0, 1, 200); for (i = 0; i < n; i++) printf "%s", qual; print substr($0, 201) }
+' > "$_lr/long.fastq"
+check_exact "Test read is longer than cutadapt's 4 MB buffer" \
+    "$(awk 'NR == 2 { print (length($0) > 5000000) }' "$_lr/long.fastq")" "1"
+
+# Steps 02 and 03: 800 fixture reads with the long read in the middle, and
+# the same 800 reads alone as the control.
+mkdir -p "$_lr/concat0"
+{ head -n 1600 "$_lr_fix"; sed -n '1601,3200p' "$_lr_fix"; } | gzip -1 > "$_lr/concat0/barcode01.fastq.gz"
+{ head -n 1600 "$_lr_fix"; cat "$_lr/long.fastq"; sed -n '1601,3200p' "$_lr_fix"; } | gzip -1 > "$_lr/concat/barcode01.fastq.gz"
+_lr_rpi="$PIPELINE_DIR/resources/rpi_barcodes/RPI_Barcode_20nt.fasta"
+"$PIPELINE_DIR/L3Rseq" trim --input "$_lr/concat0" --outdir "$_lr/out0" > "$_lr/trim0.log" 2>&1
+"$PIPELINE_DIR/L3Rseq" demux --input "$_lr/out0/02_trim" --outdir "$_lr/out0" --rpi-fasta "$_lr_rpi" > "$_lr/demux0.log" 2>&1
+_lr_n02=$(gzip -dc "$_lr/out0/02_trim/barcode01/barcode01_trim3.fastq.gz" | awk 'NR % 4 == 1' | wc -l | tr -d ' ')
+_lr_n03=$(( $(wc -l < "$_lr/out0/03_demux/barcode01/barcode01_RPI_1.fastq") / 4 ))
+if "$PIPELINE_DIR/L3Rseq" trim --input "$_lr/concat" --outdir "$_lr/out" > "$_lr/trim.log" 2>&1; then
+    pass "Step 02 finishes with a 5 Mb read in the input"
+else
+    fail "Step 02 stopped on a 5 Mb read (see $_lr/trim.log)"
+fi
+_lr_trim3="$_lr/out/02_trim/barcode01/barcode01_trim3.fastq.gz"
+check_exact "Step 02: reads kept (those of the control + the long one)" \
+    "$( { gzip -dc "$_lr_trim3" 2>/dev/null || true; } | awk 'NR % 4 == 1' | wc -l | tr -d ' ')" "$(( _lr_n02 + 1 ))"
+check_exact "Step 02: says that cutadapt was run again (3 passes)" \
+    "$(grep -c "too long for cutadapt's input buffer" "$_lr/trim.log" || true)" "3"
+if "$PIPELINE_DIR/L3Rseq" demux --input "$_lr/out/02_trim" --outdir "$_lr/out" \
+        --rpi-fasta "$_lr_rpi" > "$_lr/demux.log" 2>&1; then
+    pass "Step 03 finishes with a 5 Mb read in the input"
+else
+    fail "Step 03 stopped on a 5 Mb read (see $_lr/demux.log)"
+fi
+check_exact "Step 03: reads in barcode01_RPI_1 (control + 1), the long one among them" \
+    "$(( $(wc -l < "$_lr/out/03_demux/barcode01/barcode01_RPI_1.fastq" 2>/dev/null || echo 0) / 4 )) $(grep -c '^@long_read_5Mb' "$_lr/out/03_demux/barcode01/barcode01_RPI_1.fastq" 2>/dev/null || true)" "$(( _lr_n03 + 1 )) 1"
+
+# Step 04 (longread-umi): the whole fixture sample with the long read in its
+# middle gives the same bins as without it (115, see Test 1e), and the long
+# read is in one of them.
+{ head -n 1600 "$_lr_fix"; cat "$_lr/long.fastq"; sed -n '1601,$p' "$_lr_fix"; } > "$_lr/demux/barcode01/barcode01_RPI_1.fastq"
+if "$PIPELINE_DIR/L3Rseq" umi --input "$_lr/demux" --outdir "$_lr/umi" --method longread-umi > "$_lr/umi.log" 2>&1; then
+    pass "Step 04 finishes with a 5 Mb read in the input"
+else
+    fail "Step 04 stopped on a 5 Mb read (see $_lr/umi.log)"
+fi
+check_exact "Step 04: UMI bins with a 5 Mb read in the input" \
+    "$(find "$_lr/umi/04_umi/barcode01/barcode01_RPI_1/UMIclusterfull" -name '*bins.fastq' 2>/dev/null | wc -l | tr -d ' ')" "115"
+check_exact "Step 04: the long read is in a UMI bin" \
+    "$(grep -rl '^@long_read_5Mb' "$_lr/umi/04_umi/barcode01/barcode01_RPI_1/UMIclusterfull" 2>/dev/null | wc -l | tr -d ' ')" "1"
+
+# Step 04: a tool that fails for one sample (vsearch replaced by a script that
+# is "killed" for RPI_2). Until v1.2.2 the UMI script went on and reported "no
+# UMI clusters", which step 04 treats as an RPI that is not in the library: a
+# warning and exit status 0. Called as Snakemake's rule umi calls it, because
+# `L3Rseq` itself always sets USEARCH=vsearch.
+cp "$_lr_fix" "$DATA_DIR/demux/barcode01/barcode01_RPI_2.fastq" "$_lr/two/barcode01/"
+cat > "$_lr/vsearch_killed_for_rpi2" <<'SHIM'
+#!/bin/bash
+case "$*" in *RPI_2*) echo "simulated: killed" >&2; exit 137 ;; esac
+exec vsearch "$@"
+SHIM
+chmod +x "$_lr/vsearch_killed_for_rpi2"
+# (Not `( ... ) || _lr_rc=$?`: bash would ignore `set -e` in the subshell.)
+set +e
+(
+    set -euo pipefail
+    conda activate longread_umi
+    _summary_append() { :; }; export -f _summary_append
+    export USEARCH="$_lr/vsearch_killed_for_rpi2" USEARCH_SORTOUT_FLAG="--output" \
+        USEARCH_MINSIZE_FLAG="" USEARCH_MINSEQLENGTH_FLAG="--minseqlength 1"
+    source "$PIPELINE_DIR/scripts/04_umi.sh"
+    run_step_04 "$_lr/two" "$_lr/two_out" "" 15 down 33 24 3 "15 29 1" 50 longread-umi CTGAC TGGAATTCTCGGGTGCCAAGGC
+) > "$_lr/two.log" 2>&1
+_lr_rc=$?
+set -e
+check_exact "Step 04: exit status when a tool fails for one sample" "$_lr_rc" "1"
+if grep -q '^\[Step 04\] ERROR: a tool failed for 1 sample(s): barcode01/barcode01_RPI_2' "$_lr/two.log"; then
+    pass "Step 04: the sample with the failed tool is named"
+else
+    fail "Step 04: a failed tool is not reported (see $_lr/two.log)"
+fi
+check_exact "Step 04: the other sample is complete, the failed one has no output" \
+    "$(ls "$_lr/two_out/04_umi/barcode01" 2>/dev/null | tr '\n' ' ')" "barcode01_RPI_1 "
+rm -rf "$_lr"
+echo "  ⏱ Test 1f: $(( SECONDS - T_START ))s"
+echo ""
+fi  # should_run 1f
 
 # ---------------------------------------------------------------------------
 # Test 2: Steps 04-10 with CT pattern

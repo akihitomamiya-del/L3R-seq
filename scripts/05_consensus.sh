@@ -98,6 +98,18 @@ run_step_05() {
                 echo "  WARNING: $bname/$rpi_name: no consensus sequence from $_n_bins UMI bin(s); not marked complete" >&2
             else
                 touch "$_cons_dir/.done"
+                # A few bins without a consensus are normal (in the real runs
+                # checked for v1.2.3: 216 of 2.24 million bins, at most 0.5%
+                # of a sample). They used to disappear without a word. Many
+                # of them point to a failing tool (racon or minimap2 killed).
+                local _n_lost=$(( _n_bins - ${_n_cons:-0} ))
+                if [ "$_n_lost" -gt 0 ]; then
+                    if [ $(( _n_lost * 20 )) -gt "$_n_bins" ]; then
+                        echo "  WARNING: $bname/$rpi_name: $_n_lost of $_n_bins UMI bins gave no consensus sequence (more than 5%; a tool may have failed - re-run with --verbose to see tool errors)" >&2
+                    else
+                        echo "    $bname/$rpi_name: $_n_lost of $_n_bins UMI bins gave no consensus sequence"
+                    fi
+                fi
             fi
 
         done
