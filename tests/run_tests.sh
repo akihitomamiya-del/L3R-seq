@@ -12,12 +12,13 @@
 #                           runs Test 1c, Test 2 (1 sample only), Test 3, Test 4, Test 5
 #                           implies --skip-preprocess
 #   With --no-viewer:       skip IGV viewer after tests complete
-#   With --test N:          run only test block N (1, 1b, 1c, 2, 2b, 3, 4, 5, 6, 7, 8, 9)
-#                           aliases: preprocess=1, negative=1c, pipeline=2, slam=3,
+#   With --test N:          run only test block N (1, 1b, 1c, 1d, 1e, 1f, 2, 2b, 3, 4, 5, 6, 7, 8, 9)
+#                           aliases: preprocess=1, negative=1c, smallrpi=1e, longread=1f,
+#                           pipeline=2, slam=3,
 #                           splice=4, blast=5, viewer=6, plots=7, counting=8,
 #                           shell=9, dispatcher=dispatcher
 #
-# Timing reference (199 checks, all steps 01-10):
+# Timing reference (measured at 199 checks; 230 since v1.2.3, all steps 01-10):
 #
 #   Codespaces 4-core (AMD EPYC 7763, 4 vCPU / 32 GB RAM):
 #     Full run:  ~90s
