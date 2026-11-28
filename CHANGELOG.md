@@ -30,6 +30,15 @@ All notable changes are documented here.
   the real runs checked: 216 of 2.24 million bins, at most 0.5% of a sample),
   and warns above 5%. They used to be dropped without a message.
 
+- **Image: Node.js 24** (was 20, which is past its end of life). Viewer test
+  dependency Puppeteer 24 -> 25: `npm install` no longer reports "12 high
+  severity vulnerabilities" (all were in Puppeteer's download helpers, used
+  by the viewer tests only; `npm audit` now finds none). Puppeteer 25 uses a
+  newer Chrome: in a dev container built before this release, rebuild it, or
+  run the viewer tests with `PUPPETEER_EXECUTABLE_PATH` set to the Chrome in
+  `/opt/puppeteer-cache`.
+- Release workflow: `actions/download-artifact` v7 (v6 ran on Node 20).
+
 ### Fixed
 - **Reads longer than about 2 Mb stopped step 02** (`OverflowError:
   FASTA/FASTQ record does not fit into buffer`): on more than one core
