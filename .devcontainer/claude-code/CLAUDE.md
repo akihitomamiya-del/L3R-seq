@@ -322,19 +322,19 @@ parallelism, resume-from-failure, and `skip_correct`.
     Use as seed for end-to-end snakemake.
   - `L3Rseq regions --gff <f> --discover-from <bam_dir> --output regions.tsv --min-reads N` —
     filter to genes with ≥N reads in step-7 BAMs. Use post-run for curated list.
-- **Ultra-long reads can trip cutadapt at step 02**. Concatemer/artifact
-  reads (>4 MB) raise `OverflowError: FASTA/FASTQ record does not fit
-  into buffer`. cutadapt 4.9 does accept `--buffer-size <bytes>` (not shown
-  in its help; it worked for a 5 Mb read with `-j 4`, 2026-11-27), but the
-  step scripts do not pass it yet, so pre-filter:
-  ```bash
-  zcat barcode_X.fastq.gz | \
-    awk 'NR%4==1 {h=$0; getline s; getline p; getline q;
-                  if (length(s) <= 100000) {print h; print s; print p; print q}}' | \
-    /opt/miniforge/envs/longread_umi/bin/pigz -p 8 > barcode_X.filtered.fastq.gz
-  ```
-  100 KB is safe (typical amplicons 1–5 kb). Drop fraction <0.01%. Keep
-  the original as `*.fastq.gz.orig`. Snakemake mtime-reruns affected barcode.
+- **Ultra-long reads (>4 MB records) and cutadapt**: on more than one core
+  cutadapt stops with `OverflowError: FASTA/FASTQ record does not fit into
+  buffer`. Since v1.2.3 steps 02, 03 and 04 run cutadapt again with
+  `--buffer-size=64000000`, then on one core (`cutadapt_long_reads` in
+  `scripts/lib.sh`; the same loop in `umi_binning_single.sh`), so
+  pre-filtering is no longer needed. Outputs made with v1.2.2 or earlier
+  needed the reads removed first (the 100 kb awk filter in older notes).
+- **`set -e` is ignored inside a function called in `if`, `!`, `&&` or `||`**
+  (also inside a subshell there). This hid failing samples until v1.2.2
+  (`callback ... || true`). `iterate_samples` now runs each sample in a
+  subshell as a plain command and refuses to run in such a context; a step
+  ends with `report_failed_samples NN || return 1`. In tests, capture a
+  status with `set +e; ( ... ); rc=$?; set -e`, never `( ... ) || rc=$?`.
 - **`min_frac=0.95` (the doc default) is wrong for whole-genome L3Rseq —
   use `min_frac=0.01`**. Reads are ~700 bp 3'-end fragments; on a 5 kb
   gene `overlap/region.length` ~14% (`count.py:195`). Symptom: every cell
@@ -373,9 +373,9 @@ clustering, custom SAM-tag IGV visualization, BLAST for sequence ID.
 ## Running tests
 
 ```bash
-bash tests/run_tests.sh                    # Full suite (199 checks, ~70s)
+bash tests/run_tests.sh                    # Full suite (230 checks, ~85s)
 bash tests/run_tests.sh --skip-preprocess  # Steps 04-10 only (~30s)
-bash tests/run_tests.sh --quick            # Smoke test (~45s, 118 checks, CI)
+bash tests/run_tests.sh --quick            # Smoke test (~60s, 149 checks, CI)
 bash tests/run_tests.sh --no-viewer        # Skip viewer auto-start
 bash tests/test_shell_functions.sh         # CIGAR/splice/BLAST helpers
 bash tests/test_docker_image.sh            # Host only — NOT inside container
@@ -392,7 +392,7 @@ All three must pass before any commit under `src/l3rseq/` or `tests/python/`.
 
 **Viewer tests**:
 ```bash
-cd igv_viewer && npm test                 # Puppeteer DOM (94 checks, synthetic)
+cd igv_viewer && npm test                 # Puppeteer DOM checks (count depends on datasets found)
 cd igv_viewer && npm run test:stress      # Real data, auto-discovers
 node igv_viewer/test_stress.js runs/LibCheck   # Explicit dataset
 ```

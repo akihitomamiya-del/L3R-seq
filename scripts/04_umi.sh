@@ -59,14 +59,23 @@ _step04_no_tasks() {
     echo "[Step 04] Done. Output in $output_dir/04_umi/"
 }
 
-## Called by a worker when the UMI tool failed for one sample (typically an
-## RPI with a few misassigned reads: "No UMIs extracted" / no UMI group of the
-## required size). Says so, removes the sample's partial output so that later
-## steps do not pick it up, and records the sample. The other samples go on.
+## Called by a worker when the UMI tool failed for one sample. Removes the
+## sample's partial output so that later steps do not pick it up, and records
+## the sample. The other samples go on.
+## Exit status 1 (the default) means the reads gave no UMI bins, typically an
+## RPI with a few misassigned reads ("No UMIs extracted" / no UMI group of the
+## required size): a warning, and the sample is skipped. Status 2 or more (the
+## longread-umi script only) means a tool failed: an error, and the step ends
+## with exit status 1 after the other samples are done.
 _step04_sample_failed() {
-    local bname="$1" fname="$2" odir="$3"
-    echo "  WARNING: $bname/$fname: no UMI bins (the UMI step failed for this sample; see the messages above). Sample skipped." >&2
+    local bname="$1" fname="$2" odir="$3" rc="${4:-1}"
     rm -rf "$odir"
+    if [ "$rc" -ge 2 ]; then
+        echo "  ERROR: $bname/$fname: a tool failed in the UMI step (exit status $rc; see the messages above)." >&2
+        printf '%s/%s\n' "$bname" "$fname" >> "$_step04_FAILED_LIST.tools"
+        return 0
+    fi
+    echo "  WARNING: $bname/$fname: no UMI bins (the UMI step failed for this sample; see the messages above). Sample skipped." >&2
     printf '%s/%s\n' "$bname" "$fname" >> "$_step04_FAILED_LIST"
 }
 
@@ -82,10 +91,16 @@ _step04_fresh_sample() {
     rm -f "${odir%/04_umi/*}/05_consensus/$bname/$fname/.done"
 }
 
-## After all workers: report the samples that failed. Returns 1 only when
-## none of the <n_tasks> samples produced UMI bins.
+## After all workers: report the samples that failed. Returns 1 when a tool
+## failed for a sample, or when none of the <n_tasks> samples produced UMI
+## bins.
 _step04_report_failures() {
     local n_tasks="$1" n_failed=0
+    if [ -s "$_step04_FAILED_LIST.tools" ]; then
+        echo "[Step 04] ERROR: a tool failed for $(wc -l < "$_step04_FAILED_LIST.tools") sample(s): $(sort "$_step04_FAILED_LIST.tools" | tr '\n' ' ')" >&2
+        echo "  Their step-04 output was removed. The other samples are complete; fix the cause and run step 4 again." >&2
+        return 1
+    fi
     if [ -s "$_step04_FAILED_LIST" ]; then
         n_failed=$(wc -l < "$_step04_FAILED_LIST")
     fi
@@ -137,7 +152,7 @@ run_step_04() {
         _tasks=$(mktemp)
         _failed=$(mktemp)
         # shellcheck disable=SC2064  # We want the mktemp paths expanded now (unique per invocation)
-        trap "rm -f '$_tasks' '$_failed'" RETURN
+        trap "rm -f '$_tasks' '$_failed' '$_failed.tools'" RETURN
         _step04_list_tasks "$demux_base" "$_tasks"
         local _step04_count="$_STEP04_NTASKS"
 
@@ -162,7 +177,8 @@ run_step_04() {
             local odir="$_step04_OUTPUT_DIR/04_umi/$bname/$fname"
             echo "  Processing $bname / $fname ..."
             _step04_fresh_sample "$bname" "$fname" "$odir"
-            if ! LONGREAD_UMI_PATH="$_step04_LONGREAD_UMI_PATH" \
+            local _rc=0
+            LONGREAD_UMI_PATH="$_step04_LONGREAD_UMI_PATH" \
                 bash "$_step04_UMI_SCRIPT" \
                 -d "$fq" \
                 -o "$odir" \
@@ -170,8 +186,9 @@ run_step_04() {
                 -r "$_step04_UMI_FLANK3" \
                 -l "$_step04_UMI_LEN" \
                 -n "$_step04_SIZE_THRESH" \
-                -t "$_step04_THREADS_PER_JOB"; then
-                _step04_sample_failed "$bname" "$fname" "$odir"
+                -t "$_step04_THREADS_PER_JOB" || _rc=$?
+            if [ "$_rc" -ne 0 ]; then
+                _step04_sample_failed "$bname" "$fname" "$odir" "$_rc"
                 return 0
             fi
             # UMIclusterfull hardlinks for step 05 (see original rationale)
@@ -212,7 +229,7 @@ run_step_04() {
                 _step04_process_one "$bname" "$fq" "$fname"
             done < "$_tasks"
         fi
-        _step04_report_failures "$_step04_count"
+        _step04_report_failures "$_step04_count" || return 1
 
         # Summary: report bins per RPI from stats files
         for _rdir in "$output_dir"/04_umi/*/*; do
@@ -262,7 +279,7 @@ run_step_04() {
     _tasks_umic=$(mktemp)
     _failed_umic=$(mktemp)
     # shellcheck disable=SC2064  # We want the mktemp paths expanded now (unique per invocation)
-    trap "rm -f '$_tasks_umic' '$_failed_umic'" RETURN
+    trap "rm -f '$_tasks_umic' '$_failed_umic' '$_failed_umic.tools'" RETURN
     _step04_list_tasks "$demux_base" "$_tasks_umic"
     local _step04_umic_count="$_STEP04_NTASKS"
 
@@ -352,7 +369,7 @@ run_step_04() {
             _step04_umic_process_one "$bname" "$fq" "$fname"
         done < "$_tasks_umic"
     fi
-    _step04_report_failures "$_step04_umic_count"
+    _step04_report_failures "$_step04_umic_count" || return 1
 
     # Summary: report bins per RPI for UMIC-seq
     for _rdir in "$output_dir"/04_umi/*/*; do

@@ -12,12 +12,13 @@
 #                           runs Test 1c, Test 2 (1 sample only), Test 3, Test 4, Test 5
 #                           implies --skip-preprocess
 #   With --no-viewer:       skip IGV viewer after tests complete
-#   With --test N:          run only test block N (1, 1b, 1c, 2, 2b, 3, 4, 5, 6, 7, 8, 9)
-#                           aliases: preprocess=1, negative=1c, pipeline=2, slam=3,
+#   With --test N:          run only test block N (1, 1b, 1c, 1d, 1e, 1f, 2, 2b, 3, 4, 5, 6, 7, 8, 9)
+#                           aliases: preprocess=1, negative=1c, smallrpi=1e, longread=1f,
+#                           pipeline=2, slam=3,
 #                           splice=4, blast=5, viewer=6, plots=7, counting=8,
 #                           shell=9, dispatcher=dispatcher
 #
-# Timing reference (199 checks, all steps 01-10):
+# Timing reference (measured at 199 checks; 230 since v1.2.3, all steps 01-10):
 #
 #   Codespaces 4-core (AMD EPYC 7763, 4 vCPU / 32 GB RAM):
 #     Full run:  ~90s
@@ -120,6 +121,7 @@ while [ $# -gt 0 ]; do
                 preprocess)  RUN_TEST="1" ;;
                 negative)    RUN_TEST="1c" ;;
                 smallrpi)    RUN_TEST="1e" ;;
+                longread)    RUN_TEST="1f" ;;
                 pipeline)    RUN_TEST="2" ;;
                 slam)        RUN_TEST="3" ;;
                 splice)      RUN_TEST="4" ;;
@@ -485,6 +487,117 @@ echo ""
 fi  # should_run 1e
 
 # ---------------------------------------------------------------------------
+# Test 1f: reads longer than cutadapt's input buffer (steps 02-04), and a
+# failing tool in step 04
+# ---------------------------------------------------------------------------
+# On more than one core cutadapt reads its input in pieces of 4 MB and stops
+# with "record does not fit into buffer" at a longer record (a Nanopore read
+# above ~2 Mb). Until v1.2.2 that stopped step 02, and the UMI script of step
+# 04 did not look at cutadapt's exit status and went on with the reads before
+# the long one. Steps 02-04 now run cutadapt again with a larger buffer.
+# The long read here is a real fixture read with 5 Mb put into its middle.
+
+if should_run 1f; then
+T_START=$SECONDS
+echo "[TEST 1f] Reads longer than cutadapt's buffer; a failing tool in step 04"
+echo ""
+
+_lr="$OUTPUT_DIR/long_read"
+rm -rf "$_lr"
+mkdir -p "$_lr/concat" "$_lr/demux/barcode01" "$_lr/two/barcode01"
+_lr_fix="$DATA_DIR/demux/barcode01/barcode01_RPI_1.fastq"
+head -n 4 "$_lr_fix" | awk -v n=5000 '
+    BEGIN { srand(11); for (i = 0; i < 1000; i++) { unit = unit substr("ACGT", int(rand() * 4) + 1, 1); qual = qual "I" } }
+    NR == 1 { print "@long_read_5Mb" }
+    NR == 2 { printf "%s", substr($0, 1, 200); for (i = 0; i < n; i++) printf "%s", unit; print substr($0, 201) }
+    NR == 3 { print "+" }
+    NR == 4 { printf "%s", substr($0, 1, 200); for (i = 0; i < n; i++) printf "%s", qual; print substr($0, 201) }
+' > "$_lr/long.fastq"
+check_exact "Test read is longer than cutadapt's 4 MB buffer" \
+    "$(awk 'NR == 2 { print (length($0) > 5000000) }' "$_lr/long.fastq")" "1"
+
+# Steps 02 and 03: 800 fixture reads with the long read in the middle, and
+# the same 800 reads alone as the control.
+mkdir -p "$_lr/concat0"
+{ head -n 1600 "$_lr_fix"; sed -n '1601,3200p' "$_lr_fix"; } | gzip -1 > "$_lr/concat0/barcode01.fastq.gz"
+{ head -n 1600 "$_lr_fix"; cat "$_lr/long.fastq"; sed -n '1601,3200p' "$_lr_fix"; } | gzip -1 > "$_lr/concat/barcode01.fastq.gz"
+_lr_rpi="$PIPELINE_DIR/resources/rpi_barcodes/RPI_Barcode_20nt.fasta"
+"$PIPELINE_DIR/L3Rseq" trim --input "$_lr/concat0" --outdir "$_lr/out0" > "$_lr/trim0.log" 2>&1
+"$PIPELINE_DIR/L3Rseq" demux --input "$_lr/out0/02_trim" --outdir "$_lr/out0" --rpi-fasta "$_lr_rpi" > "$_lr/demux0.log" 2>&1
+_lr_n02=$(gzip -dc "$_lr/out0/02_trim/barcode01/barcode01_trim3.fastq.gz" | awk 'NR % 4 == 1' | wc -l | tr -d ' ')
+_lr_n03=$(( $(wc -l < "$_lr/out0/03_demux/barcode01/barcode01_RPI_1.fastq") / 4 ))
+if "$PIPELINE_DIR/L3Rseq" trim --input "$_lr/concat" --outdir "$_lr/out" > "$_lr/trim.log" 2>&1; then
+    pass "Step 02 finishes with a 5 Mb read in the input"
+else
+    fail "Step 02 stopped on a 5 Mb read (see $_lr/trim.log)"
+fi
+_lr_trim3="$_lr/out/02_trim/barcode01/barcode01_trim3.fastq.gz"
+check_exact "Step 02: reads kept (those of the control + the long one)" \
+    "$( { gzip -dc "$_lr_trim3" 2>/dev/null || true; } | awk 'NR % 4 == 1' | wc -l | tr -d ' ')" "$(( _lr_n02 + 1 ))"
+check_exact "Step 02: says that cutadapt was run again (3 passes)" \
+    "$(grep -c "too long for cutadapt's input buffer" "$_lr/trim.log" || true)" "3"
+if "$PIPELINE_DIR/L3Rseq" demux --input "$_lr/out/02_trim" --outdir "$_lr/out" \
+        --rpi-fasta "$_lr_rpi" > "$_lr/demux.log" 2>&1; then
+    pass "Step 03 finishes with a 5 Mb read in the input"
+else
+    fail "Step 03 stopped on a 5 Mb read (see $_lr/demux.log)"
+fi
+check_exact "Step 03: reads in barcode01_RPI_1 (control + 1), the long one among them" \
+    "$(( $(wc -l < "$_lr/out/03_demux/barcode01/barcode01_RPI_1.fastq" 2>/dev/null || echo 0) / 4 )) $(grep -c '^@long_read_5Mb' "$_lr/out/03_demux/barcode01/barcode01_RPI_1.fastq" 2>/dev/null || true)" "$(( _lr_n03 + 1 )) 1"
+
+# Step 04 (longread-umi): the whole fixture sample with the long read in its
+# middle gives the same bins as without it (115, see Test 1e), and the long
+# read is in one of them.
+{ head -n 1600 "$_lr_fix"; cat "$_lr/long.fastq"; sed -n '1601,$p' "$_lr_fix"; } > "$_lr/demux/barcode01/barcode01_RPI_1.fastq"
+if "$PIPELINE_DIR/L3Rseq" umi --input "$_lr/demux" --outdir "$_lr/umi" --method longread-umi > "$_lr/umi.log" 2>&1; then
+    pass "Step 04 finishes with a 5 Mb read in the input"
+else
+    fail "Step 04 stopped on a 5 Mb read (see $_lr/umi.log)"
+fi
+check_exact "Step 04: UMI bins with a 5 Mb read in the input" \
+    "$(find "$_lr/umi/04_umi/barcode01/barcode01_RPI_1/UMIclusterfull" -name '*bins.fastq' 2>/dev/null | wc -l | tr -d ' ')" "115"
+check_exact "Step 04: the long read is in a UMI bin" \
+    "$(grep -rl '^@long_read_5Mb' "$_lr/umi/04_umi/barcode01/barcode01_RPI_1/UMIclusterfull" 2>/dev/null | wc -l | tr -d ' ')" "1"
+
+# Step 04: a tool that fails for one sample (vsearch replaced by a script that
+# is "killed" for RPI_2). Until v1.2.2 the UMI script went on and reported "no
+# UMI clusters", which step 04 treats as an RPI that is not in the library: a
+# warning and exit status 0. Called as Snakemake's rule umi calls it, because
+# `L3Rseq` itself always sets USEARCH=vsearch.
+cp "$_lr_fix" "$DATA_DIR/demux/barcode01/barcode01_RPI_2.fastq" "$_lr/two/barcode01/"
+cat > "$_lr/vsearch_killed_for_rpi2" <<'SHIM'
+#!/bin/bash
+case "$*" in *RPI_2*) echo "simulated: killed" >&2; exit 137 ;; esac
+exec vsearch "$@"
+SHIM
+chmod +x "$_lr/vsearch_killed_for_rpi2"
+# (Not `( ... ) || _lr_rc=$?`: bash would ignore `set -e` in the subshell.)
+set +e
+(
+    set -euo pipefail
+    conda activate longread_umi
+    _summary_append() { :; }; export -f _summary_append
+    export USEARCH="$_lr/vsearch_killed_for_rpi2" USEARCH_SORTOUT_FLAG="--output" \
+        USEARCH_MINSIZE_FLAG="" USEARCH_MINSEQLENGTH_FLAG="--minseqlength 1"
+    source "$PIPELINE_DIR/scripts/04_umi.sh"
+    run_step_04 "$_lr/two" "$_lr/two_out" "" 15 down 33 24 3 "15 29 1" 50 longread-umi CTGAC TGGAATTCTCGGGTGCCAAGGC
+) > "$_lr/two.log" 2>&1
+_lr_rc=$?
+set -e
+check_exact "Step 04: exit status when a tool fails for one sample" "$_lr_rc" "1"
+if grep -q '^\[Step 04\] ERROR: a tool failed for 1 sample(s): barcode01/barcode01_RPI_2' "$_lr/two.log"; then
+    pass "Step 04: the sample with the failed tool is named"
+else
+    fail "Step 04: a failed tool is not reported (see $_lr/two.log)"
+fi
+check_exact "Step 04: the other sample is complete, the failed one has no output" \
+    "$(ls "$_lr/two_out/04_umi/barcode01" 2>/dev/null | tr '\n' ' ')" "barcode01_RPI_1 "
+rm -rf "$_lr"
+echo "  ⏱ Test 1f: $(( SECONDS - T_START ))s"
+echo ""
+fi  # should_run 1f
+
+# ---------------------------------------------------------------------------
 # Test 2: Steps 04-10 with CT pattern
 # ---------------------------------------------------------------------------
 
@@ -695,9 +808,10 @@ rm -f "$_rerun_mark"
 # --no-baq must run cleanly.
 _la_out="$OUTPUT_DIR/lofreq_args_check"
 rm -rf "$_la_out"
+_la_rc=0
 "$PIPELINE_DIR/L3Rseq" variants --input "$OUT/07_map" --outdir "$_la_out" --ref "$REF" \
-    --pattern CT --lofreq-args --definitely-not-a-lofreq-option > "$_la_out.bogus.log" 2>&1 || true
-if grep -q 'lofreq failed' "$_la_out.bogus.log"; then
+    --pattern CT --lofreq-args --definitely-not-a-lofreq-option > "$_la_out.bogus.log" 2>&1 || _la_rc=$?
+if grep -q 'lofreq failed' "$_la_out.bogus.log" && [ "$_la_rc" -ne 0 ]; then
     pass "Step 08 --lofreq-args forwarded to lofreq (bogus option rejected)"
 else
     fail "Step 08 --lofreq-args: bogus option was not passed to lofreq"
@@ -712,6 +826,119 @@ else
     fail "Step 08 --lofreq-args --no-baq failed (see $_la_out.nobaq.log)"
 fi
 rm -rf "$_la_out" "$_la_out.bogus.log" "$_la_out.nobaq.log"
+
+# Regression (N1): a sample whose tool fails must make the step, and the run,
+# end with an error. Until v1.2.2 `iterate_samples` called each sample as
+# `callback ... || true`: the failure was dropped, bash ignored `set -e` in
+# the callback (so it carried on after the failed command), the files of an
+# earlier run stayed, and `L3Rseq` ended with exit status 0.
+# Each case has one good sample and one that fails; inputs are Test 2's files.
+_fs="$OUTPUT_DIR/failed_sample"
+rm -rf "$_fs"
+_fs_g1="barcode01/barcode01_RPI_1"
+_fs_g2="barcode01/barcode01_RPI_2"
+_fs_run() {   # _fs_run <label> <L3Rseq arguments...>: prints the exit status
+    local _label="$1"; shift
+    local _rc=0
+    "$PIPELINE_DIR/L3Rseq" "$@" > "$_fs/$_label.log" 2>&1 || _rc=$?
+    echo "$_rc"
+}
+_fs_listed() {  # 0 if the log lists the sample as failed
+    grep -q "^    $2\$" "$_fs/$1.log"
+}
+
+# Step 06: a consensus file that cutadapt cannot read.
+mkdir -p "$_fs/in06/barcode01" "$_fs/in06/barcode09/barcode09_RPI_9"
+cp -r "$OUT/05_consensus/$_fs_g1" "$_fs/in06/barcode01/"
+echo "this is not fasta" > "$_fs/in06/barcode09/barcode09_RPI_9/consensus_bad.fa"
+check_exact "Step 06: exit status when one sample fails" \
+    "$(_fs_run 06 extract --input "$_fs/in06" --outdir "$_fs/out")" "1"
+if _fs_listed 06 "barcode09/barcode09_RPI_9"; then
+    pass "Step 06: the failed sample is named at the end of the step"
+else
+    fail "Step 06: the failed sample is not named (see $_fs/06.log)"
+fi
+check_exact "Step 06: the other sample is still processed" \
+    "$(count_fasta_seqs "$_fs/out/06_extract/$_fs_g1/barcode01_RPI_1_extracted_trimmed.fa")" \
+    "$(count_fasta_seqs "$OUT/06_extract/$_fs_g1/barcode01_RPI_1_extracted_trimmed.fa")"
+check_exact "Step 06: no FASTA is left for the failed sample" \
+    "$(find "$_fs/out/06_extract/barcode09" -name '*.fa' | wc -l | tr -d ' ')" "0"
+
+# Step 07: one sample's BAM cannot be written (its path is a directory), and
+# a BAM of an "earlier run" is in its folder.
+mkdir -p "$_fs/in07/barcode01" "$_fs/out/07_map/$_fs_g2/barcode01_RPI_2_aligned.bam"
+cp -r "$OUT/06_extract/$_fs_g1" "$OUT/06_extract/$_fs_g2" "$_fs/in07/barcode01/"
+echo "earlier run" > "$_fs/out/07_map/$_fs_g2/barcode01_RPI_2_primary.sort.bam"
+check_exact "Step 07: exit status when one sample fails" \
+    "$(_fs_run 07 map --input "$_fs/in07" --outdir "$_fs/out" --ref "$REF")" "1"
+if _fs_listed 07 "$_fs_g2"; then
+    pass "Step 07: the failed sample is named at the end of the step"
+else
+    fail "Step 07: the failed sample is not named (see $_fs/07.log)"
+fi
+if [ -s "$_fs/out/07_map/$_fs_g1/barcode01_RPI_1_primary.sort.bam.bai" ]; then
+    pass "Step 07: the other sample is still processed"
+else
+    fail "Step 07: the other sample has no indexed BAM"
+fi
+check_exact "Step 07: no BAM, new or old, is left for the failed sample" \
+    "$(find "$_fs/out/07_map/$_fs_g2" -type f -name '*.bam' | wc -l | tr -d ' ')" "0"
+
+# Step 07 with a preset minimap2 does not know, into a folder that holds an
+# earlier complete run: every sample fails and the old BAMs must not stay.
+mkdir -p "$_fs/out_preset/07_map"
+cp -r "$OUT/07_map/barcode01" "$_fs/out_preset/07_map/"
+check_exact "Step 07: exit status with an unknown --preset" \
+    "$(_fs_run 07_preset map --input "$_fs/in07" --outdir "$_fs/out_preset" --ref "$REF" --preset no-such-preset)" "1"
+check_exact "Step 07: BAMs of the earlier run left after the failed re-run" \
+    "$(find "$_fs/out_preset/07_map" -name '*.bam' | wc -l | tr -d ' ')" "0"
+
+# Step 08: a BAM that LoFreq cannot read.
+mkdir -p "$_fs/in08/barcode01" "$_fs/in08/barcode09/barcode09_RPI_9" \
+    "$_fs/out/08_variants/barcode09/barcode09_RPI_9"
+cp -r "$OUT/07_map/$_fs_g1" "$_fs/in08/barcode01/"
+echo "not a BAM" > "$_fs/in08/barcode09/barcode09_RPI_9/barcode09_RPI_9_aligned.sort.bam"
+echo "100CT" > "$_fs/out/08_variants/barcode09/barcode09_RPI_9/observed_variants.txt"   # earlier run
+check_exact "Step 08: exit status when one sample fails" \
+    "$(_fs_run 08 variants --input "$_fs/in08" --outdir "$_fs/out" --ref "$REF" --pattern CT)" "1"
+if _fs_listed 08 "barcode09/barcode09_RPI_9"; then
+    pass "Step 08: the failed sample is named at the end of the step"
+else
+    fail "Step 08: the failed sample is not named (see $_fs/08.log)"
+fi
+if grep -q '^    lofreq: ' "$_fs/08.log"; then
+    pass "Step 08: LoFreq's own error message is shown"
+else
+    fail "Step 08: LoFreq's error message is not in the log"
+fi
+if cmp -s "$_fs/out/08_variants/$_fs_g1/observed_variants.txt" "$OUT/08_variants/$_fs_g1/observed_variants.txt"; then
+    pass "Step 08: the other sample is still processed"
+else
+    fail "Step 08: the other sample's variants differ from Test 2's"
+fi
+check_exact "Step 08: variant files left for the failed sample" \
+    "$(find "$_fs/out/08_variants/barcode09" -type f | wc -l | tr -d ' ')" "0"
+
+# Step 10: a corrected SAM that cannot be read (a directory).
+mkdir -p "$_fs/in10/barcode01" "$_fs/in10/$_fs_g2/barcode01_RPI_2_corrected.sam"
+cp -r "$OUT/09_correct/$_fs_g1" "$_fs/in10/barcode01/"
+check_exact "Step 10: exit status when one sample fails" \
+    "$(_fs_run 10 export --input "$_fs/in10" --outdir "$_fs/out")" "1"
+check_exact "Step 10: only the good sample has a CSV" \
+    "$(cd "$_fs/out/10_csv" && ls *.csv | tr '\n' ' ')" "barcode01_barcode01_RPI_1.csv "
+
+# `L3Rseq run`: a failure in step 06 stops the run before step 07.
+mkdir -p "$_fs/run/05_consensus/barcode01" "$_fs/run/05_consensus/barcode09/barcode09_RPI_9"
+cp -r "$OUT/05_consensus/$_fs_g1" "$_fs/run/05_consensus/barcode01/"
+echo "this is not fasta" > "$_fs/run/05_consensus/barcode09/barcode09_RPI_9/consensus_bad.fa"
+check_exact "L3Rseq run: exit status when a sample fails in step 06" \
+    "$(_fs_run run run --input "$_fs/run" --outdir "$_fs/run" --ref "$REF" --start-at 6 --stop-at 10)" "1"
+if [ ! -d "$_fs/run/07_map" ] && grep -q 'ERROR: L3Rseq pipeline failed' "$_fs/run.log"; then
+    pass "L3Rseq run: stops after the failed step and says so"
+else
+    fail "L3Rseq run: went on after a failed sample (see $_fs/run.log)"
+fi
+rm -rf "$_fs"
 echo "  ⏱ Test 2: $(( SECONDS - T_START ))s"
 echo ""
 fi  # should_run 2

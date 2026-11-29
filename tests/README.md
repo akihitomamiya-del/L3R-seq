@@ -5,9 +5,9 @@ Automated tests for verifying the L3Rseq pipeline on synthetic data.
 ## Quick start
 
 ```bash
-bash tests/run_tests.sh --quick           # smoke test (~45s, 118 checks)
+bash tests/run_tests.sh --quick           # smoke test (~60s, 149 checks)
 bash tests/run_tests.sh --skip-preprocess  # steps 04-10 only (~40s)
-bash tests/run_tests.sh                    # all steps 01-10 + gene counting (199 checks)
+bash tests/run_tests.sh                    # all steps 01-10 + gene counting (230 checks)
 bash tests/run_tests.sh --no-viewer        # skip IGV viewer after tests
 ```
 

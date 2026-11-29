@@ -184,6 +184,67 @@ rm -rf "$_X_TMP"
 echo ""
 
 # ============================================================================
+# lib.sh iterate_samples: a failed sample is recorded, not dropped
+# ============================================================================
+
+echo "--- lib.sh iterate_samples (failed samples) ---"
+
+_I_TMP=$(mktemp -d)
+mkdir -p "$_I_TMP/in/bc1/bc1_RPI_1" "$_I_TMP/in/bc1/bc1_RPI_2" "$_I_TMP/in/bc2/bc2_RPI_1"
+# The callback fails in its first command for bc1_RPI_2 and must stop there.
+# (Plain assignments between `set +e` and `set -e`: on the left of `&&` or
+# `||` the subshell itself would run with `set -e` ignored.)
+set +e
+_i_out=$(
+    set -euo pipefail
+    source "$PIPELINE_DIR/scripts/lib.sh"
+    _cb() {
+        [ "$2" != "bc1_RPI_2" ]
+        echo "done:$2"
+    }
+    _cb_on_failure() { echo "cleanup:$2"; }
+    iterate_samples "$_I_TMP/in" _cb
+    echo "failed:${L3R_FAILED_SAMPLES[*]}"
+    report_failed_samples 07 2>/dev/null
+    echo "not reached"
+)
+_i_rc=$?
+set -e
+check_exact "iterate_samples: the callback stops at its failed command; others run" \
+    "$(echo "$_i_out" | grep '^done:' | tr '\n' ' ')" "done:bc1_RPI_1 done:bc2_RPI_1 "
+check_exact "iterate_samples: the failure hook runs for the failed sample only" \
+    "$(echo "$_i_out" | grep '^cleanup:' | tr '\n' ' ')" "cleanup:bc1_RPI_2 "
+check_exact "iterate_samples: failed samples are listed" \
+    "$(echo "$_i_out" | grep '^failed:')" "failed:bc1/bc1_RPI_2"
+check_exact "report_failed_samples: ends the step with status 1" \
+    "$_i_rc $(echo "$_i_out" | grep -c 'not reached' || true)" "1 0"
+# No failure: status 0, and a skipped sample (return 0) is not a failure.
+set +e
+_i_out=$(
+    set -euo pipefail
+    source "$PIPELINE_DIR/scripts/lib.sh"
+    _cb() { [ "$2" = "bc1_RPI_2" ] && return 0; echo "done:$2"; }
+    iterate_samples "$_I_TMP/in" _cb
+    report_failed_samples 07
+    echo "reached"
+)
+_i_rc=$?
+set -e
+check_exact "iterate_samples: no failure, status 0" "$_i_rc $(echo "$_i_out" | grep -c 'reached' || true)" "0 1"
+# Inside `||` bash ignores `set -e` in the callback, so failures could not be
+# seen: iterate_samples refuses to run there.
+_i_out=$(
+    set -euo pipefail
+    source "$PIPELINE_DIR/scripts/lib.sh"
+    _cb() { false; echo "done:$2"; }
+    iterate_samples "$_I_TMP/in" _cb 2>/dev/null || echo "refused:$?"
+)
+check_exact "iterate_samples: refuses to run inside ||" "$_i_out" "refused:2"
+rm -rf "$_I_TMP"
+
+echo ""
+
+# ============================================================================
 # Summary
 # ============================================================================
 

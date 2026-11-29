@@ -5,9 +5,9 @@ Internal reference for test suite structure, coverage gaps, and known issues.
 ## Running tests
 
 ```bash
-bash tests/run_tests.sh --quick            # Smoke test (~45s, 118 checks) — good for CI
+bash tests/run_tests.sh --quick            # Smoke test (~60s, 149 checks) — good for CI
 bash tests/run_tests.sh --skip-preprocess  # Skip steps 01-03 (~30s)
-bash tests/run_tests.sh                    # Full suite, 199 checks (~70s)
+bash tests/run_tests.sh                    # Full suite, 230 checks (~85s)
 bash tests/test_shell_functions.sh         # Unit tests only (~1s)
 ```
 
@@ -95,7 +95,7 @@ for unquoted expansion.
 
 | # | Severity | File : Line | Description |
 |---|----------|-------------|-------------|
-| P1 | Medium | `scripts/11_count.sh:96` | **Coverage depth ignores `--min-mapq`.** `samtools depth` is called without `-Q`, so low-MAPQ reads inflate coverage plots even when `--min-mapq` filters them from gene counts. Fix: pass `min_mapq` to `generate_coverage` and add `-Q "$min_mapq"`. |
+| P1 | **Fixed** (v1.2.3) | `src/l3rseq/count.py` | **Coverage depth ignored `--min-mapq`.** `samtools depth` was called without `-Q`, so low-MAPQ reads inflated coverage plots even when `--min-mapq` filtered them from the gene counts. `generate_coverage` now passes `-Q` when `--min-mapq` is above 0. (The unused bash twin in `scripts/11_count.sh` is unchanged.) |
 | P2 | Low | `L3Rseq:937` | **Step 07 intermediate cleanup is a no-op.** After commit `53b478e` renamed outputs to include the RPI prefix, `rm -f aligned.sam aligned.bam` no longer matches `${rpi_name}_aligned.sam`. Intermediates are never cleaned. Fix: `rm -f "$_rpi_dir"/*_aligned.sam "$_rpi_dir"/*_aligned.bam`. |
 | P3 | Low | `scripts/11_count.sh:148` | **Fallback BAM discovery uses old naming.** Globs for `*/primary.sort.bam` but post-rename files are `*_primary.sort.bam`. Only affects the edge case of passing a non-standard directory to `L3Rseq count`. Fix: `*/*_primary.sort.bam`. |
 

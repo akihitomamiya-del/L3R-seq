@@ -35,7 +35,7 @@ Several tools are available for inspecting and verifying the viewer during devel
 
 - **$\color{red}{\textsf{DEV}}$ overlay** — click the button in the bottom-right corner to toggle. Hover over any element to see its component name and CSS selector. Right-click copies the label to clipboard.
 - **Puppeteer screenshots** — headless Chrome captures of any page for visual verification. IGV.js canvases appear blank in headless mode, but layout, headers, controls, and non-canvas elements are visible.
-- **Puppeteer DOM tests** — `npm test` in `igv_viewer/` runs 46 automated checks (dataset loading, track toggles, display modes, etc.).
+- **Puppeteer DOM tests** — `npm test` in `igv_viewer/` runs the automated checks (dataset loading, track toggles, display modes, etc.; how many run depends on the datasets the viewer finds).
 - **Stress tests** — `npm run test:stress` exercises scale-dependent behaviors with real data (track caps, barcode toggling, cross-page navigation).
 - **API smoke tests** — curl-based checks that all endpoints return valid JSON and correct HTTP status codes.
 

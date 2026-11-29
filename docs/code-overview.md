@@ -4,544 +4,391 @@
 
 # Code Overview
 
-This document maps the entire L3Rseq codebase: architecture, data flow,
-and per-file summaries. Use it to orient yourself before diving into any
-part of the code.
+This page maps the L3Rseq code: how a run is started, what each step reads
+and writes, and where the code for it is. Parameter defaults are quoted from
+`config.yaml`; that file is the reference if this page and the code disagree.
 
-## Architecture diagram
-
-```
-                        ┌──────────────┐
-                        │    L3Rseq    │  Main dispatcher (bash)
-                        │  (run/count  │  Routes subcommands to scripts,
-                        │   regions/   │  activates conda envs, logs
-                        │   viewer...) │
-                        └──────┬───────┘
-                               │
-            ┌──────────────────┼──────────────────┐
-            │                  │                  │
-   ┌────────▼─────────┐ ┌─────▼──────────┐ ┌─────▼───────────┐
-   │  Pipeline steps  │ │  Post-analysis │ │   IGV Viewer    │
-   │     (01-10)      │ │  (11 + utils)  │ │    (Node.js)    │
-   └────────┬─────────┘ └─────┬──────────┘ └─────┬───────────┘
-            │                  │                  │
-            ▼                  ▼                  ▼
-   ┌──────────────────────────────────────────────────────────┐
-   │                    Output directory                      │
-   │  01_concat/ 02_trim/ 03_demux/ 04_umi/ 05_consensus/    │
-   │  06_extract/ 07_map/ 08_variants/ 09_correct/           │
-   │  10_export_csv/ 11_count/                                │
-   └──────────────────────────────────────────────────────────┘
-```
-
-## Data flow: pipeline steps
-
-Each step reads from the previous step's output directory.
+## Two ways to run the same steps
 
 ```
-  Raw FASTQ (per-barcode)
+        L3Rseq  (bash dispatcher)                 Snakefile  (Snakemake)
+        `L3Rseq run`, or one subcommand           `snakemake --configfile ...`
+        per step; steps run in order,             one job per sample and step,
+        one sample after the other                jobs in parallel, resumable
+                    │                                         │
+                    └───────────────┬─────────────────────────┘
+                                    ▼
+              scripts/NN_*.sh  (steps 01-08, 10)   bash, one file per step
+              src/l3rseq/      (steps 09, 11)      Python
+                                    │
+                                    ▼
+   <output dir>/01_concat  02_trim  03_demux  04_umi  05_consensus  06_extract
+                07_map  08_variants  09_correct  10_csv  11_count
+```
+
+Both use the same step code, so results are the same (CI compares steps 09
+and 11 byte for byte, `tests/run_tests_snake.sh`). Differences:
+
+| | `L3Rseq run` | Snakemake |
+|---|---|---|
+| Parameters | command-line flags; optional `--config-file` | a complete copy of `config.yaml` (`--configfile`) |
+| Start in the middle | `--start-at N --stop-at M` | re-runs what is missing or out of date |
+| Optional pre-filter (`--prefilter`) | yes | no |
+| `--var` (your own list of editing sites) | yes | no (each sample's step-08 list is used) |
+| BLAST in step 09 | uses the databases in `resources/blast/` if they were built | only if `blast_db` / `blast_db2` are set |
+| Step 11 | separate command (`L3Rseq count`) | runs when `regions:` is set |
+| `pipeline_summary.tsv`, timestamped log | yes | no (Snakemake's own logs) |
+
+## Data flow
+
+Samples are identified by ONT barcode and RPI: a sample folder is
+`<barcode>/<barcode>_<RPI>` (for example `barcode01/barcode01_RPI_1`), and
+from step 05 on every output file starts with the sample name. Below,
+`{bc}` is the barcode and `{s}` the sample name.
+
+```
+  Raw FASTQ (one folder per ONT barcode)
        │
-  ┌────▼────┐
-  │01 concat│  Merge per-barcode fastq.gz → one file per barcode
-  └────┬────┘
-  ┌────▼────┐
-  │02 trim  │  3-pass adapter trimming (cutadapt)
-  └────┬────┘
-  ┌────▼────┐
-  │03 demux │  RPI barcode demultiplexing (cutadapt)
-  └────┬────┘
-  ┌────▼────┐
-  │04 umi   │  UMI extraction + clustering → read bins
-  └────┬────┘  (longread-umi or UMIC-seq method)
-  ┌────▼────┐
-  │05 consns│  Racon consensus per UMI bin → one sequence per molecule
-  └────┬────┘
-  ┌────▼────┐
-  │06 extrac│  Extract target region with flanking primers (cutadapt)
-  └────┬────┘
-  ┌────▼──────────────────────────────────────────────┐
-  │07 map    Map to reference (minimap2) → sorted BAM │──┐
-  └────┬──────────────────────────────────────────────┘  │
-       │                                                 │
-  ┌────▼──────────────────────────────────────────────┐  │
-  │08 varnts Variant calling (LoFreq) → VCF           │  │
-  └────┬──────────────────────────────────────────────┘  │
-       │                                                 │
-  ┌────▼──────────────────────────────────────────────┐  │
-  │09 correct  CIGAR right-clip correction:           │  │
-  │            • BLAST chimera detection              │  │
-  │            • Walk algorithm for clip boundaries   │  │
-  │            • Splice-aware D→N conversion          │  │
-  │            • Re-call variants on corrected BAM    │  │
-  └────┬──────────────────────────────────────────────┘  │
-  ┌────▼──────────────────────────────────────────────┐  │
-  │10 export   SAM → annotated CSV + quality report   │  │
-  └───────────────────────────────────────────────────┘  │
-                                                         │
-  ── Post-analysis (standalone) ───────────────────────  │
-                                                         │
-  ┌─────────┐     ┌──────────┐                           │
-  │ regions │────▶│11 count  │◀──────────────────────────┘
-  │(GFF/BED)│     │gene-level│  qPCR-style molecule counting
-  └─────────┘     │ counting │  from step 07/09 BAMs
-                  └──────────┘
+  01 concat     one fastq.gz per barcode
+  02 trim       keep reads with exactly one 3' adapter (cutadapt, 3 passes)
+  03 demux      split by RPI barcode (cutadapt)
+  (filter)      optional: keep reads that map to the reference
+  04 umi        group reads by UMI → one bin per RNA molecule
+  05 consensus  polish each bin (racon) → one sequence per molecule
+  06 extract    cut out the target between primer and adapter (cutadapt)
+  07 map        map to the reference (minimap2) → BAM
+  08 variants   find editing sites (LoFreq)
+  09 correct    resolve the 3' end and tail; count editing; optional BLAST
+                and intron annotation → BAM with tags
+  10 export     one CSV row per molecule + quality report
+       ·
+  regions → 11 count    molecules per gene region (from 09, or 07 BAMs)
 ```
 
-## Layer 1: Entry point and config
+## Entry points and configuration
 
-### `L3Rseq` (root)
-Main dispatcher script. Parses subcommands (`run`, `concat`, `trim`, `map`,
-`count`, `regions`, `viewer`, etc.), activates the correct conda env for each
-step, and forwards arguments to the appropriate script. Also handles logging,
-`--verbose`, version display, and the `pipeline_summary.tsv` metrics file.
+### `L3Rseq`
+Bash dispatcher. Subcommands: `run` (steps 01-10), one per step (`concat`,
+`trim`, `demux`, `filter`, `umi`, `consensus`, `extract`, `map`, `variants`,
+`correct`, `export`), and `regions`, `count`, `discover-introns`, `viewer`.
+It activates the conda environment each step needs, checks required files
+before step 1, writes a timestamped log and `pipeline_summary.tsv` into the
+output folder, and hides tool messages unless `--verbose` is given.
 
-### `config.sh`
-Centralized defaults for all pipeline parameters: adapter sequences, UMI
-length (15bp), flanking sequences, thread counts (auto-detected), conda env
-names, error thresholds. All values are overridable via CLI flags — this file
-is not meant to be edited directly.
+### `Snakefile`
+Wraps the same step functions as rules. `rule demux` is a checkpoint (the
+RPIs found decide which samples exist). Steps 01-03 run as one job per
+barcode, steps 04-08 and 10 as one job per sample; steps 09 and 11 run once
+for the whole run.
+`skip_correct: true` goes from step 07 straight to step 11.
 
-### `scripts/lib.sh` (40 lines)
-Shared utility functions sourced by steps 05–11: `iterate_samples()` for the
-nested barcode/RPI directory loop, `require_input()` for prerequisite checks,
-logging helpers, and `_summary_append()` for metrics output.
+### `config.yaml`
+All parameters and their defaults, with comments. The shipped file points
+at the test data; copy it for a real run.
 
-## Layer 2: Pipeline steps
+### `scripts/load_config.sh`, `src/l3rseq/config.py`, `config.sh`
+How the dispatcher gets its defaults: `config.py` reads `config.yaml` (or
+the file given with `--config-file`) and prints bash assignments;
+`load_config.sh` holds the same values as a fallback
+(`scripts/check_config_sync.py` fails CI if they differ). `config.sh` holds
+only the conda environment names and thread defaults. Precedence:
+command-line flag, then YAML, then fallback.
 
-Steps 01–10 form the core pipeline, running sequentially from raw reads to
-per-molecule CSV tables. The entire pipeline can be run at once with
-`L3Rseq run`, or any contiguous range of steps with `--start-at` / `--stop-at`.
-Each step is also available as a standalone subcommand.
+### `scripts/lib.sh`
+Shared shell functions: `iterate_samples` (runs a step's per-sample function
+for every sample, in a subshell so that a failing tool is noticed; failed
+samples are listed and the step ends with an error), `report_failed_samples`,
+`require_input`, and `cutadapt_long_reads` (runs cutadapt again with a
+larger buffer when a read is longer than cutadapt's 4 MB input buffer).
 
----
+## Pipeline steps
 
-### Step 01 — Concatenate (`scripts/01_concat.sh`)
+Each step is a `run_step_NN` function in its script; steps 06-08 and 10 also
+have `_process_sample_NN`, which Snakemake calls directly.
 
-Merge per-barcode `fastq.gz` files (as produced by MinKNOW/dorado) into a
-single file per ONT barcode.
-
-| | |
-|---|---|
-| **Input** | Directory of per-barcode `fastq.gz` files |
-| **Output** | `01_concat/{barcode}.fastq.gz` |
-| **Command** | `L3Rseq concat --input <dir> --outdir <dir>` |
-| **Tools** | gzip, awk |
-
----
-
-### Step 02 — Trim (`scripts/02_trim.sh`)
-
-Three-pass adapter trimming using cutadapt. Removes the 3'-Adap adapter and
-PCR primer sequences introduced during library preparation. A linked adapter
-search filters chimeric reads where internal adapters indicate ligation
-artifacts.
+### Step 01: concat (`scripts/01_concat.sh`)
 
 | | |
 |---|---|
-| **Input** | `01_concat/{barcode}.fastq.gz` |
-| **Output** | `02_trim/{barcode}/trim3.fastq.gz` (final trimmed reads) |
+| **Does** | Joins the `*fastq.gz` files of each barcode folder into one file. |
+| **Input** | A folder with one sub-folder per barcode |
+| **Output** | `01_concat/{bc}.fastq.gz` |
+| **Command** | `L3Rseq concat --input <dir> --outdir <dir> [--prefix <str>]` |
+| **Tools** | cat, gzip |
+
+### Step 02: trim (`scripts/02_trim.sh`)
+
+Three cutadapt passes that only select reads; no bases are removed
+(`--action=none` in the last pass). Pass 1 and 2 discard reads with two
+adapters (same or opposite direction), pass 3 keeps reads with the 3'
+adapter at the end, turned to one orientation (`--rc`).
+
+| | |
+|---|---|
+| **Input** | `01_concat/{bc}.fastq.gz` |
+| **Output** | `02_trim/{bc}/{bc}_trim3.fastq.gz` (plus `_trim1`, `_trim2` and the cutadapt reports) |
 | **Command** | `L3Rseq trim --input <dir> --outdir <dir>` |
-| **Key options** | `--adapter-fwd`, `--adapter-rev` (override default adapter sequences) |
-| **Tools** | cutadapt (3 passes, `--rc`) |
-
----
-
-### Step 03 — Demultiplex (`scripts/03_demultiplex.sh`)
-
-Demultiplex reads by RPI (Reverse Primer Index) barcodes — the sample-specific
-index primers introduced during PCR. This assigns reads to individual samples
-within each ONT barcode.
-
-| | |
-|---|---|
-| **Input** | `02_trim/{barcode}/trim3.fastq.gz` + RPI barcode FASTA |
-| **Output** | `03_demux/{barcode}/{rpi}.fastq` |
-| **Command** | `L3Rseq demux --input <dir> --outdir <dir> --rpi-fasta <barcodes.fa>` |
-| **Key options** | `--rpi-fasta` (required: FASTA with one entry per sample barcode, 20 nt) |
+| **Options** | `--adapter-fwd`, `--adapter-rev`, `--adapter-trim3`, `--error-rate` (default 0.2) |
 | **Tools** | cutadapt |
 
-> **Tip:** Steps 01–03 are preprocessing. If your data is already demultiplexed
-> by sample, skip them with `--start-at 4`.
+### Step 03: demux (`scripts/03_demultiplex.sh`)
 
----
-
-### Step 04 — UMI clustering (`scripts/04_umi.sh`)
-
-Locates the 15-nt UMI within each read by aligning a probe sequence to the
-adapter region flanking the UMI. Reads sharing the same UMI — i.e. reads
-derived from the same original RNA molecule — are grouped by hierarchical
-clustering. A cluster test is first run on a subset of reads to determine the
-optimal alignment score threshold, then full clustering is applied at that
-threshold.
+Assigns each read to the RPI (reverse primer index) found in it.
 
 | | |
 |---|---|
-| **Input** | `03_demux/{barcode}/{rpi}.fastq` + probe FASTA |
-| **Output** | `04_umi/{barcode}/{rpi}/UMIclusterfull_*/` (one directory per UMI cluster) |
-| **Command** | `L3Rseq umi --input <dir> --outdir <dir> --probe <probe.fa>` |
-| **Key options** | `--method longread-umi\|umic-seq`, `--size-thresh` (min reads per cluster, default 4), `--aln-thresh` (alignment score threshold) |
-| **Tools** | minimap2, cutadapt, vsearch (UMIC-seq method); or bwa, samtools (longread-umi method) |
+| **Input** | `02_trim/{bc}/{bc}_trim3.fastq.gz`, RPI barcode FASTA |
+| **Output** | `03_demux/{bc}/{bc}_{RPI}.fastq`, `{bc}_unclassified.fastq`, `{bc}_demux_report.log` |
+| **Command** | `L3Rseq demux --input <dir> --outdir <dir> --rpi-fasta <file>` |
+| **Options** | `--error-rate` (default 1 mismatch), `--min-overlap` (20), `--drop-ambiguous` (moves reads that fit two RPIs equally well to `{bc}_unclassified_ambiguous.fastq`) |
+| **Tools** | cutadapt |
 
----
+For libraries where barcodes carry different RPI sets: if the given file is
+named `<name>_B<NN>.fasta`, each barcode uses the file with its own number
+(`_B01`, `_B50`, ...) from the same folder.
 
-### Step 05 — Consensus (`scripts/05_consensus.sh`)
+### Optional: filter (`scripts/filter.sh`)
 
-Within each UMI cluster, reads are aligned with minimap2 and polished through
-four iterative rounds of Racon to produce a single high-accuracy consensus
-sequence per original RNA molecule. This corrects random ONT sequencing errors
-and collapses PCR duplicates, yielding per-molecule sequences suitable for
-single-nucleotide variant detection.
+`L3Rseq run --prefilter` (or `L3Rseq filter`) maps the demultiplexed reads
+roughly with minimap2 and keeps the mapped ones, before step 04.
+
+### Step 04: umi (`scripts/04_umi.sh`)
+
+Groups reads that carry the same UMI, i.e. that come from the same RNA
+molecule. Two methods:
+
+- **`longread-umi`** (default): `longread_umi_L3Rseq/scripts/umi_binning_single.sh`
+  finds the UMI between its flanking sequences with cutadapt, clusters the
+  UMIs with vsearch, and assigns reads to UMIs with bwa (at most one
+  mismatch).
+- **`umic-seq`**: the UMIC-seq scripts locate the UMI next to a probe
+  sequence (`--probe`) and cluster by alignment score.
+
+RPI files with fewer than 10 reads are skipped. A sample whose reads give no
+UMI group is skipped with a warning; a tool that fails is an error.
 
 | | |
 |---|---|
-| **Input** | `04_umi/{barcode}/{rpi}/UMIclusterfull_*/` |
-| **Output** | `05_consensus/{barcode}/{rpi}/consensus_{rpi}.fa` |
+| **Input** | `03_demux/{bc}/{bc}_{RPI}.fastq` |
+| **Output** | `04_umi/{bc}/{s}/UMIclusterfull/` (one FASTQ per UMI bin); with longread-umi also `read_binning/umi_cluster_stats.tsv`, `umi_cluster_size_dist.tsv`, `umi_bin_size_dist.tsv` |
+| **Command** | `L3Rseq umi --input <dir> --outdir <dir> [--method longread-umi\|umic-seq] [--probe <file>]` |
+| **Options** | minimum reads per UMI group `umi_size_thresh` (3), `umi_len` (15), `--umi-parallel-jobs N` (samples in parallel) |
+| **Tools** | cutadapt, vsearch, bwa, samtools, GNU parallel (longread-umi); UMIC-seq (Python) |
+
+### Step 05: consensus (`scripts/05_consensus.sh`)
+
+For each UMI bin, `longread_umi_L3Rseq/scripts/consensus_racon.sh` takes the
+read of median length as seed and polishes it with the bin's reads in
+`consensus_rounds` (4) rounds of minimap2 + racon. A few bins give no
+consensus (well under 1%); the step reports how many.
+
+| | |
+|---|---|
+| **Input** | `04_umi/{bc}/{s}/UMIclusterfull/` |
+| **Output** | `05_consensus/{bc}/{s}/consensus_{s}.fa` (headers `>umi<N>bins;ubs=<reads in bin>`), `.done` marker |
 | **Command** | `L3Rseq consensus --input <dir> --outdir <dir>` |
-| **Key options** | `--rounds` (Racon polishing rounds, default 4) |
-| **Tools** | minimap2, racon |
+| **Options** | `--rounds`, `--preset` (`lr:hq`), `--racon-args` (e.g. `--no-trimming`), `--threads` |
+| **Tools** | minimap2, racon, GNU parallel |
 
----
+After step 05, `L3Rseq run` deletes the bin FASTQs of step 04 unless
+`--keep-intermediates` is given.
 
-### Step 06 — Extract (`scripts/06_extract.sh`)
+### Step 06: extract (`scripts/06_extract.sh`)
 
-Trims the flanking primer and adapter sequences from each consensus using
-cutadapt, isolating the region of biological interest. Reads that do not
-match both target sequences are written to a separate file
-(`extracted_uncut.fa`) and excluded from downstream analysis.
+Keeps consensus sequences that have the forward primer (`target_fwd`) at
+the start and the adapter (`target_rev`) at the end, and cuts both off.
+With an empty `target_fwd` (`--no-target-fwd`) only the adapter is cut and
+all sequences are kept.
 
 | | |
 |---|---|
-| **Input** | `05_consensus/{barcode}/{rpi}/consensus_{rpi}.fa` |
-| **Output** | `06_extract/{barcode}/{rpi}/{rpi}_extracted_trimmed.fa` |
+| **Input** | `05_consensus/{bc}/{s}/consensus_{s}.fa` |
+| **Output** | `06_extract/{bc}/{s}/{s}_extracted_trimmed.fa` (used by step 07), `{s}_extracted_uncut.fa` (the same sequences with primer and adapter left on) |
 | **Command** | `L3Rseq extract --input <dir> --outdir <dir>` |
-| **Key options** | `--target-fwd`, `--target-rev` (override target sequences), `--min-overlap` (default 52 bp) |
+| **Options** | `--target-fwd`, `--target-rev`, `--error-rate`, `--min-overlap` (52) |
 | **Tools** | cutadapt |
 
----
+### Step 07: map (`scripts/07_map.sh`)
 
-### Step 07 — Map (`scripts/07_map.sh`)
-
-Aligns the extracted consensus sequences to the reference (genomic DNA)
-sequence using minimap2 with the `lr:hq` preset (optimized for high-quality
-long reads). Output is converted to sorted, indexed BAM. After this step,
-**each alignment represents a single original RNA molecule**. The CIGAR string
-encodes the matched region and any 3' sequence extending beyond the reference
-as soft-clipped bases.
+Maps the sequences to the reference. From here on each alignment stands for
+one RNA molecule; bases beyond the mapped part (the 3' tail, among others)
+are soft-clipped. A reference with Windows line endings or without index is
+fixed, in a copy under `<outdir>/reference/` if the original cannot be
+written to.
 
 | | |
 |---|---|
-| **Input** | `06_extract/{barcode}/{rpi}/{rpi}_extracted_trimmed.fa` + reference FASTA |
-| **Output** | `07_map/{barcode}/{rpi}/{rpi}_aligned.sort.bam`, `{rpi}_primary.sort.bam`, `{rpi}_mapped_only.sam` |
-| **Command** | `L3Rseq map --input <dir> --outdir <dir> --ref <reference.fa>` |
-| **Tools** | minimap2, samtools |
+| **Input** | `06_extract/{bc}/{s}/{s}_extracted_trimmed.fa`, reference FASTA |
+| **Output** | `07_map/{bc}/{s}/{s}_aligned.sort.bam` (all alignments), `{s}_primary.sort.bam` (primary only), `{s}_mapped_only.sam`, flagstat files |
+| **Command** | `L3Rseq map --input <dir> --outdir <dir> --ref <file> [--preset <str>]` |
+| **Tools** | minimap2 (`lr:hq`), samtools |
 
----
+### Step 08: variants (`scripts/08_variants.sh`)
 
-### Step 08 — Variants (`scripts/08_variants.sh`)
-
-Identifies single-nucleotide variants in the mapped reads using LoFreq, a
-variant caller designed for low-frequency variant detection. Variants are
-filtered by the user-specified editing pattern (e.g. `CT` for C-to-U RNA
-editing, `AG` for A-to-I). The detected editing positions are recorded for
-use in the tail correction step.
+Finds positions that differ from the reference in a share of the molecules
+and keeps those matching the editing pattern.
 
 | | |
 |---|---|
-| **Input** | `07_map/{barcode}/{rpi}/{rpi}_primary.sort.bam` + reference FASTA |
-| **Output** | `08_variants/{barcode}/{rpi}/variants.vcf`, `observed_variants.txt` |
-| **Command** | `L3Rseq variants --input <dir> --outdir <dir> --ref <reference.fa> --pattern CT` |
-| **Key options** | `--pattern` (editing pattern, e.g. `CT`, `AG`, or `CT,AG` for dual), `--min-af` (min allele frequency, default 0.01) |
+| **Input** | `07_map/{bc}/{s}/{s}_aligned.sort.bam`, reference FASTA |
+| **Output** | `08_variants/{bc}/{s}/variants.vcf`, `observed_variants.txt` (one `<position><ref><alt>` per line) |
+| **Command** | `L3Rseq variants --input <dir> --outdir <dir> --ref <file> --pattern CT` |
+| **Options** | `--pattern` (`CT`, `AG`, or several: `CT,AG`), `--min-af` (0.01), `--lofreq-args` (e.g. `--no-baq` for spliced reads) |
 | **Tools** | lofreq, bcftools |
 
----
+### Step 09: correct (`src/l3rseq/tail_correct.py`)
 
-### Step 09 — Correct (`src/l3rseq/tail_correct.py`)
+minimap2 ends an alignment where the read stops matching, and an edited
+base close to the 3' end can make it stop too early. Step 09 walks from the
+alignment end into the soft-clipped part, base by base, accepting
+mismatches at the editing sites of step 08 (or of `--var`), and so finds
+the 3' end on the reference and the tail that remains. It also counts
+editing events and other mismatches per molecule, optionally searches long
+clipped parts (more than `clip_thresh` = 50 nt) with BLAST, and optionally
+marks annotated introns as spliced or retained.
 
-Resolves the 3' soft-clipped region of each mapped read — the sequence
-extending beyond the reference endpoint. The CIGAR string is parsed, and a
-base-by-base "walk" comparison is performed between the clipped sequence and
-the downstream reference, tolerating mismatches at known RNA editing positions.
-This is necessary because edited positions near the 3' end would otherwise
-appear as mismatches against the genomic reference, causing premature
-assignment of the 3' boundary. Right-clipped sequences exceeding 50 bp are
-searched by BLAST to detect trans-splicing or translocation events.
-
-The corrected alignments are annotated with custom SAM tags:
-
-| Tag | Description |
+| Tag | Meaning |
 |---|---|
-| `3E` | 3' end position on reference |
-| `RC` | Remaining tail length after correction |
-| `RS` | Remaining tail sequence |
-| `TL` | Translocation flag (0 or 1) |
-| `EC` | RNA editing event count |
+| `3E` | 3' end position on the reference |
+| `RC`, `RS` | length and sequence of the remaining 3' tail |
+| `TL` | 1 if the clipped part has a BLAST hit in the organelle genome |
+| `DS` | sort key: 3' end x 10000 + tail length |
+| `EC` | editing events (mismatches of the `--pattern`) |
+| `SC` | mismatches of `--count-pattern` (only if given, e.g. `TC` for 4sU labelling) |
+| `NC` | other mismatches |
+| `mL` | length of the reference span |
+| `VR` | list of all mismatches |
+| `SJ`, `SI`, `IR` | splice pattern, introns spliced, introns retained (only with `--introns`) |
 
 | | |
 |---|---|
-| **Input** | `07_map/{barcode}/{rpi}/{rpi}_mapped_only.sam` + `08_variants/.../observed_variants.txt` + reference FASTA |
-| **Output** | `09_correct/{barcode}/{rpi}/{rpi}_corrected.sort.bam` |
-| **Command** | `L3Rseq correct --input <dir> --outdir <dir> --ref <reference.fa> --pattern CT` |
-| **Key options** | `--var` (known editing positions file), `--clip-thresh` (BLAST threshold, default 50 bp), `--blast-db` / `--blast-db2` (organism-specific BLAST databases), `--introns` (splice-aware D→N conversion) |
-| **Tools** | samtools, BLAST, lofreq |
+| **Input** | `07_map/{bc}/{s}/{s}_mapped_only.sam`, `08_variants/{bc}/{s}/observed_variants.txt`, reference FASTA |
+| **Output** | `09_correct/{bc}/{s}/{s}_corrected.sam`, `{s}_corrected.sort.bam`; with BLAST also `{s}_chimeric_rightclip.sam` / `.sort.bam` (reads set aside) and the BLAST queries and results |
+| **Command** | `L3Rseq correct --input <dir> --outdir <dir> --ref <file> --pattern CT` |
+| **Options** | `--var`, `--count-pattern`, `--introns` (BED file or `start-end,...`), `--clip-thresh`, `--blast-db`, `--blast-db2` |
+| **Tools** | pysam; blastn if databases are given |
 
-Internally sources six subscripts:
+The algorithm is in modules without file access, each with its own tests:
+`cigar.py` (parse and rebuild CIGAR strings), `walk.py` (the walk into the
+clip), `variants.py` (mismatch list and counts), `splice.py` (introns: D to
+N, spliced/retained), `tags.py` (the tags above). `blast.py` runs blastn;
+`tail_correct.py` reads and writes the files.
 
-| Subscript | Purpose |
-|---|---|
-| `09a_parse_cigar.sh` | Parse CIGAR into operation arrays, map read↔ref positions |
-| `09b_blast_rightclip.sh` | Extract soft clips, batch BLAST against 2 databases |
-| `09c_walk_correction.sh` | Walk algorithm adjusting clip boundaries by mismatch |
-| `09d_rebuild_cigar.sh` | Rebuild CIGAR string + update AS/NM tags |
-| `09e_call_variants.sh` | Re-call variants on corrected BAM |
-| `09f_splice_check.sh` | Validate intron annotations, skip splice sites |
+The 3' end is taken from the right-hand clip, so the reference must be in
+the orientation of the transcript.
 
----
-
-### Step 10 — Export (`scripts/10_export_csv.sh`)
-
-Converts the annotated alignments to a flat CSV file with one row per molecule.
-Each row contains standard SAM fields together with the custom annotations:
-3' end position, 3' tail length, 3' tail sequence, translocation flag,
-editing count, matched alignment length, and all detected variants. This table
-is the primary output for downstream statistical analysis in R, Python, or
-spreadsheet software.
+### Step 10: export (`scripts/10_export_csv.sh`)
 
 | | |
 |---|---|
-| **Input** | `09_correct/{barcode}/{rpi}/{rpi}_corrected.sort.bam` |
-| **Output** | `10_export_csv/{barcode}/{rpi}/{rpi}_reads.csv` + `{rpi}_quality_report.txt` |
+| **Does** | Writes one CSV row per molecule (SAM fields, then the tags of step 09 as columns) and a short quality report. |
+| **Input** | `09_correct/{bc}/{s}/{s}_corrected.sam` |
+| **Output** | `10_csv/{bc}_{s}.csv`, `10_csv/{bc}_{s}_quality_report.txt` |
 | **Command** | `L3Rseq export --input <dir> --outdir <dir>` |
-| **Tools** | python3, awk |
+| **Tools** | awk, python3 |
 
-## Layer 3: Post-analysis
+## After the pipeline
 
-### `scripts/11_count.sh` (370 lines)
-Gene-level molecule counting from mapped BAMs. Splice-aware overlap calculation
-(excludes N ops). Discovers isoforms from CIGAR patterns. Normalizes against
-housekeeping genes.
-**Tools:** samtools, awk. **Env:** none.
-**Output:** `11_count/gene_counts_all.tsv`, `isoform_discovery.tsv`, etc.
+### `scripts/regions.sh`: `L3Rseq regions`
+Writes a regions file (name, sequence, start, end) from a GFF3, a BED file
+or coordinates; `--discover-from <run dir>` keeps the genes that have reads.
 
-### `scripts/regions.sh` (428 lines)
-Prepare gene region coordinates from GFF3, BED, or manual coordinate specs for
-use with `L3Rseq count`. Supports `--discover-from` to auto-detect genes from
-BAMs + GFF, and `--append` for incremental building.
-**Tools:** awk. **Env:** none.
+### Step 11: count (`src/l3rseq/count.py`): `L3Rseq count`
+Counts molecules per region and sample from the BAMs of step 09 (or step 07
+if there is no `09_correct/`). A read counts when it covers at least
+`--min-frac` of the region (default 0.95; use a small value such as 0.01
+for regions much longer than the reads); introns (`N` in the CIGAR) do not
+count as covered. Also lists the splice patterns seen, and with
+`--housekeeping` divides by that gene's count in the same sample. The two
+summary tables are made by awk functions in `scripts/11_count.sh`.
+**Output:** `11_count/gene_counts_all.tsv`, `{bc}_{s}_gene_counts.tsv`,
+`isoform_discovery.tsv`, `gene_counts_normalized.tsv`,
+`coverage/{bc}_{s}_{gene}.depth.tsv`.
 
-### `scripts/discover_introns.sh` (204 lines)
-Scan mapped SAMs for clusters of large deletions (CIGAR N ops) indicating
-intron splicing. Outputs candidate BED + confidence report.
-**Tools:** python3, awk. **Env:** none.
+### `scripts/discover_introns.sh`: `L3Rseq discover-introns`
+Looks for large deletions shared by many reads in the step-07 alignments
+and writes them as candidate introns (BED and a report) for `--introns`.
 
-### `scripts/filter.sh` (68 lines)
-Optional pre-filter: rough-map reads with minimap2, keep only mapped reads.
-**Tools:** minimap2, awk. **Env:** NanoporeMap.
+### `scripts/setup_blast_db.sh`
+Builds the two BLAST databases for step 09 in `resources/blast/`: by
+default it downloads Arabidopsis TAIR10 (mitochondrial genome and cDNA);
+other FASTA files can be given. No database is shipped.
 
-### `scripts/setup_blast_db.sh` (214 lines)
-Download and index BLAST databases (organelle + transcriptome) for step 09.
-**Tools:** makeblastdb, wget. **Env:** NanoporeMap.
+### `scripts/plot_umi_bins.py`
+Plots of UMI bin sizes from step 04 (run in the `analysis` environment).
 
-### `scripts/bump-version.sh` (40 lines)
-Update version strings across CITATION.cff, L3Rseq, and CHANGELOG.md.
-**Tools:** sed, date.
+### `scripts/bump-version.sh`
+Sets the version in `L3Rseq`, `CITATION.cff` and `CHANGELOG.md` for a
+release.
 
-## Layer 4: UMI core (`longread_umi_L3Rseq/`)
+## UMI code (`longread_umi_L3Rseq/`)
 
-Adapted from the longread-umi toolkit for L3Rseq-specific UMI handling.
+Adapted from the [longread_umi](https://github.com/SorenKarst/longread_umi)
+pipeline (see `ATTRIBUTION.md`).
 
-### `longread_umi.sh` (141 lines)
-Dispatcher that lists available tools in `scripts/` and forwards commands.
+- `scripts/umi_binning_single.sh`: step 04, longread-umi method (described
+  above). Exit status 1 means the reads gave no usable UMI, 2 that a tool
+  failed.
+- `scripts/consensus_racon.sh`: step 05.
+- `scripts/dependencies.sh`: tool names, and the options that make vsearch
+  stand in for usearch.
+- `longread_umi.sh`: the original command wrapper; L3Rseq calls the two
+  scripts directly.
 
-### `scripts/umi_binning_single.sh` (427 lines)
-The UMI workhorse: extract UMIs with cutadapt (orientation-independent),
-deduplicate, cluster at 90% identity (vsearch), assign reads to bins via BWA
-with edit-distance filtering (NM≤1), parallel bin extraction.
-**Tools:** cutadapt, vsearch, bwa, samtools, parallel.
+## Viewer (`igv_viewer/`)
 
-### `scripts/consensus_racon.sh` (172 lines)
-Consensus generation: find median-length seed read, polish with iterative
-minimap2→racon rounds, collect into single FASTA.
-**Tools:** minimap2, racon, parallel.
+A small Node.js web server (port 8080, this machine only unless `IGV_HOST`
+is set) with three pages that share the dataset chosen with `?name=`:
 
-### `scripts/dependencies.sh` (84 lines)
-Central dependency registry: tool paths, vsearch compatibility flags
-(`--output` vs `-fastaout`, `--minseqlength 1`), version dump helper.
+| Page | Shows | Code |
+|---|---|---|
+| `/` | alignments of steps 07 and 09 in IGV.js | `index.html`, `js/alignment.js` |
+| `/umi` | UMI bin sizes of step 04 | `umi.html`, `js/umi.js` |
+| `/genes` | gene counts, isoforms and coverage of step 11 | `genes.html`, `js/genes.js` |
 
-## Layer 5: IGV Viewer (`igv_viewer/`)
+**Server.** `server.js` handles routing and file serving (byte ranges for
+BAM files; only `.bam`, `.bai` and `.csi` are served from data folders) and
+the API: `/api/datasets`, `/api/tracks`, `/api/umi-stats`,
+`/api/gene-counts`, `/api/gene-coverage`, `/api/pileup`,
+`/api/viewer-state`, `/healthz` (details in [api.md](api.md)). The work is
+done in `lib/`:
 
-A Node.js web application on port 8080 with three pages sharing a common
-dataset selector and navigation bar. The server is a thin HTTP adapter;
-domain logic lives in `lib/` modules. Client JS is in separate `.js` files
-(not inline in HTML).
+- `lib/discovery.js`: finds datasets (folders with `07_map/` or
+  `09_correct/`) and reference FASTA files.
+- `lib/bam.js`: finds the BAM tracks of a dataset, reads the reference name
+  from the BAM header, maps file paths to URLs.
+- `lib/pipeline-stats.js`: reads the step-04 and step-11 tables.
+- `lib/fasta.js`: cleans and indexes reference FASTA files at start.
+- `lib/helpers.js`: file-system helpers.
+- `config.js`: which folders and file endings are tracks, their labels and
+  colours. `pileup.js`: a text pileup made with samtools for `/api/pileup`.
 
-```
-  ┌───────────────────────────────────────────────┐
-  │  server.js (350 lines) — HTTP adapter         │
-  │  Routing, file serving, gzip, byte-range      │
-  │                                               │
-  │  /api/datasets, /api/tracks, /api/umi-stats   │
-  │  /api/gene-counts, /api/gene-coverage         │
-  │  /api/pileup, /api/viewer-state, /healthz     │
-  └───────────────────┬───────────────────────────┘
-                      │ requires
-  ┌───────────────────▼───────────────────────────┐
-  │  lib/                                         │
-  │    helpers.js        — readdirSafe, statSafe  │
-  │    bam.js            — BAM headers, tracks    │
-  │    discovery.js      — datasets, references   │
-  │    pipeline-stats.js — UMI, gene counts       │
-  │    fasta.js          — FASTA sanitization     │
-  └───────────────────────────────────────────────┘
+**Browser.** `js/shared.js` holds what the pages share (sample selector,
+view-mode buttons, links between pages, `initDatasetPage()`); the alignment
+page has its own controls and does not use the shared sample selector.
+`css/shared.css` is the common style sheet. `js/dev-overlay.js` is a
+development aid (the grey "DEV" button).
 
-  ┌───────────────────────────────────────────────┐
-  │  HTML shells (no inline JS)                   │
-  │    index.html (227 lines) — alignment         │
-  │    umi.html   (49 lines)  — UMI stats         │
-  │    genes.html (80 lines)  — gene counts       │
-  └───────────────────┬───────────────────────────┘
-                      │ <script src>
-  ┌───────────────────▼───────────────────────────┐
-  │  js/                                          │
-  │    shared.js      — initDatasetPage(),        │
-  │                     buildSampleSelector(),     │
-  │                     syncNavLinks(), etc.       │
-  │    alignment.js   — IGV.js track controls     │
-  │    umi.js         — Chart.js UMI views        │
-  │    genes.js       — Chart.js gene views       │
-  │    dev-overlay.js — inspector overlay          │
-  └───────────────────────────────────────────────┘
-```
+`scripts/patch-igv.js` applies three small patches to igv.js after
+`npm install`. `inspect.js` and `screenshot.js` are command-line helpers
+for looking at tracks and taking headless screenshots.
 
-### Server
+## Tests
 
-#### `server.js` (350 lines)
-Thin HTTP adapter: CORS, routing, byte-range BAM support, gzip, static file
-serving. Requires lib/ modules and calls them from API handlers.
+| File | What it tests |
+|---|---|
+| `tests/run_tests.sh` | The pipeline on synthetic data through `L3Rseq`: steps 01-10, error cases, both UMI methods, SLAM-type counting, splicing, BLAST, gene counting, the viewer API. 230 checks; `--quick` (149 checks) is what CI runs on every push. |
+| `tests/run_tests_snake.sh` | Snakemake against the dispatcher: step 09 and 11 output must be identical. |
+| `tests/python/` | pytest for `src/l3rseq/` (207 tests). |
+| `tests/test_shell_functions.sh` | Shell functions on their own: reference handling of step 07, `setup_blast_db.sh`, the CSV of step 10, `iterate_samples`. |
+| `tests/test_dispatcher.sh` | `L3Rseq` argument handling. |
+| `tests/test_umic_seq.py`, `tests/test_plot_umi_bins.py` | Unit tests that need the `UMIC-seq` and `analysis` environments. |
+| `igv_viewer/test_buttons.js`, `test_stress.js` | The viewer in a headless browser (Puppeteer); the stress test needs a real dataset. |
+| `tests/test_docker_image.sh`, `test_bind_mount.sh` | The Docker image; run on the host, not in the container. |
+| `tests/test_real_data.sh` | Checks on a run with your own data. |
+| `tests/generators/` | Scripts that made the synthetic test data. |
 
-#### `config.js` (20 lines)
-Pipeline step definitions for BAM discovery: directory names, file suffixes,
-display labels, and track colors.
-
-#### `pileup.js` (132 lines)
-Read pileup generator: runs `samtools mpileup` and parses output for the
-`/api/pileup` endpoint. Uses dependency injection (receives `deps` object).
-
-### Server lib modules (`lib/`)
-
-#### `lib/helpers.js` (30 lines)
-Shared filesystem helpers: `readdirSafe()`, `isDirSafe()`, `statSafe()`,
-`naturalCompare()`. Used by all other lib modules.
-
-#### `lib/bam.js` (123 lines)
-BAM file operations: `bamReferenceName()` reads reference from BGZF headers;
-`discoverTracks()` walks pipeline output directories to find sorted BAMs;
-`trackUrl()` and `resolveTrackPath()` map between filesystem and URLs.
-Needs `init({ WORKSPACE, DATA_DIR })`.
-
-#### `lib/discovery.js` (84 lines)
-Dataset and reference discovery: `discoverDatasets()` scans for directories
-containing `07_map/` or `09_correct/`; `discoverReferences()` finds indexed
-FASTAs; `loadDataset()` combines track discovery with reference name lookup.
-Needs `init({ WORKSPACE, SCAN_DIR, DATA_DIR })`.
-
-#### `lib/pipeline-stats.js` (171 lines)
-Pipeline output parsing: `parseTsv()` for generic TSV; `discoverUmiStats()`
-reads step 04 bin size distributions; `discoverGeneCounts()` reads step 11
-counts, isoforms, and normalized data; `readCoverageFile()` for depth data.
-
-#### `lib/fasta.js` (80 lines)
-FASTA sanitization: strips `\r`, wraps long lines, rebuilds `.fai` index.
-Called at server startup for each reference file.
-
-### Client HTML
-
-#### `index.html` (227 lines)
-Alignment viewer HTML shell. Contains page-specific CSS, the header with
-dataset/reference dropdowns, controls panel HTML, and an inline IIFE for
-immediate nav-link sync. Loads `alignment.js` via `<script src>`.
-
-#### `umi.html` (49 lines)
-UMI analysis HTML shell. Header, sample panel, view-mode buttons, singleton
-toggle. Loads `umi.js`.
-
-#### `genes.html` (80 lines)
-Gene counts HTML shell. Header, sample panel, view-mode buttons, gene/
-housekeeping selectors, top-N filter. Loads `genes.js`.
-
-### Client JS (`js/`)
-
-#### `js/shared.js` (276 lines)
-Shared utilities used by all pages: `naturalSort()`, `barcodeHue()`,
-`buildSampleSelector()`, `syncNavLinks()`, `destroyCharts()`,
-`setViewMode()`, `initDatasetPage()` (shared dataset-page initialization
-with page-specific callbacks for UMI and Genes pages).
-
-#### `js/alignment.js` (723 lines)
-IGV.js alignment viewer logic. `loadDataset()` fetches tracks and creates
-an IGV browser; controls for display mode, sorting by SAM tags, coloring,
-barcode grouping, track toggles with per-barcode checkboxes.
-
-#### `js/umi.js` (431 lines)
-UMI analysis: three views — **overlay** (cumulative + histogram), **grid**
-(small multiples per sample), **table** (sortable stats). Colored by
-barcode family.
-
-#### `js/genes.js` (818 lines)
-Gene counts: four views — **table** (heatmap-shaded), **chart** (grouped
-bar), **isoforms** (stacked bar), **coverage** (line). Housekeeping
-normalization, gene click → alignment viewer link, URL hash state.
-
-#### `js/dev-overlay.js` (137 lines)
-Development inspector. Click "DEV" badge → hover shows element name + CSS
-selector, right-click copies.
-
-### Utilities
-
-#### `inspect.js` (156 lines)
-CLI utility for inspecting BAM file headers and track discovery outside the
-browser.
-
-#### `screenshot.js` (188 lines)
-Puppeteer-based headless screenshot tool for automated viewer verification.
-
-## Layer 6: Tests
-
-### `tests/run_tests.sh` (1417 lines) — master suite
-Full pipeline on synthetic data: steps 01–10, both CT and CT,AG editing
-patterns, SLAM-seq, splice discovery, BLAST chimera detection, walk
-correction, viewer API checks. **199 checks, ~70s.**
-Flags: `--skip-preprocess`, `--quick`, `--no-viewer`, `--test <N|NAME>`.
-
-### `tests/test_shell_functions.sh`
-Unit tests for shell functions in isolation: `prepare_reference` (step 07),
-`setup_blast_db.sh` with relative paths, and the CSV columns of step 10. The
-step-09 helpers (CIGAR, splice, BLAST) are Python and tested in
-`tests/python/`.
-
-### `tests/test_dispatcher.sh` (139 lines)
-Tests L3Rseq CLI argument parsing: help, version, subcommand routing, unknown
-commands, missing args.
-
-### `tests/test_docker_image.sh` (225 lines)
-Verifies the Docker image: build, conda envs present, tools work, synthetic
-tests pass. **Run on host, not inside container.**
-
-### `tests/test_real_data.sh` (456 lines)
-Validates pipeline on real/user-provided data: output files, SAM tags, edit
-counts, splice annotations. Configurable start/stop steps.
-
-### `tests/test_bind_mount.sh` (277 lines)
-Docker bind-mount I/O: read-only inputs, writable outputs, UID/GID
-preservation, spaces in paths.
-
-### `igv_viewer/test_buttons.js` (353 lines)
-Puppeteer DOM tests for the alignment viewer: dataset loading, track toggles,
-display modes, sorting, coloring, dataset switching. **94 checks.**
-
-### `igv_viewer/test_stress.js` (339 lines)
-Scale stress tests: track cap enforcement, barcode group toggle, all view modes
-across all 3 pages, cross-page navigation round-trips, URL state preservation.
-Auto-discovers largest dataset; gracefully skips if no real data.
+See [testing.md](testing.md) for how to run them and for known gaps.
 
 ---
 

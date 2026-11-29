@@ -176,7 +176,7 @@ graph TD
 11 count      Gene-level molecule counting (Python / pysam)
 ```
 
-For per-file details (inputs, outputs, tools, line counts), see the [Code Overview](docs/code-overview.md).
+For per-step details (inputs, outputs, options, tools), see the [Code Overview](docs/code-overview.md).
 
 ### Post-analysis
 
