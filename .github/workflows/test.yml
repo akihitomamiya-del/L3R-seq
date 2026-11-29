@@ -203,7 +203,7 @@ jobs:
         run: |
           export PATH="/opt/miniforge/bin:/opt/miniforge/condabin:$PATH"
           source activate l3rseq_py
-          ruff check src/ tests/python/
+          ruff check src/ tests/python/ scripts/
       - name: Type-check with mypy
         shell: bash
         run: |
