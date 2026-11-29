@@ -899,7 +899,9 @@ Pipeline control:
   --stop-at <n>           Stop after step n (default: 10)
   --threads <n>           Threads for steps 04 and 05 (default: all CPUs)
   --prefilter             Run optional filter step between demux and UMI
-  --keep-intermediates    Keep all intermediate files (default: clean up)
+  --keep-intermediates    Keep the intermediate files of steps 02-04 (default:
+                          delete trim1/trim2 FASTQs, unclassified reads and,
+                          after step 05, the per-bin files of step 04)
   --verbose               Show full tool diagnostic output (minimap2, racon, bwa, etc.)
   --prefix <str>          Output file prefix for step 01
   --umi-parallel-jobs <n> Run N RPIs concurrently in step 04 (default: 1 = serial).
@@ -1135,13 +1137,11 @@ RUNHELP
         [ -z "$ref_file" ] && { echo "ERROR: --ref is required for step 7" >&2; return 1; }
         [ ! -f "$ref_file" ] && { echo "ERROR: --ref file not found: $ref_file" >&2; return 1; }
         _conda_run "$ENV_MAP" "07_map.sh" run_step_07 "$output_dir/06_extract" "$output_dir" "$ref_file" "$DEFAULT_MAP_PRESET"
-        # Cleanup: aligned.sam and aligned.bam redundant with sort.bam
-        if [ "$keep_intermediates" -eq 0 ]; then
-            for _rpi_dir in "$output_dir"/07_map/*/*; do
-                [ -d "$_rpi_dir" ] || continue
-                rm -f "$_rpi_dir/aligned.sam" "$_rpi_dir/aligned.bam"
-            done
-        fi
+        # No clean-up here: all step-07 files are kept, also the unsorted
+        # *_aligned.sam and *_aligned.bam. (A clean-up of these two existed
+        # until the files got the RPI prefix in 53b478e, 2026-04-02; it
+        # matched nothing after that and was removed in favour of keeping
+        # what runs since then contain.)
     fi
 
     # Step 8: Variants (input: 07_map/)

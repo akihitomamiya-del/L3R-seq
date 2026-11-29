@@ -191,7 +191,14 @@ consensus (well under 1%); the step reports how many.
 | **Tools** | minimap2, racon, GNU parallel |
 
 After step 05, `L3Rseq run` deletes the bin FASTQs of step 04 unless
-`--keep-intermediates` is given.
+`--keep-intermediates` is given. The same option covers the two other
+clean-ups of `L3Rseq run`: the `*_trim1` and `*_trim2` FASTQs of step 02 and
+the unclassified reads of step 03. Nothing is deleted from step 06 onwards;
+in particular the unsorted `*_aligned.sam` and `*_aligned.bam` of step 07
+stay next to the sorted BAM. Snakemake and the single-step commands do none
+of these clean-ups. (Step 05 itself always removes its own per-bin working
+folders once the merged consensus file is written, on every path; only
+`L3Rseq run --keep-intermediates` keeps them.)
 
 ### Step 06: extract (`scripts/06_extract.sh`)
 

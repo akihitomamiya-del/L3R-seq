@@ -4,6 +4,17 @@ All notable changes are documented here.
 
 ## [Unreleased]
 
+### Changed
+- **Documentation now matches what `L3Rseq run` deletes.** The unsorted
+  `*_aligned.sam` and `*_aligned.bam` of step 07 are kept: the clean-up
+  meant for them matched no file since the outputs got the RPI prefix
+  (2026-04-02), so the code that never ran was removed and nothing changes
+  in what a run leaves behind. The `--keep-intermediates` help text and
+  `docs/code-overview.md` list what the option covers (steps 02 to 04).
+- `docs/adaptation.md`: the opening sentence now says which defaults are
+  specific to *Arabidopsis* ccmC (the step-06 target primer, the test
+  reference) and that a reference must always be given.
+
 ## [1.2.3] - 2026-11-29
 
 ### Changed

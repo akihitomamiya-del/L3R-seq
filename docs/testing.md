@@ -96,7 +96,7 @@ for unquoted expansion.
 | # | Severity | File : Line | Description |
 |---|----------|-------------|-------------|
 | P1 | **Fixed** (v1.2.3) | `src/l3rseq/count.py` | **Coverage depth ignored `--min-mapq`.** `samtools depth` was called without `-Q`, so low-MAPQ reads inflated coverage plots even when `--min-mapq` filtered them from the gene counts. `generate_coverage` now passes `-Q` when `--min-mapq` is above 0. (The unused bash twin in `scripts/11_count.sh` is unchanged.) |
-| P2 | Low | `L3Rseq:937` | **Step 07 intermediate cleanup is a no-op.** After commit `53b478e` renamed outputs to include the RPI prefix, `rm -f aligned.sam aligned.bam` no longer matches `${rpi_name}_aligned.sam`. Intermediates are never cleaned. Fix: `rm -f "$_rpi_dir"/*_aligned.sam "$_rpi_dir"/*_aligned.bam`. |
+| P2 | Closed | `L3Rseq` | ~~Step 07 intermediate cleanup is a no-op.~~ **Settled after v1.2.3 by keeping the files.** The clean-up of `aligned.sam` / `aligned.bam` matched nothing since commit `53b478e` (2026-04-02) gave the files the RPI prefix, so every run since then has kept them. The dead code was removed and the help text and `docs/code-overview.md` now say what `--keep-intermediates` covers (steps 02-04). |
 | P3 | Low | `scripts/11_count.sh:148` | **Fallback BAM discovery uses old naming.** Globs for `*/primary.sort.bam` but post-rename files are `*_primary.sort.bam`. Only affects the edge case of passing a non-standard directory to `L3Rseq count`. Fix: `*/*_primary.sort.bam`. |
 
 ### Test suite

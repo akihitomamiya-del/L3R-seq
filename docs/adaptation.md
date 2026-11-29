@@ -6,7 +6,7 @@
 
 ## Adapting to your experiment
 
-L3Rseq ships with default adapter sequences and reference files for the *Arabidopsis* ccmC gene. To use with a different organism or library, adjust the flags below. If you are using the [L3Rseq Pipeline (Claude Code Sandbox)](development.md#claude-code-ai-assisted-development), you can also ask Claude to guide you through these adjustments interactively.
+The default adapter sequences fit the L3R-seq library design and do not depend on the gene. The default target primer of step 06 (`target_fwd`) is the one for *Arabidopsis* ccmC, and the test reference shipped in `resources/references/` is a fragment of that gene. There is no default reference: one must always be given. To use L3Rseq with a different gene, organism or library, adjust the flags below. If you are using the [L3Rseq Pipeline (Claude Code Sandbox)](development.md#claude-code-ai-assisted-development), you can also ask Claude to guide you through these adjustments interactively.
 
 | What to change | How |
 |---|---|
