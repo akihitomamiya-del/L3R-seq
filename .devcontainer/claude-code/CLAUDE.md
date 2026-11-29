@@ -392,7 +392,7 @@ All three must pass before any commit under `src/l3rseq/` or `tests/python/`.
 
 **Viewer tests**:
 ```bash
-cd igv_viewer && npm test                 # Puppeteer DOM (94 checks, synthetic)
+cd igv_viewer && npm test                 # Puppeteer DOM checks (count depends on datasets found)
 cd igv_viewer && npm run test:stress      # Real data, auto-discovers
 node igv_viewer/test_stress.js runs/LibCheck   # Explicit dataset
 ```
