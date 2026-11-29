@@ -5,6 +5,48 @@ All notable changes are documented here.
 ## [Unreleased]
 
 ### Changed
+- **Steps 04 and 05 are four to five times faster; their output is
+  unchanged.** These two steps take more than 90% of a run. Three changes,
+  none of which alters a UMI bin or a consensus sequence:
+  - *Step 04, read binning* (`umi_binning_single.sh`): the bins were joined,
+    counted and sorted with a few processes per bin (one GNU parallel job,
+    `wc`, `mv`). One gawk process and a shell loop do it now.
+  - *Step 05, handing out the bins* (`consensus_racon.sh`): one GNU parallel
+    job per bin is replaced by shells started with xargs that each take up
+    to 16 bins, with fewer helper processes per bin.
+  - *Step 05, polishing rounds*: polishing stops when a round returns the
+    sequence it was given. minimap2 and racon use no random numbers and run
+    on one thread here, so every later round would return the same sequence
+    again. Bins whose sequence keeps changing still get all
+    `consensus_rounds`. `L3RSEQ_RACON_ALL_ROUNDS=1` runs all rounds for every
+    bin; `L3RSEQ_RACON_ROUNDS_LOG=<file>` records the rounds each bin ran.
+
+  Measured with Snakemake on 32 cores, steps 04-05 on the same reads:
+
+  | Run | Samples | UMI bins | v1.2.3 | Now |
+  |---|---|---|---|---|
+  | Nanopore | 18 | 108,674 | 10.6 min | 2.5 min |
+  | PacBio HiFi, first amplicon | 153 | 521,289 | 44.5 min | 8.3 min |
+  | PacBio HiFi, second amplicon | 153 | 978,390 | 92.8 min (*) | 17.2 min |
+
+  (*) from the log of the complete run of October 2026 on the same machine;
+  the other two were run again with the v1.2.3 code.
+
+  Summed over the jobs of the first two runs, step 04 went from 1,781 s to
+  80 s and from 7,114 s to 444 s; step 05 from 2,559 s to 1,980 s (xargs)
+  to 959 s (early stop) and from 13,743 s to 10,378 s to 3,453 s. With the
+  early stop a bin ran 1.9 rounds on average with Nanopore reads and 1.3 to
+  1.4 with HiFi reads, instead of 4.
+
+  In the first two runs all 629,963 UMI bins and all 629,907 consensus
+  sequences are byte-identical between v1.2.3, the new code, and the new
+  code with all rounds. For the third run the read-to-bin table, the bin
+  sizes, the UMI references and all 978,358 consensus sequences are
+  identical to the October run (its bin files were not kept).
+  `tests/benchmarks/diff_umi_consensus.sh <run A> <run B>` makes this
+  comparison for two run folders. In a sample of more than 10,000 bins the
+  sequences can be in another order in `consensus_*.fa` from one run to the
+  next, as before; the script compares sorted records in that case.
 - **Step 10 (`L3Rseq export`) is done by a Python module**,
   `src/l3rseq/export_csv.py`, instead of an awk program and Python text
   inside `scripts/10_export_csv.sh`. The CSV files and quality reports are

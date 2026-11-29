@@ -13,9 +13,11 @@
 #   umi_ref/         extracted UMIs and UMI references (not umi_trim.log: it
 #                    holds the temporary paths of the run)
 # and <run>/05_consensus/<barcode>/<sample>/consensus_*.fa. If a consensus
-# file differs as a file, its records are compared as a sorted set as well
-# (the order of the records in the file follows the directory listing and is
-# not a property of the result).
+# file differs as a file, its records are compared as a sorted set as well.
+# The order of the records in the file follows the directory listing and is
+# not a property of the result: for a sample of more than 10,000 bins it
+# differs between two runs of the same code, because GNU find lists such a
+# folder by inode number.
 #
 # The bins are only there when step 04 kept them: Snakemake keeps them,
 # `L3Rseq run` needs --keep-intermediates. By default a file that is in one

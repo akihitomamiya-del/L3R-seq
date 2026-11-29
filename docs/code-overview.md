@@ -178,9 +178,21 @@ UMI group is skipped with a warning; a tool that fails is an error.
 ### Step 05: consensus (`scripts/05_consensus.sh`)
 
 For each UMI bin, `longread_umi_L3Rseq/scripts/consensus_racon.sh` takes the
-read of median length as seed and polishes it with the bin's reads in
-`consensus_rounds` (4) rounds of minimap2 + racon. A few bins give no
-consensus (well under 1%); the step reports how many.
+read of median length as seed and polishes it with the bin's reads in up to
+`consensus_rounds` (4) rounds of minimap2 + racon. A round depends only on
+the reads and on the sequence going in, so when a round returns the sequence
+it was given, the remaining rounds would return it again and are left out;
+a bin whose sequence keeps changing gets all rounds. The consensus is the
+same as with all rounds (`L3RSEQ_RACON_ALL_ROUNDS=1` runs them all, and
+`L3RSEQ_RACON_ROUNDS_LOG=<file>` records how many rounds each bin ran). A
+bin of one read gives no consensus, because racon needs two reads over a
+stretch to correct it. In a bin of two reads no error can be outvoted: where
+the reads differ, the result is the seed read or a mix of the two decided by
+base quality. A few larger bins give no consensus either (well under 1%);
+the step reports how many. The sequences are written in the order in which
+`find` lists the bin folders; for a sample of more than 10,000 bins this
+order can differ between two runs on the same reads (the sequences are the
+same).
 
 | | |
 |---|---|
@@ -188,7 +200,7 @@ consensus (well under 1%); the step reports how many.
 | **Output** | `05_consensus/{bc}/{s}/consensus_{s}.fa` (headers `>umi<N>bins;ubs=<reads in bin>`), `.done` marker |
 | **Command** | `L3Rseq consensus --input <dir> --outdir <dir>` |
 | **Options** | `--rounds`, `--preset` (`lr:hq`), `--racon-args` (e.g. `--no-trimming`), `--threads` |
-| **Tools** | minimap2, racon, GNU parallel |
+| **Tools** | minimap2, racon, gawk, xargs |
 
 After step 05, `L3Rseq run` deletes the bin FASTQs of step 04 unless
 `--keep-intermediates` is given. The same option covers the two other
@@ -400,11 +412,11 @@ for looking at tracks and taking headless screenshots.
 
 | File | What it tests |
 |---|---|
-| `tests/run_tests.sh` | The pipeline on synthetic data through `L3Rseq`: steps 01-10, error cases, both UMI methods, SLAM-type counting, splicing, BLAST, gene counting, the viewer API. 233 checks; `--quick` (152 checks) is what CI runs on every push. |
+| `tests/run_tests.sh` | The pipeline on synthetic data through `L3Rseq`: steps 01-10, error cases, both UMI methods, SLAM-type counting, splicing, BLAST, gene counting, the viewer API. 245 checks; `--quick` (164 checks) is what CI runs on every push. |
 | `tests/run_tests_snake.sh` | Snakemake against the dispatcher: step 09 and 11 output must be identical. |
 | `tests/python/` | pytest for `src/l3rseq/` (309 tests). |
 | `tests/test_shell_functions.sh` | Shell functions on their own: reference handling of step 07, `setup_blast_db.sh`, the CSV of step 10, `iterate_samples`. |
-| `tests/benchmarks/` | Comparisons of an old and a new implementation on whole run folders: `diff_step10.sh`, `diff_discover_introns.sh` (v1.2.3 against the Python modules), `diff_step11.sh`. Not part of CI. |
+| `tests/benchmarks/` | Comparisons on whole run folders: `diff_step10.sh`, `diff_discover_introns.sh` (v1.2.3 against the Python modules), `diff_umi_consensus.sh` (every UMI bin and consensus file of two runs), `diff_step11.sh`. Not part of CI. |
 | `tests/test_dispatcher.sh` | `L3Rseq` argument handling. |
 | `tests/test_umic_seq.py`, `tests/test_plot_umi_bins.py` | Unit tests that need the `UMIC-seq` and `analysis` environments. |
 | `igv_viewer/test_buttons.js`, `test_stress.js` | The viewer in a headless browser (Puppeteer); the stress test needs a real dataset. |
