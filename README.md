@@ -38,7 +38,7 @@ docker pull ghcr.io/akihitomamiya-del/l3rseq:latest
 See [Docker usage details](#docker-usage) below for interactive mode, docker compose, and data mount explanation.
 
 **Option C: VS Code devcontainer (local)**
-Clone the repo, open in VS Code, and select **Reopen in Container**, then choose a configuration (see table above).
+Clone the repo, open in VS Code, and select **Reopen in Container**, then choose a configuration (see the list under Option A). The Claude Code configurations run an AI coding agent inside the container behind a network firewall, and let it adjust the pipeline to your own data; see [Adapting with Claude Code](docs/adaptation.md#adapting-with-claude-code).
 
 ## Running the pipeline
 

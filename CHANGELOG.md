@@ -11,6 +11,9 @@ All notable changes are documented here.
   (2026-04-02), so the code that never ran was removed and nothing changes
   in what a run leaves behind. The `--keep-intermediates` help text and
   `docs/code-overview.md` list what the option covers (steps 02 to 04).
+- `docs/adaptation.md`: new section "Adapting with Claude Code" (what the
+  Claude Code containers restrict, and how they are used to adjust the
+  pipeline to your data); the README's Option C links to it.
 - `docs/adaptation.md`: the opening sentence now says which defaults are
   specific to *Arabidopsis* ccmC (the step-06 target primer, the test
   reference) and that a reference must always be given.

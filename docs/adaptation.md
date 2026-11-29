@@ -6,7 +6,7 @@
 
 ## Adapting to your experiment
 
-The default adapter sequences fit the L3R-seq library design and do not depend on the gene. The default target primer of step 06 (`target_fwd`) is the one for *Arabidopsis* ccmC, and the test reference shipped in `resources/references/` is a fragment of that gene. There is no default reference: one must always be given. To use L3Rseq with a different gene, organism or library, adjust the flags below. If you are using the [L3Rseq Pipeline (Claude Code Sandbox)](development.md#claude-code-ai-assisted-development), you can also ask Claude to guide you through these adjustments interactively.
+The default adapter sequences fit the L3R-seq library design and do not depend on the gene. The default target primer of step 06 (`target_fwd`) is the one for *Arabidopsis* ccmC, and the test reference shipped in `resources/references/` is a fragment of that gene. There is no default reference: one must always be given. To use L3Rseq with a different gene, organism or library, adjust the flags below. With a Claude Code container you can also ask Claude to make these adjustments with you (see [below](#adapting-with-claude-code)).
 
 | What to change | How |
 |---|---|
@@ -18,6 +18,16 @@ The default adapter sequences fit the L3R-seq library design and do not depend o
 | Target extraction primers | `L3Rseq extract --target-fwd ... --target-rev ...` (users analyzing shorter amplicons may need to reduce `--min-overlap`). With `L3Rseq run`, `--no-target-fwd` skips the forward primer and trims only the reverse (adapter) side — useful for library checks or when the forward primer is unknown |
 | Editing pattern | `--pattern AG` (for A-to-I editing), or `--pattern CT,AG` to count multiple editing types as primary editing |
 | Known editing positions | `--var known_sites.txt` (use when a control sample with established editing sites is available; the file replaces the positions detected in step 08 for every sample, it is not added to them) |
+
+### Adapting with Claude Code
+
+Two dev container configurations come with [Claude Code](https://docs.anthropic.com/en/docs/claude-code), an AI coding agent that works in the container's terminal: **L3Rseq Pipeline (Claude Code Sandbox)** and **L3Rseq Pipeline (Claude Code + Bayes)**, which adds Bayesian modelling tools for analysing the results. Choose one under **Reopen in Container** in local VS Code; the Sandbox configuration is also offered in GitHub Codespaces.
+
+- **Restricted on purpose.** The agent runs inside the container, and a network firewall lets it reach only GitHub, npm, the Anthropic API and VS Code services. It cannot install software from elsewhere or send your data to other sites. This lowers the risk of letting the agent work on its own; it does not remove it, because the repository folder stays writable and GitHub stays reachable with your login.
+- **Adjusting the pipeline to your data.** The repository is mounted into the container, so Claude can change anything in the table above for your library (reference, primers, adapters, barcodes, thresholds), run the pipeline on your data, explain the output, and edit the step scripts when a flag is not enough. The built-in tests (`bash tests/run_tests.sh --quick`) show whether a change broke something.
+- **Keeping your changes.** Fork the repository first if you expect to change code, so that Claude can commit and push to your own copy.
+
+Things worth asking for at the start: "check that my primers and adapters match the defaults", "write a config file for my run folder", "run the first three steps and tell me how many reads each sample keeps". Setup and login are described in [Development](development.md#claude-code-ai-assisted-development).
 
 ### UMI bin size tuning
 
