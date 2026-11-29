@@ -18,6 +18,9 @@
 #    - The bins are worked through by shells started with xargs, several
 #      bins per shell (was one GNU parallel job per bin), with fewer helper
 #      processes per bin. Same consensus sequences.
+#    - Polishing stops when a round returns the sequence it was given; the
+#      remaining rounds would return it again. Same consensus sequences.
+#      L3RSEQ_RACON_ALL_ROUNDS=1 runs all rounds.
 #    Original: https://github.com/SorenKarst/longread_umi
 
 ### Description ----------------------------------------------------------------
@@ -85,6 +88,17 @@ if [ -d "$OUT" ]; then
 fi
 mkdir $OUT
 
+# Bases of a FASTA file (every line that is not a header), into REPLY.
+# Shell built-ins only: this runs once or twice per polishing round.
+_fasta_bases () {
+  local line
+  REPLY=
+  [ -f "$1" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    [[ $line == '>'* ]] || REPLY+=$line$'\n'
+  done < "$1"
+}
+
 # Wrapper
 seed_racon () {
   # Input
@@ -130,8 +144,17 @@ seed_racon () {
     }
   ' $RB)
 
-  # Racon polishing
-  local i
+  # Racon polishing: up to $ROUNDS rounds.
+  #
+  # A round maps the reads of the bin to the current sequence (minimap2) and
+  # corrects the sequence with them (racon). Its result depends only on the
+  # reads and on the sequence going in: neither tool uses random numbers, and
+  # both run on one thread. So when a round returns the sequence it was
+  # given, every later round would return it again, and they are left out.
+  # The consensus is the same as with all rounds; a bin whose sequence keeps
+  # changing still gets all of them. L3RSEQ_RACON_ALL_ROUNDS=1 runs all rounds
+  # regardless (to check this on your own data).
+  local i ROUNDS_RUN=0 BASES_IN BASES_OUT
   for ((i = 1; i <= ROUNDS; i++)); do
     $MINIMAP2 \
       -t 1 \
@@ -149,8 +172,18 @@ seed_racon () {
       $RB \
       $OUT/ovlp.paf \
       $OUT/${UMINO}_sr.fa > $OUT/${UMINO}_tmp.fa 2>"$_TOOL_STDERR"
+    ROUNDS_RUN=$i
+    if [ "${L3RSEQ_RACON_ALL_ROUNDS:-0}" != "1" ]; then
+      _fasta_bases $OUT/${UMINO}_sr.fa;  BASES_IN=$REPLY
+      _fasta_bases $OUT/${UMINO}_tmp.fa; BASES_OUT=$REPLY
+    else
+      BASES_IN=in; BASES_OUT=out
+    fi
     mv $OUT/${UMINO}_tmp.fa $OUT/${UMINO}_sr.fa
+    [ "$BASES_OUT" = "$BASES_IN" ] && break
   done
+  # For measurements: one line "<bin> <rounds run>" per bin.
+  [ -n "${L3RSEQ_RACON_ROUNDS_LOG:-}" ] && echo "$UMINO $ROUNDS_RUN" >> "$L3RSEQ_RACON_ROUNDS_LOG"
 
   # Rename and add binsize. A header line and one sequence line (what racon
   # and the seed step write) are rewritten by the shell itself; anything else
@@ -180,7 +213,7 @@ seed_racon_batch () {
   return 0
 }
 
-export -f seed_racon seed_racon_batch
+export -f _fasta_bases seed_racon seed_racon_batch
 export CONS_OUT=$OUT CONS_ROUNDS=$ROUNDS CONS_PRESET=$PRESET CONS_RACON_ARG=$RACON_ARG
 
 # Perform assembly in parallel.
