@@ -963,6 +963,136 @@ else
     fail "L3Rseq run: went on after a failed sample (see $_fs/run.log)"
 fi
 rm -rf "$_fs"
+
+# Steps 04 and 05 were made faster after v1.2.3 without changing what they
+# write (no process per bin in step 04; xargs batches and a stop when a
+# polishing round changes nothing in step 05). The checks below keep it so.
+_sp="$OUTPUT_DIR/speedups"
+rm -rf "$_sp"
+mkdir -p "$_sp"
+_sp_umi="$OUT/04_umi/barcode01/barcode01_RPI_1"
+_sp_tab="$_sp_umi/read_binning/umi_bin_size_dist.tsv"
+
+# Step 04: the table of bin sizes and the bin files agree, nothing is left over.
+_sp_rows=$(( $(wc -l < "$_sp_tab") - 1 ))
+check_exact "Step 04: one table row per bin file" "$_sp_rows" \
+    "$(find "$_sp_umi/read_binning/bins" "$_sp_umi/read_binning/bins_small" -name '*bins.fastq' | wc -l | tr -d ' ')"
+_sp_bad=0
+while IFS=$'\t' read -r _sp_b _sp_n _sp_st; do
+    [ "$_sp_b" = "bin_name" ] && continue
+    case "$_sp_st" in
+        kept)  _sp_f=$(find "$_sp_umi/read_binning/bins" -name "$_sp_b.fastq") ;;
+        small) _sp_f=$(find "$_sp_umi/read_binning/bins_small" -name "$_sp_b.fastq") ;;
+        *)     _sp_f="" ;;
+    esac
+    if [ ! -f "$_sp_f" ] || [ $(( $(wc -l < "$_sp_f") / 4 )) -ne "$_sp_n" ]; then
+        _sp_bad=$((_sp_bad + 1))
+    fi
+done < "$_sp_tab"
+check_exact "Step 04: bins whose file, folder or read count disagrees with the table" "$_sp_bad" "0"
+check_exact "Step 04: block folders and work files left behind" \
+    "$(find "$_sp_umi/read_binning" \( -name 'job*' -o -name '.bin_*' \) | wc -l | tr -d ' ')" "0"
+
+# Step 04: reads that arrive in several blocks (a new block every 300 MB of
+# input) end up in the same bins. The block size is set to 500 kB in a copy of
+# the script, which splits the 3 MB test sample into about six blocks; up to
+# nine blocks the bins must be identical to those of one block.
+_sp_fq="$DATA_DIR/demux/barcode01/barcode01_RPI_1.fastq"
+sed -e 's/--block 300M/--block 500k/' \
+    -e 's|^# Clean up job directories$|ls -d $BINNING_DIR/bins/job* \| wc -l > $BINNING_DIR/.blocks|' \
+    "$PIPELINE_DIR/longread_umi_L3Rseq/scripts/umi_binning_single.sh" > "$_sp/umi_small_blocks.sh"
+if grep -q -- '--block 500k' "$_sp/umi_small_blocks.sh" && grep -q '\.blocks$' "$_sp/umi_small_blocks.sh"; then
+    for _sp_v in one_block small_blocks; do
+        _sp_script="$PIPELINE_DIR/longread_umi_L3Rseq/scripts/umi_binning_single.sh"
+        [ "$_sp_v" = "small_blocks" ] && _sp_script="$_sp/umi_small_blocks.sh"
+        (
+            conda activate longread_umi
+            LONGREAD_UMI_PATH="$PIPELINE_DIR/longread_umi_L3Rseq" bash "$_sp_script" \
+                -d "$_sp_fq" -o "$_sp/$_sp_v" -f CTGAC -r TGGAATTCTCGGGTGCCAAGGC -l 15 -n 3 -t 2
+        ) > "$_sp/$_sp_v.log" 2>&1 || true
+    done
+    _sp_blocks=$(cat "$_sp/small_blocks/read_binning/.blocks" 2>/dev/null || echo 0)
+    if [ "$_sp_blocks" -ge 2 ] && [ "$_sp_blocks" -le 9 ]; then
+        pass "Step 04: the test sample was read in $_sp_blocks blocks"
+    else
+        fail "Step 04: expected 2 to 9 input blocks, got $_sp_blocks (see $_sp/small_blocks.log)"
+    fi
+    if [ -s "$_sp/one_block/read_binning/umi_bin_size_dist.tsv" ] \
+       && diff -r -x .blocks "$_sp/one_block/read_binning" "$_sp/small_blocks/read_binning" > "$_sp/blocks.diff" 2>&1; then
+        pass "Step 04: same bins from one block and from several ($(find "$_sp/one_block/read_binning" -name '*bins.fastq' | wc -l | tr -d ' ') bin files)"
+    else
+        fail "Step 04: bins differ between one block and several (see $_sp/blocks.diff)"
+    fi
+else
+    fail "Step 04: could not prepare the small-block copy of umi_binning_single.sh (its text changed)"
+    fail "Step 04: same bins from one block and from several (not run)"
+fi
+
+# Step 05: stopping when a round changes nothing gives the consensus of all
+# rounds. Both runs log the rounds they ran for each bin.
+mkdir -p "$_sp/in05/barcode01/barcode01_RPI_1"
+cp -r "$_sp_umi/UMIclusterfull" "$_sp/in05/barcode01/barcode01_RPI_1/"
+_sp_bins=$(find "$_sp/in05" -name '*bins.fastq' | wc -l | tr -d ' ')
+L3RSEQ_RACON_ROUNDS_LOG="$_sp/early.rounds" \
+    "$PIPELINE_DIR/L3Rseq" consensus --input "$_sp/in05" --outdir "$_sp/early" --threads 4 > "$_sp/early.log" 2>&1 || true
+L3RSEQ_RACON_ALL_ROUNDS=1 L3RSEQ_RACON_ROUNDS_LOG="$_sp/all.rounds" \
+    "$PIPELINE_DIR/L3Rseq" consensus --input "$_sp/in05" --outdir "$_sp/all" --threads 4 > "$_sp/all.log" 2>&1 || true
+_sp_ce="$_sp/early/05_consensus/barcode01/barcode01_RPI_1/consensus_barcode01_RPI_1.fa"
+_sp_ca="$_sp/all/05_consensus/barcode01/barcode01_RPI_1/consensus_barcode01_RPI_1.fa"
+_sp_ct="$OUT/05_consensus/barcode01/barcode01_RPI_1/consensus_barcode01_RPI_1.fa"
+_sp_sorted() { paste - - < "$1" | sort; }
+if [ -s "$_sp_ce" ] && [ -s "$_sp_ca" ] && diff <(_sp_sorted "$_sp_ce") <(_sp_sorted "$_sp_ca") > /dev/null; then
+    pass "Step 05: stopping early gives the consensus of all rounds ($(grep -c '^>' "$_sp_ce") sequences)"
+else
+    fail "Step 05: the consensus differs between stopping early and all rounds (see $_sp)"
+fi
+if [ -s "$_sp_ce" ] && diff <(_sp_sorted "$_sp_ce") <(_sp_sorted "$_sp_ct") > /dev/null; then
+    pass "Step 05: the consensus subcommand and L3Rseq run give the same sequences"
+else
+    fail "Step 05: the consensus subcommand and L3Rseq run differ (see $_sp)"
+fi
+check_exact "Step 05: with L3RSEQ_RACON_ALL_ROUNDS=1 every bin runs all 4 rounds" \
+    "$(awk '{print $2}' "$_sp/all.rounds" 2>/dev/null | sort | uniq -c | tr -s ' ' | tr '\n' ';')" " $_sp_bins 4;"
+_sp_fewer=$(awk '$2 < 4' "$_sp/early.rounds" 2>/dev/null | wc -l | tr -d ' ')
+if [ "$(wc -l < "$_sp/early.rounds" 2>/dev/null | tr -d ' ')" = "$_sp_bins" ] && [ "$_sp_fewer" -gt 0 ] \
+   && [ "$(awk '$2 > 4 || $2 < 1' "$_sp/early.rounds" | wc -l | tr -d ' ')" = "0" ]; then
+    pass "Step 05: $_sp_fewer of $_sp_bins bins stopped before round 4"
+else
+    fail "Step 05: no bin stopped early, or a round count is out of range (see $_sp/early.rounds)"
+fi
+
+# Step 05 with a stand-in for racon whose output is not one header line and
+# one sequence line: every header line must still be renamed (as sed did for
+# all outputs until v1.2.3), and a tool that writes nothing gives no sequence
+# without stopping the others.
+mkdir -p "$_sp/shim" "$_sp/shim_none" "$_sp/shim_bins/0"
+# (awk, not head: head closes the pipe early and `sort` would end with SIGPIPE)
+find "$_sp/in05" -name '*bins.fastq' | sort | awk 'NR <= 3' | while read -r _sp_f; do cp "$_sp_f" "$_sp/shim_bins/0/"; done
+cat > "$_sp/shim/racon" <<'SHIM'
+#!/bin/bash
+printf '>first tag\nACGT\nACGT\n>second\nTTTT\n'
+SHIM
+printf '#!/bin/bash\nexit 1\n' > "$_sp/shim_none/racon"
+chmod +x "$_sp/shim/racon" "$_sp/shim_none/racon"
+for _sp_v in shim shim_none; do
+    (
+        conda activate longread_umi
+        PATH="$_sp/$_sp_v:$PATH" LONGREAD_UMI_PATH="$PIPELINE_DIR/longread_umi_L3Rseq" \
+            L3RSEQ_RACON_ROUNDS_LOG="$_sp/$_sp_v.rounds" \
+            bash "$PIPELINE_DIR/longread_umi_L3Rseq/scripts/consensus_racon.sh" \
+            -d "$_sp/shim_bins" -o "$_sp/${_sp_v}_out" -t 2 -r 4 -p lr:hq
+    ) > "$_sp/$_sp_v.log" 2>&1 || true
+done
+_sp_c="$_sp/shim_out/consensus_shim_out.fa"
+check_exact "Step 05: two-record racon output: header lines renamed / other lines / old names left" \
+    "$(grep -c '^>umi[0-9]*bins;ubs=[0-9][0-9]*$' "$_sp_c" 2>/dev/null) $(grep -vc '^>' "$_sp_c" 2>/dev/null) $(grep -c 'first\|second' "$_sp_c" 2>/dev/null)" \
+    "6 9 0"
+check_exact "Step 05: an output that repeats stops after the round that repeats it" \
+    "$(awk '{print $2}' "$_sp/shim.rounds" 2>/dev/null | sort -u | tr '\n' ' ')" "2 "
+check_exact "Step 05: a racon that writes nothing: sequences / files in the result folder" \
+    "$(grep -c '^>' "$_sp/shim_none_out/consensus_shim_none_out.fa" 2>/dev/null) $(find "$_sp/shim_none_out" -maxdepth 1 -type f | wc -l | tr -d ' ')" \
+    "0 1"
+rm -rf "$_sp"
 echo "  ⏱ Test 2: $(( SECONDS - T_START ))s"
 echo ""
 fi  # should_run 2
