@@ -1,9 +1,10 @@
 """Enable ``python -m l3rseq`` as a shortcut for ``python -m l3rseq.tail_correct``.
 
-Step 09 is the only Python-backed step right now, so ``python -m l3rseq``
-invokes it directly. When other steps are ported (step 11 gene counting,
-step 10 CSV export, etc.), this file should become a dispatcher that
-routes by subcommand.
+``python -m l3rseq`` runs step 09, the first step that was written in
+Python. The other modules with a command line are run by their own name:
+``l3rseq.export_csv`` (step 10), ``l3rseq.count`` (step 11),
+``l3rseq.discover_introns`` and ``l3rseq.config``. The ``L3Rseq`` script
+and the Snakefile call them that way.
 """
 
 from __future__ import annotations

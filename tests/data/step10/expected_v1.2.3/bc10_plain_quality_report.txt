@@ -1,0 +1,29 @@
+L3Rseq Quality Report: bc10 / plain
+============================================================
+  Reads:                    12
+  Total aligned bases:      728
+  Mean read length:         60 bp
+
+  Substitution analysis
+  ────────────────────────
+  Total mismatches (VR):    23
+  RNA editing (EC):         18
+  Noise substitutions (NC): 5
+
+  Indel analysis (from CIGAR)
+  ────────────────────────────
+  Insertions:               10 bases  (8 events)
+  Deletions:                8 bases  (4 events)
+
+  Aggregate accuracy (excluding biological editing)
+  ──────────────────────────────────────────────────
+  Q (subs only):            Q21.6  (error rate 0.006868)
+  Q (subs + indels):        Q15.0  (error rate 0.031593)
+  Error-free reads:         2 / 12  (16.7%)
+
+  All substitution types
+  ────────────────────────
+    C→T:      18  (editing)
+    A→G:       2
+    C→A:       2
+    G→A:       1

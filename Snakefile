@@ -77,17 +77,6 @@ def _variant_regex_and_label(pattern):
     pattern_label = ", ".join(f"{p[0]}>{p[1]}" for p in patterns)
     return var_regex, pattern_label
 
-# Hard-coded CSV headers mirrored from scripts/10_export_csv.sh run_step_10.
-# Kept as a module constant so rule export_csv can call _process_sample_10
-# directly (the dispatcher builds these inline inside run_step_10).
-CSV_HEADER_BASE = (
-    "QNAME,FLAG,RNAME,POS,MAPQ,CIGAR,RNEXT,PNEXT,TLEN,SEQ,QUAL,"
-    "ThreePrime_end,ThreePrime_tail_length,ThreePrime_tail_seq,"
-    "translocation,double_sorter,editing_count"
-)
-CSV_HEADER_TAIL = "noise_count,matched_length,All_mismatches"
-CSV_HEADER_SJ   = "splice_pattern,introns_spliced,introns_retained"
-
 def umi_env(wildcards=None):
     """Pick the step-04 env based on config['umi_method']."""
     return ENVS["longread_umi"] if config["umi_method"] == "longread-umi" else ENVS["umic_seq"]
@@ -481,17 +470,12 @@ rule export_csv:
         f"{OUTPUT_DIR}/10_csv/{{barcode}}_{{rpi}}.csv",
     params:
         corr_dir=lambda wc: f"{OUTPUT_DIR}/09_correct/{wc.barcode}/{wc.rpi}",
-        header_base=CSV_HEADER_BASE,
-        header_tail=CSV_HEADER_TAIL,
-        header_sj=CSV_HEADER_SJ,
     shell:
-        r"""
-        set -euo pipefail
-        _summary_append() {{ :; }}; export -f _summary_append
+        _shell_preamble(ENVS["python"]) + r"""
         mkdir -p "{OUTPUT_DIR}/10_csv"
         source {SCRIPTS_DIR}/10_export_csv.sh
         _process_sample_10 "{wildcards.barcode}" "{wildcards.rpi}" "{params.corr_dir}" \
-            "{OUTPUT_DIR}" '{params.header_base}' '{params.header_tail}' '{params.header_sj}'
+            "{OUTPUT_DIR}"
         """
 
 # ---------------------------------------------------------------------------
