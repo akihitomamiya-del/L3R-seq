@@ -4,6 +4,8 @@ All notable changes are documented here.
 
 ## [Unreleased]
 
+## [1.2.3] - 2026-11-29
+
 ### Changed
 - **`L3Rseq run`, `extract`, `map`, `variants`, `export`: a sample whose tool
   fails now makes the step end with an error** (exit status 1) after the
