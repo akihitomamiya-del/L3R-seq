@@ -47,6 +47,11 @@ All notable changes are documented here.
   comparison for two run folders. In a sample of more than 10,000 bins the
   sequences can be in another order in `consensus_*.fa` from one run to the
   next, as before; the script compares sorted records in that case.
+
+  Continued to step 10, the first two runs give the same CSV tables and
+  quality reports as v1.2.3 (342 files, 547,835 rows): 338 files are
+  byte-identical, and the 4 CSV files of samples with more than 10,000
+  molecules hold the same rows in another order.
 - **Step 10 (`L3Rseq export`) is done by a Python module**,
   `src/l3rseq/export_csv.py`, instead of an awk program and Python text
   inside `scripts/10_export_csv.sh`. The CSV files and quality reports are
