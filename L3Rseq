@@ -800,7 +800,7 @@ cmd_discover_introns() {
     [ -z "$input_dir" ] && { echo "ERROR: --input is required (path to 07_map output)" >&2; return 1; }
     [ -z "$output_dir" ] && { echo "ERROR: --outdir is required" >&2; return 1; }
 
-    _conda_run "$ENV_MAP" "discover_introns.sh" run_discover_introns "$input_dir" "$output_dir" "$min_del_len" "$min_support_pct" "$boundary_tolerance"
+    _conda_run "$ENV_PY" "discover_introns.sh" run_discover_introns "$input_dir" "$output_dir" "$min_del_len" "$min_support_pct" "$boundary_tolerance"
 }
 
 # ---------------------------------------------------------------------------
