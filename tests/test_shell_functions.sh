@@ -1,7 +1,8 @@
 #!/bin/bash
 # test_shell_functions.sh — Isolated unit tests for shell functions, without
 # running the full pipeline: 07_map.sh (prepare_reference), setup_blast_db.sh
-# (relative paths) and 10_export_csv.sh (CSV columns).
+# (relative paths), 10_export_csv.sh (CSV columns) and 08_variants.sh (LoFreq
+# messages).
 # The CIGAR, splice and BLAST helpers of step 09 are Python now and are tested
 # by tests/python/ (test_cigar, test_splice, test_blast, test_walk,
 # test_variants, test_tail_correct*).
@@ -239,6 +240,71 @@ _i_out=$(
 )
 check_exact "iterate_samples: refuses to run inside ||" "$_i_out" "refused:2"
 rm -rf "$_I_TMP"
+
+echo ""
+
+# ============================================================================
+# 08_variants.sh: LoFreq messages must not be held in a shell variable
+# ============================================================================
+# Consensus reads have no base qualities, so LoFreq prints one "Base quality
+# above allowed maximum" warning per base: gigabytes for a sample of about
+# 25,000 molecules. v1.2.3 and v1.2.4 captured these messages in a variable,
+# and bash stops for good once such a text passes 2 GB (the step never ended).
+# lofreq and bcftools are replaced by stand-ins, so no conda env is needed;
+# the stand-in lofreq writes FAKE_LOFREQ_LINES warnings (87 bytes each) to
+# stderr.
+
+echo "--- LoFreq messages (08_variants.sh) ---"
+
+_L_TMP=$(mktemp -d)
+mkdir -p "$_L_TMP/bin" "$_L_TMP/in/bc1/bc1_RPI_1"
+: > "$_L_TMP/in/bc1/bc1_RPI_1/bc1_RPI_1_aligned.sort.bam"
+printf '>ref\nACGT\n' > "$_L_TMP/ref.fa"
+cat > "$_L_TMP/bin/lofreq" <<'FAKE'
+#!/bin/bash
+out=""
+while [ $# -gt 0 ]; do [ "$1" = "-o" ] && out="$2"; shift; done
+yes 'WARNING(lofreq_call.c|mpileup): Base quality above allowed maximum detected (255 > 93)' \
+    | head -n "${FAKE_LOFREQ_LINES:-0}" >&2
+echo "the last message of lofreq" >&2
+printf '##fileformat=VCFv4.0\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\nref\t10\t.\tC\tT\t100\tPASS\tAF=0.5\n' > "$out"
+exit "${FAKE_LOFREQ_RC:-0}"
+FAKE
+cat > "$_L_TMP/bin/bcftools" <<'FAKE'
+#!/bin/bash
+grep -v '^#' "${@: -1}"
+FAKE
+chmod +x "$_L_TMP/bin/lofreq" "$_L_TMP/bin/bcftools"
+
+# _run08 LINES STATUS: one sample through _process_sample_08; sets _l_rc.
+# With the v1.2.4 code the first call below never returns (status 124 here).
+_run08() {
+    rm -rf "$_L_TMP/out"
+    set +e
+    PATH="$_L_TMP/bin:$PATH" FAKE_LOFREQ_LINES="$1" FAKE_LOFREQ_RC="$2" \
+        timeout "${L3R_TEST_STEP08_TIMEOUT:-300}" bash -c '
+            set -euo pipefail
+            source "$1/scripts/08_variants.sh"
+            _process_sample_08 bc1 bc1_RPI_1 "$2/in/bc1/bc1_RPI_1" "$2/out" "$2/ref.fa" 0.01 "[0-9]+CT" "C>T"
+        ' _ "$PIPELINE_DIR" "$_L_TMP" > "$_L_TMP/stdout" 2> "$_L_TMP/stderr"
+    _l_rc=$?
+    set -e
+}
+_l_dir="$_L_TMP/out/08_variants/bc1/bc1_RPI_1"
+
+_run08 26000000 0
+check_exact "step 08: 2.3 GB of LoFreq warnings, the sample finishes" \
+    "$_l_rc $(cat "$_l_dir/observed_variants.txt" 2>/dev/null || true)" "0 10CT"
+check_exact "step 08: no message shown and no message file left after success" \
+    "$(wc -c < "$_L_TMP/stderr") $(find "$_l_dir" -name 'lofreq.stderr*' | wc -l)" "0 0"
+
+_run08 10000 1
+check_exact "step 08: a failing lofreq fails the sample" "$_l_rc" "1"
+check_exact "step 08: its last message is shown, the quality warnings are not" \
+    "$(grep -c 'lofreq: the last message of lofreq' "$_L_TMP/stderr" || true) $(grep -c 'Base quality' "$_L_TMP/stderr" || true)" "1 0"
+check_exact "step 08: no message file left after a failure" \
+    "$(find "$_l_dir" -name 'lofreq.stderr*' | wc -l)" "0"
+rm -rf "$_L_TMP"
 
 echo ""
 
