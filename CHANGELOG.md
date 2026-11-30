@@ -4,6 +4,8 @@ All notable changes are documented here.
 
 ## [Unreleased]
 
+## [1.2.4] - 2026-11-30
+
 ### Changed
 - **Steps 04 and 05 are four to five times faster; their output is
   unchanged.** These two steps take more than 90% of a run. Three changes,
