@@ -61,6 +61,39 @@ byte-identical to serial. On 64-core hosts: `longread-umi` → 8 (~4-8×);
 (The benchmark notes were removed from `docs/` after v1.2.1; they are in the
 git history at that tag.)
 
+## Steps 04-05: where the time goes
+
+Steps 04 and 05 are nearly all of a run's time. After v1.2.3 both were made
+faster without changing their output:
+
+- **Step 04** (`umi_binning_single.sh`): the bins are joined, counted and
+  sorted by one gawk process and a shell loop; no process is started per bin.
+- **Step 05** (`consensus_racon.sh`): xargs starts `--threads` shells and
+  each takes up to 16 bins (was one GNU parallel job per bin); polishing
+  stops when a round returns the sequence it was given, because minimap2 and
+  racon would return it again in every later round (no random numbers, one
+  thread). `L3RSEQ_RACON_ALL_ROUNDS=1` runs all rounds;
+  `L3RSEQ_RACON_ROUNDS_LOG=<file>` records the rounds each bin ran.
+- **Measured** (Snakemake, 32 cores, steps 04-05, v1.2.3 against the new
+  code on the same reads): Nanopore run of 18 samples 10.6 → 2.5 min;
+  PacBio HiFi run of 153 samples 44.5 → 8.3 min. Every bin and every
+  consensus sequence identical. With the early stop a bin runs 1.9 rounds on
+  average with Nanopore reads and 1.3-1.4 with HiFi reads, instead of 4.
+  Step 05 is now about 90% of the two steps.
+- **Check on a run of your own**: `tests/benchmarks/diff_umi_consensus.sh
+  <run A> <run B>` compares every bin and consensus file of two run folders.
+- **Order of the sequences in `consensus_*.fa`**: by bin number since
+  v1.2.4 (`sort -V`), so two runs on the same reads give the same files up
+  to the CSV of step 10. Until v1.2.3 it was the order in which `find`
+  listed the bin folders; GNU find lists a folder of more than 10,000
+  entries by inode number, so for such a sample the order (and the row order
+  of the later BAM and CSV files) differed from run to run. Against a run
+  made with v1.2.3 or earlier, compare sorted records or rows.
+- **racon and small bins**: a stretch is corrected only where at least two
+  reads cover it. A bin of one read gives no sequence. In a bin of two reads
+  no error can be outvoted: the result is the seed read or a mix of the two
+  decided by base quality. Keep `umi_size_thresh` at 3 for Nanopore.
+
 ## Fast output volume (`/runs`)
 
 Docker named volume `l3rseq-runs` mounted at `/runs` (ext4). Post-create
@@ -384,9 +417,9 @@ clustering, custom SAM-tag IGV visualization, BLAST for sequence ID.
 ## Running tests
 
 ```bash
-bash tests/run_tests.sh                    # Full suite (233 checks, ~85s)
+bash tests/run_tests.sh                    # Full suite (247 checks, ~85s)
 bash tests/run_tests.sh --skip-preprocess  # Steps 04-10 only (~30s)
-bash tests/run_tests.sh --quick            # Smoke test (~60s, 152 checks, CI)
+bash tests/run_tests.sh --quick            # Smoke test (~60s, 166 checks, CI)
 bash tests/run_tests.sh --no-viewer        # Skip viewer auto-start
 bash tests/test_shell_functions.sh         # CIGAR/splice/BLAST helpers
 bash tests/test_docker_image.sh            # Host only — NOT inside container

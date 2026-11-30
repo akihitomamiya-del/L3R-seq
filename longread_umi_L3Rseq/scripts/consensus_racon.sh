@@ -14,6 +14,16 @@
 # MODIFICATIONS FOR L3Rseq (2026)
 #    - Replaced hardcoded '-fastaout' in sortbysize with $USEARCH_SORTOUT_FLAG
 #      for vsearch compatibility (vsearch uses --output instead)
+#    - Seed read: the read of median length (was the usearch centroid)
+#    - The bins are worked through by shells started with xargs, several
+#      bins per shell (was one GNU parallel job per bin), with fewer helper
+#      processes per bin. Same consensus sequences.
+#    - Polishing stops when a round returns the sequence it was given; the
+#      remaining rounds would return it again. Same consensus sequences.
+#      L3RSEQ_RACON_ALL_ROUNDS=1 runs all rounds.
+#    - The consensus file lists the sequences in the order of the bin numbers
+#      (was the order of the directory listing, which is not the same in
+#      every run when a sample has more than 10,000 bins).
 #    Original: https://github.com/SorenKarst/longread_umi
 
 ### Description ----------------------------------------------------------------
@@ -81,6 +91,17 @@ if [ -d "$OUT" ]; then
 fi
 mkdir $OUT
 
+# Bases of a FASTA file (every line that is not a header), into REPLY.
+# Shell built-ins only: this runs once or twice per polishing round.
+_fasta_bases () {
+  local line
+  REPLY=
+  [ -f "$1" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    [[ $line == '>'* ]] || REPLY+=$line$'\n'
+  done < "$1"
+}
+
 # Wrapper
 seed_racon () {
   # Input
@@ -88,25 +109,24 @@ seed_racon () {
   local OUT=$2
   local ROUNDS=$3
   local PRESET=$4
-  local RACON_ARG="${*:5}"  # all remaining words: multi-word racon args survive GNU parallel
+  local RACON_ARG="${*:5}"  # all remaining words: multi-word racon args survive the shell
 
   # Name format
   local UMINO=${RB##*/}
   local UMINO=${UMINO%.*}
   local OUT=$OUT/$UMINO
 
-  # Create dirs    
-  mkdir $OUT
+  # Create dirs (seed_racon_batch has made it; this is for a direct call)
+  [ -d "$OUT" ] || mkdir $OUT
 
-  # Count binsize
-  local BINSIZE=$($GAWK 'NR%4==1 {N++} END {print N}' $RB)
-
-  # Find seed read: pick median-length read (deterministic, engine-independent).
-  # Median is preferred over longest because the longest read is more likely to
-  # contain insertions from sequencing errors. Ties broken by lexicographic
-  # sequence content for full reproducibility across runs.
-  $GAWK '
-    NR%4==1 { name = $0; next }
+  # Count binsize, and find seed read: pick median-length read (deterministic,
+  # engine-independent). Median is preferred over longest because the longest
+  # read is more likely to contain insertions from sequencing errors. Ties
+  # broken by lexicographic sequence content for full reproducibility across
+  # runs. One gawk call does both (two until v1.2.3): the seed goes to the
+  # file named in SEED_FA, the number of reads to standard output.
+  local BINSIZE=$(SEED_FA=$OUT/${UMINO}_sr.fa $GAWK '
+    NR%4==1 { N++; name = $0; next }
     NR%4==2 { len[name] = length($0); seq[name] = $0; names[++n] = name; next }
     NR%4==3 { next }
     NR%4==0 { next }
@@ -120,13 +140,25 @@ seed_racon () {
           }
       # Pick median
       mid = int((n + 1) / 2)
-      print ">seed"
-      print seq[names[mid]]
+      seed = ENVIRON["SEED_FA"]
+      print ">seed" > seed
+      print seq[names[mid]] > seed
+      print N
     }
-  ' $RB > $OUT/${UMINO}_sr.fa
+  ' $RB)
 
-  # Racon polishing
-  for i in `seq 1 $ROUNDS`; do
+  # Racon polishing: up to $ROUNDS rounds.
+  #
+  # A round maps the reads of the bin to the current sequence (minimap2) and
+  # corrects the sequence with them (racon). Its result depends only on the
+  # reads and on the sequence going in: neither tool uses random numbers, and
+  # both run on one thread. So when a round returns the sequence it was
+  # given, every later round would return it again, and they are left out.
+  # The consensus is the same as with all rounds; a bin whose sequence keeps
+  # changing still gets all of them. L3RSEQ_RACON_ALL_ROUNDS=1 runs all rounds
+  # regardless (to check this on your own data).
+  local i ROUNDS_RUN=0 BASES_IN BASES_OUT
+  for ((i = 1; i <= ROUNDS; i++)); do
     $MINIMAP2 \
       -t 1 \
       -x $PRESET \
@@ -143,24 +175,79 @@ seed_racon () {
       $RB \
       $OUT/ovlp.paf \
       $OUT/${UMINO}_sr.fa > $OUT/${UMINO}_tmp.fa 2>"$_TOOL_STDERR"
+    ROUNDS_RUN=$i
+    if [ "${L3RSEQ_RACON_ALL_ROUNDS:-0}" != "1" ]; then
+      _fasta_bases $OUT/${UMINO}_sr.fa;  BASES_IN=$REPLY
+      _fasta_bases $OUT/${UMINO}_tmp.fa; BASES_OUT=$REPLY
+    else
+      BASES_IN=in; BASES_OUT=out
+    fi
     mv $OUT/${UMINO}_tmp.fa $OUT/${UMINO}_sr.fa
+    [ "$BASES_OUT" = "$BASES_IN" ] && break
   done
-  
-  # Rename and add binsize
-  sed "s/^>.*/>$UMINO;ubs=$BINSIZE/" $OUT/${UMINO}_sr.fa > $OUT/${UMINO}_sr.fa.tmp && mv $OUT/${UMINO}_sr.fa.tmp $OUT/${UMINO}_sr.fa
-} 
+  # For measurements: one line "<bin> <rounds run>" per bin.
+  [ -n "${L3RSEQ_RACON_ROUNDS_LOG:-}" ] && echo "$UMINO $ROUNDS_RUN" >> "$L3RSEQ_RACON_ROUNDS_LOG"
 
-export -f seed_racon
+  # Rename and add binsize. A header line and one sequence line (what racon
+  # and the seed step write) are rewritten by the shell itself; anything else
+  # goes through sed as before.
+  local -a FA=()
+  mapfile -t FA < $OUT/${UMINO}_sr.fa
+  if [ ${#FA[@]} -eq 2 ] && [[ ${FA[0]} == '>'* && ${FA[1]} != '>'* ]]; then
+    printf '>%s;ubs=%s\n%s\n' "$UMINO" "$BINSIZE" "${FA[1]}" > $OUT/${UMINO}_sr.fa
+  else
+    sed "s/^>.*/>$UMINO;ubs=$BINSIZE/" $OUT/${UMINO}_sr.fa > $OUT/${UMINO}_sr.fa.tmp && mv $OUT/${UMINO}_sr.fa.tmp $OUT/${UMINO}_sr.fa
+  fi
+}
 
-# Perform assembly in parallel
+# One shell works through several bins: seed_racon for each of "$@". The
+# settings come from the CONS_* variables exported below.
+seed_racon_batch () {
+  local RB UMINO
+  local -a DIRS=()
+  for RB in "$@"; do
+    UMINO=${RB##*/}
+    DIRS+=("$CONS_OUT/${UMINO%.*}")
+  done
+  mkdir "${DIRS[@]}"
+  for RB in "$@"; do
+    seed_racon "$RB" "$CONS_OUT" "$CONS_ROUNDS" "$CONS_PRESET" $CONS_RACON_ARG
+  done
+  return 0
+}
+
+export -f _fasta_bases seed_racon seed_racon_batch
+export CONS_OUT=$OUT CONS_ROUNDS=$ROUNDS CONS_PRESET=$PRESET CONS_RACON_ARG=$RACON_ARG
+
+# Perform assembly in parallel.
+#
+# Until v1.2.3 every bin was a GNU parallel job. Starting a job took about as
+# long as one polishing round of a small bin, and one process handed out all
+# jobs. Now xargs starts $THREADS shells at a time and each takes several
+# bins (at most 16; fewer when the sample has few bins, so that all threads
+# have work).
+BIN_LIST=$OUT/.bins.txt
 find $IN -name 'umi*bins.fastq'  |\
-  ( [[ -f "${SAMPLE}" ]] && grep -Ff $SAMPLE || cat ) |\
-  $GNUPARALLEL \
-    --env seed_racon \
-    -j $THREADS \
-    "seed_racon {} $OUT $ROUNDS $PRESET $RACON_ARG"
+  ( [[ -f "${SAMPLE}" ]] && grep -Ff $SAMPLE || cat ) > $BIN_LIST
+N_BINS=$(wc -l < $BIN_LIST)
+BATCH=$(( (N_BINS + THREADS * 4 - 1) / (THREADS * 4) ))
+[ "$BATCH" -lt 1 ] && BATCH=1
+[ "$BATCH" -gt 16 ] && BATCH=16
+xargs -r -a $BIN_LIST -d '\n' -n $BATCH -P $THREADS bash -c 'seed_racon_batch "$@"' _
+XARGS_RC=$?
+if [ "$XARGS_RC" -ne 0 ]; then
+  echo "[consensus_racon] ERROR: the consensus jobs did not all run (xargs exit status $XARGS_RC); bins may be missing from the result." >&2
+fi
+rm -f $BIN_LIST
 
-#Collect seed-racon consensus sequences
+#Collect seed-racon consensus sequences, in the order of the bin numbers
+# (umi1bins, umi2bins, ..., umi10bins, ...).
+#
+# Until v1.2.3 the order was that of the directory listing (find -exec cat).
+# GNU find lists a folder of more than 10,000 entries by inode number, which
+# follows the order in which the bin folders were made, so for a sample of
+# more than 10,000 bins the order of the sequences (and with it the order of
+# the rows in the later BAM and CSV files) differed from one run to the next.
 OUT_NAME=${OUT##*/}
 OUT_NAME=${OUT_NAME%.*}
 
@@ -168,5 +255,7 @@ find $OUT/ \
   -mindepth 2 \
   -maxdepth 2 \
   -name "*_sr*.fa" \
-  -exec cat {} \; \
+  -print0 |\
+  LC_ALL=C sort -z -V |\
+  xargs -0 -r cat \
   > $OUT/consensus_${OUT_NAME}.fa

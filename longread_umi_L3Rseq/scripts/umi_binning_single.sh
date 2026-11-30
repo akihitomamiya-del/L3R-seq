@@ -322,6 +322,19 @@ echo "[umi_binning_single] $ASSIGNED reads assigned to bins."
 ### Extract binned reads -------------------------------------------------------
 echo "[umi_binning_single] Extracting binned reads..."
 
+# Until v1.2.3 the three phases below started a few processes for every bin:
+# one GNU parallel job (a shell and `cat`) to put a bin's reads together, then
+# `wc` and `mv` to count and sort it. With thousands of bins per sample that
+# was almost all of this script's run time, for work that is only file
+# copying. The phases now run in one gawk process, one shell loop without
+# external commands and one `mv` per folder. The files written are the same,
+# byte for byte, in the same folders, and the size table has the same order.
+
+# Leftovers of an interrupted run in this folder (phase A appends).
+rm -rf $BINNING_DIR/bins/job*
+
+# Phase A: split the reads into one file per bin, in one folder per block of
+# input (job1, job2, ...; a new block every 300 MB).
 umi_binning() {
   # Input
   local UMIMAP=$1
@@ -355,10 +368,16 @@ umi_binning() {
       bin_tmp=bin[read]
       if ( bin_tmp != "" ){
         binfile=out"/"foldergrp[bin_tmp]"/"bin_tmp"bins.fastq";
-        print > binfile;
-        getline; print > binfile;
-        getline; print > binfile;
-        getline; print > binfile;
+        # The four lines of the read are written at once and the file is
+        # closed again. Keeping every bin file open (as `print > binfile`
+        # per line did) made gawk search its list of open files, thousands
+        # long, for every read.
+        rec = $0;
+        getline; rec = rec "\n" $0;
+        getline; rec = rec "\n" $0;
+        getline; rec = rec "\n" $0;
+        print rec >> binfile;
+        close(binfile);
       }
     }
   ' $UMIMAP -
@@ -380,61 +399,104 @@ cat $TRIM_DIR/reads_tf.fq | \
 
 ### Aggregate bins -------------------------------------------------------------
 
-aggregate_bins() {
-  # Input
-  local IN=$1
-  local OUTDIR=$2
-  local OUTNAME=$3
-  local JOB=$4
+# Phase B: put the parts of each bin together (a bin has one part per input
+# block that held a read of it) in bins/<N>/, 4000 bins per folder. As
+# before, the bins are numbered in the order of `sort`, and the parts of a
+# bin are joined in the order in which the shell lists bins/job*/*/. The
+# number of lines of each bin is noted for phase C.
+#
+# The shell writes the list of parts itself (`printf` is part of the shell),
+# so no command line can become too long.
+BIN_PARTS=$BINNING_DIR/.bin_parts.txt
+BIN_LINES=$BINNING_DIR/.bin_lines.tsv
+: > $BIN_LINES
+printf '%s\n' $BINNING_DIR/bins/job*/*/*bins.fastq > $BIN_PARTS
 
-  # Determine output folder (4000 bins per subdirectory)
-  local BIN=$(( ($JOB - 1)/4000 ))
-  mkdir -p $OUTDIR/$BIN
-
-  # Aggregate data from all job directories
-  cat $IN > $OUTDIR/$BIN/$OUTNAME
-}
-
-export -f aggregate_bins
-
-find $BINNING_DIR/bins/*/*/ -name "*bins.fastq" | sed 's|.*/||' | \
-  sort | \
-  uniq | \
-  $GNUPARALLEL \
-    --env aggregate_bins \
-    -j $THREADS \
-    "aggregate_bins '$BINNING_DIR/bins/*/*/'{/} \
-    $BINNING_DIR/bins {/} {#}" \
-  || tool_failed "bin aggregation (GNU parallel)" $?
+if [ -e "$(head -n 1 $BIN_PARTS)" ]; then
+  sed 's|.*/||' $BIN_PARTS | sort | uniq | \
+    LC_ALL=C $GAWK -v out="$BINNING_DIR/bins" -v cnt="$BIN_LINES" '
+      # First file: the parts, in shell order
+      NR == FNR {
+        name = $0; sub(/.*\//, "", name)
+        part[name, ++nparts[name]] = $0
+        next
+      }
+      # Then the bin names, sorted
+      {
+        name = $0
+        dir = out "/" int((FNR - 1) / 4000)
+        if (!(dir in made)) {
+          if (system("mkdir -p \047" dir "\047") != 0) exit 1
+          made[dir] = 1
+        }
+        target = dir "/" name
+        lines = 0
+        for (i = 1; i <= nparts[name]; i++) {
+          src = part[name, i]
+          while ((rc = (getline line < src)) > 0) { print line > target; lines++ }
+          if (rc < 0) { print "cannot read " src > "/dev/stderr"; exit 1 }
+          close(src)
+        }
+        if (close(target) != 0) { print "cannot write " target > "/dev/stderr"; exit 1 }
+        print name "\t" lines > cnt
+      }
+    ' $BIN_PARTS - \
+    || tool_failed "bin aggregation (gawk)" $?
+fi
+rm -f $BIN_PARTS
 
 # Clean up job directories
-rm -r $BINNING_DIR/bins/job*
+rm -rf $BINNING_DIR/bins/job*
 
 ### Bin size filtering ---------------------------------------------------------
 echo "[umi_binning_single] Filtering bins by minimum size ($MIN_BIN_SIZE reads)..."
 
 mkdir -p $BINNING_DIR/bins_small
 
-# Count reads per bin, move small bins, and record the distribution
-echo "bin_name	reads	status" > $BINNING_DIR/umi_bin_size_dist.tsv
+# Phase C: record every bin and its number of reads, and move the bins under
+# the minimum size to bins_small/. The line counts come from phase B; the
+# loop uses no external command, and the small bins of a folder are moved
+# with one `mv`.
+declare -A BIN_NLINES
+while IFS=$'\t' read -r _bin_file _bin_lines; do
+  BIN_NLINES[$_bin_file]=$_bin_lines
+done < $BIN_LINES
+rm -f $BIN_LINES
 
-for bin_dir in $BINNING_DIR/bins/*/; do
-  [ -d "$bin_dir" ] || continue
-  subdir=$(basename "$bin_dir")
+{
+  echo "bin_name	reads	status"
 
-  for fq in "$bin_dir"/*bins.fastq; do
-    [ -f "$fq" ] || continue
-    bname=$(basename "$fq" .fastq)
-    nreads=$(( $(wc -l < "$fq") / 4 ))
-    if [ "$nreads" -lt "$MIN_BIN_SIZE" ]; then
-      echo "${bname}	${nreads}	small" >> $BINNING_DIR/umi_bin_size_dist.tsv
+  for bin_dir in $BINNING_DIR/bins/*/; do
+    [ -d "$bin_dir" ] || continue
+    subdir=${bin_dir%/}
+    subdir=${subdir##*/}
+    small_bins=()
+
+    for fq in "$bin_dir"/*bins.fastq; do
+      [ -f "$fq" ] || continue
+      fq_name=${fq##*/}
+      bname=${fq_name%.fastq}
+      if [ -z "${BIN_NLINES[$fq_name]+x}" ]; then
+        echo "[umi_binning_single] ERROR: no line count for $fq" >&2
+        exit 2
+      fi
+      nreads=$(( BIN_NLINES[$fq_name] / 4 ))
+      if [ "$nreads" -lt "$MIN_BIN_SIZE" ]; then
+        echo "${bname}	${nreads}	small"
+        small_bins+=("$fq")
+      else
+        echo "${bname}	${nreads}	kept"
+      fi
+    done
+
+    if [ ${#small_bins[@]} -gt 0 ]; then
       mkdir -p "$BINNING_DIR/bins_small/$subdir"
-      mv "$fq" "$BINNING_DIR/bins_small/$subdir/"
-    else
-      echo "${bname}	${nreads}	kept" >> $BINNING_DIR/umi_bin_size_dist.tsv
+      printf '%s\0' "${small_bins[@]}" \
+        | xargs -0 mv -t "$BINNING_DIR/bins_small/$subdir/" \
+        || tool_failed "moving small bins (mv)" $?
     fi
   done
-done
+} > $BINNING_DIR/umi_bin_size_dist.tsv
 
 # Final summary stats
 KEPT_BINS=$(grep -c 'kept$' $BINNING_DIR/umi_bin_size_dist.tsv)
