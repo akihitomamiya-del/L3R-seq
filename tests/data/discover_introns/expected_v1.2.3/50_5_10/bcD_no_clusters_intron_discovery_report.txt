@@ -1,0 +1,8 @@
+L3Rseq Intron Discovery Report: bcD / no_clusters
+============================================================
+Reference: chrT
+Mapped reads: 15
+Large deletions found (>=50bp): 0
+Clusters formed: 0
+
+No large deletion clusters found.

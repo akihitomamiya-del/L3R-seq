@@ -623,8 +623,7 @@ cmd_export() {
     [ -z "$input_dir" ] && { echo "ERROR: --input is required" >&2; return 1; }
     [ -z "$output_dir" ] && { echo "ERROR: --outdir is required" >&2; return 1; }
 
-    source "$SCRIPT_DIR/scripts/10_export_csv.sh"
-    run_step_10 "$input_dir" "$output_dir"
+    _conda_run "$ENV_PY" "10_export_csv.sh" run_step_10 "$input_dir" "$output_dir"
 }
 
 # ---------------------------------------------------------------------------
@@ -801,7 +800,7 @@ cmd_discover_introns() {
     [ -z "$input_dir" ] && { echo "ERROR: --input is required (path to 07_map output)" >&2; return 1; }
     [ -z "$output_dir" ] && { echo "ERROR: --outdir is required" >&2; return 1; }
 
-    _conda_run "$ENV_MAP" "discover_introns.sh" run_discover_introns "$input_dir" "$output_dir" "$min_del_len" "$min_support_pct" "$boundary_tolerance"
+    _conda_run "$ENV_PY" "discover_introns.sh" run_discover_introns "$input_dir" "$output_dir" "$min_del_len" "$min_support_pct" "$boundary_tolerance"
 }
 
 # ---------------------------------------------------------------------------
@@ -1180,8 +1179,7 @@ RUNHELP
 
     # Step 10: Export (input: 09_correct/)
     if [ "$start_at" -le 10 ] && [ "$stop_at" -ge 10 ]; then
-        source "$SCRIPT_DIR/scripts/10_export_csv.sh"
-        run_step_10 "$output_dir/09_correct" "$output_dir"
+        _conda_run "$ENV_PY" "10_export_csv.sh" run_step_10 "$output_dir/09_correct" "$output_dir"
     fi
 
     echo "========================================"

@@ -53,8 +53,8 @@ def require_matplotlib():
     try:
         import matplotlib
         matplotlib.use('Agg')
-        import matplotlib.pyplot as plt
         import matplotlib.gridspec as gridspec
+        import matplotlib.pyplot as plt
         import numpy as np
         return plt, gridspec, np
     except ImportError:
@@ -403,7 +403,6 @@ def plot_single(run_dir, sample, quality_records, outpath, method_label="longrea
 
     stats = load_cluster_stats(run_dir, sample)
     cluster_dist = load_cluster_size_dist(run_dir, sample)
-    bin_dist = load_bin_size_dist(run_dir, sample)
 
     if not cluster_dist:
         print(f"  WARNING: No cluster distribution data for {sample}", file=sys.stderr)
@@ -478,7 +477,8 @@ def plot_single(run_dir, sample, quality_records, outpath, method_label="longrea
 
     # ── Panel: Bin size histogram ────────────────────────────────────────────
 
-    ax1 = fig.add_subplot(gs[panel]); panel += 1
+    ax1 = fig.add_subplot(gs[panel])
+    panel += 1
 
     sizes = sorted(cluster_dist.keys())
     max_size = max(sizes)
@@ -535,7 +535,8 @@ def plot_single(run_dir, sample, quality_records, outpath, method_label="longrea
         q_sizes = sorted(s for s in conv_data if s >= min_bin)
 
         # ── Panel: Editing rate by conversion ────────────────────────────
-        ax_edit = fig.add_subplot(gs[panel]); panel += 1
+        ax_edit = fig.add_subplot(gs[panel])
+        panel += 1
 
         all_edit_convs = sorted({c for s in q_sizes for c in conv_data[s]['editing']})
         bottom = np.zeros(len(q_sizes))
@@ -559,7 +560,8 @@ def plot_single(run_dir, sample, quality_records, outpath, method_label="longrea
             ax_edit.legend(fontsize=9, loc='upper right', title='Editing')
 
         # ── Panel: Noise rate by conversion ──────────────────────────────
-        ax_noise = fig.add_subplot(gs[panel]); panel += 1
+        ax_noise = fig.add_subplot(gs[panel])
+        panel += 1
 
         all_noise_convs = sorted({c for s in q_sizes for c in conv_data[s]['noise']})
         bottom = np.zeros(len(q_sizes))
@@ -585,11 +587,12 @@ def plot_single(run_dir, sample, quality_records, outpath, method_label="longrea
     else:
         # Fallback: aggregate noise panel (no VR data)
         q_sizes = sorted(s for s in qbs if s >= min_bin)
-        ax2 = fig.add_subplot(gs[panel]); panel += 1
+        ax2 = fig.add_subplot(gs[panel])
+        panel += 1
         noise_vals = [qbs[s]['noise_per_1k'] for s in q_sizes]
         colors_noise = ['#DD8452' if s >= min_bin else '#AAAAAA' for s in q_sizes]
         ax2.bar(q_sizes, noise_vals, color=colors_noise, edgecolor='black', linewidth=0.3)
-        for s, nv in zip(q_sizes, noise_vals):
+        for s, nv in zip(q_sizes, noise_vals, strict=True):
             ax2.text(s, nv, str(qbs[s]['reads']), ha='center', va='bottom',
                      fontsize=7, color='grey')
         ax2.set_xlabel('Bin size', fontsize=12)
@@ -601,11 +604,12 @@ def plot_single(run_dir, sample, quality_records, outpath, method_label="longrea
     # ── Panel: Error-free rate ───────────────────────────────────────────────
 
     q_sizes_ef = sorted(s for s in qbs if s >= min_bin)
-    ax3 = fig.add_subplot(gs[panel]); panel += 1
+    ax3 = fig.add_subplot(gs[panel])
+    panel += 1
     ef_vals = [qbs[s]['error_free_pct'] for s in q_sizes_ef]
     colors_ef = ['#4C72B0' if s >= min_bin else '#AAAAAA' for s in q_sizes_ef]
     ax3.bar(q_sizes_ef, ef_vals, color=colors_ef, edgecolor='black', linewidth=0.3)
-    for s, ev in zip(q_sizes_ef, ef_vals):
+    for s, ev in zip(q_sizes_ef, ef_vals, strict=True):
         ax3.text(s, ev, str(qbs[s]['reads']), ha='center', va='bottom',
                  fontsize=7, color='grey')
     ax3.set_xlabel('Bin size', fontsize=12)
@@ -620,7 +624,8 @@ def plot_single(run_dir, sample, quality_records, outpath, method_label="longrea
 
     thresh_rows = compute_threshold_table(quality_records, min_bin, cluster_dist)
     if thresh_rows:
-        ax_tbl = fig.add_subplot(gs[panel]); panel += 1
+        ax_tbl = fig.add_subplot(gs[panel])
+        panel += 1
         ax_tbl.axis('off')
         ax_tbl.set_title(f'Quality at Each Threshold (green = current setting n>={min_bin})',
                          fontsize=13, fontweight='bold')
@@ -692,7 +697,8 @@ def plot_single(run_dir, sample, quality_records, outpath, method_label="longrea
     # ── Panel: Noise pattern breakdown table ─────────────────────────────────
     if has_variants:
         import matplotlib.colors as mcolors
-        ax_ntbl = fig.add_subplot(gs[panel]); panel += 1
+        ax_ntbl = fig.add_subplot(gs[panel])
+        panel += 1
         ax_ntbl.axis('off')
         ax_ntbl.set_title('Noise Pattern Breakdown (aggregate)',
                           fontsize=13, fontweight='bold')
@@ -772,7 +778,7 @@ def plot_compare(run_dir1, run_dir2, sample, qrecs1, qrecs2, outpath,
                            left=0.07, right=0.95, top=0.93,
                            bottom=0.05 if has_quality else 0.12)
 
-    for col, (run_dir, stats, dist, label, qrecs) in enumerate([
+    for col, (_run_dir, stats, dist, label, qrecs) in enumerate([
         (run_dir1, stats1, dist1, label1, qrecs1),
         (run_dir2, stats2, dist2, label2, qrecs2),
     ]):
@@ -842,7 +848,7 @@ def plot_compare(run_dir1, run_dir2, sample, qrecs1, qrecs2, outpath,
         ax2 = fig.add_subplot(gs[1, col])
         noise_vals = [qbs[s]['noise_per_1k'] for s in q_sizes]
         ax2.bar(q_sizes, noise_vals, color='#DD8452', edgecolor='black', linewidth=0.3)
-        for s, nv in zip(q_sizes, noise_vals):
+        for s, nv in zip(q_sizes, noise_vals, strict=True):
             ax2.text(s, nv, str(qbs[s]['reads']), ha='center', va='bottom',
                      fontsize=6, color='grey')
         ax2.set_xlabel('Bin size', fontsize=11)
@@ -855,7 +861,7 @@ def plot_compare(run_dir1, run_dir2, sample, qrecs1, qrecs2, outpath,
         ax3 = fig.add_subplot(gs[2, col])
         ef_vals = [qbs[s]['error_free_pct'] for s in q_sizes]
         ax3.bar(q_sizes, ef_vals, color='#4C72B0', edgecolor='black', linewidth=0.3)
-        for s, ev in zip(q_sizes, ef_vals):
+        for s, ev in zip(q_sizes, ef_vals, strict=True):
             ax3.text(s, ev, str(qbs[s]['reads']), ha='center', va='bottom',
                      fontsize=6, color='grey')
         ax3.set_xlabel('Bin size', fontsize=11)
@@ -882,7 +888,8 @@ def plot_compare(run_dir1, run_dir2, sample, qrecs1, qrecs2, outpath,
         has_bins = 'bins' in t1[0] if t1 else False
         cell_text = []
         cell_colors = []
-        for r1, r2 in zip(t1, t2):
+        # the two runs may have threshold tables of different length
+        for r1, r2 in zip(t1, t2, strict=False):
             is_current = r1['threshold'] == f'n >= {min_bin1}'
             bg = '#d5f5e3' if is_current else '#ffffff'
             row1 = [r1['threshold'], label1]
@@ -936,12 +943,15 @@ def main():
     parser = argparse.ArgumentParser(
         description='Generate UMI bin analysis plots from L3Rseq step 04 output.')
     parser.add_argument('run_dir', help='L3Rseq output directory (e.g., runs/E230426_barcode48)')
-    parser.add_argument('--sample', help='Specific sample to plot (e.g., barcode48/barcode48_RPI_3). '
+    parser.add_argument('--sample',
+                        help='Specific sample to plot (e.g., barcode48/barcode48_RPI_3). '
                         'If omitted, plots all samples found.')
     parser.add_argument('--compare', metavar='RUN_DIR2',
                         help='Second run directory for side-by-side comparison')
-    parser.add_argument('--label1', default='longread-umi', help='Label for first run (default: longread-umi)')
-    parser.add_argument('--label2', default='UMIC-seq', help='Label for second run (default: UMIC-seq)')
+    parser.add_argument('--label1', default='longread-umi',
+                        help='Label for first run (default: longread-umi)')
+    parser.add_argument('--label2', default='UMIC-seq',
+                        help='Label for second run (default: UMIC-seq)')
     parser.add_argument('--quality', action='store_true',
                         help='Include noise/error-free plots (requires step 10 CSV)')
     parser.add_argument('--pattern', default='CT',

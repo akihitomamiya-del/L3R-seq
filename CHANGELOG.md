@@ -5,6 +5,38 @@ All notable changes are documented here.
 ## [Unreleased]
 
 ### Changed
+- **Step 10 (`L3Rseq export`) is done by a Python module**,
+  `src/l3rseq/export_csv.py`, instead of an awk program and Python text
+  inside `scripts/10_export_csv.sh`. The CSV files and quality reports are
+  byte-identical: compared for 959 samples (4.08 million rows) of real
+  PacBio and Nanopore runs and for the test data.
+  `tests/benchmarks/diff_step10.sh <run folder>` repeats the comparison
+  against the v1.2.3 code. The module has unit tests, lint and type checks
+  (it had none as text inside the shell script), the CSV header is defined
+  in one place (it was also copied into the Snakefile), and file names are
+  passed as arguments instead of being pasted into Python code.
+- **Step 10: a corrected SAM that cannot be exported ends the sample with an
+  error** that names the file, the line and the reason (for example a tag
+  that should be a number and is not). The step then ends with exit status
+  1, like any failed sample since v1.2.3, and no CSV or report is left for
+  that sample. Until now the report code ran with its error output
+  discarded: the CSV was written, the report was missing (or was the one of
+  an earlier run), the only message was "Quality report generation failed
+  (python3 required)", and the exit status was 0. Files that step 09 writes
+  are not affected.
+- **`L3Rseq discover-introns` is done by a Python module**,
+  `src/l3rseq/discover_introns.py`, instead of Python text inside
+  `scripts/discover_introns.sh`. BED files and reports are byte-identical
+  (2,898 files from 21 real run folders with three parameter settings;
+  `tests/benchmarks/diff_discover_introns.sh`). It is faster for samples
+  with many spliced reads, where the old code summed each group of
+  deletions again for every deletion: 0.95 s to 0.08 s for 18,054 reads,
+  55 s to 0.5 s for 144,432 reads.
+- Steps 10 and `discover-introns` run in the `l3rseq_py` environment, like
+  steps 09 and 11 (both modules need only the Python standard library).
+- CI lints `scripts/*.py` as well (ruff, the same rules as `src/`).
+  `scripts/plot_umi_bins.py` was tidied to pass; its plots are unchanged
+  (17 test plots byte-identical).
 - **Documentation now matches what `L3Rseq run` deletes.** The unsorted
   `*_aligned.sam` and `*_aligned.bam` of step 07 are kept: the clean-up
   meant for them matched no file since the outputs got the RPI prefix

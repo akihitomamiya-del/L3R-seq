@@ -166,9 +166,7 @@ mkdir -p "$_X_TMP/in/bc_RPI_1" "$_X_TMP/out/10_csv"
 } > "$_X_TMP/in/bc_RPI_1/bc_RPI_1_corrected.sam"
 (
     source "$PIPELINE_DIR/scripts/10_export_csv.sh"
-    _process_sample_10 bc bc_RPI_1 "$_X_TMP/in/bc_RPI_1" "$_X_TMP/out" \
-        "QNAME,FLAG,RNAME,POS,MAPQ,CIGAR,RNEXT,PNEXT,TLEN,SEQ,QUAL,ThreePrime_end,ThreePrime_tail_length,ThreePrime_tail_seq,translocation,double_sorter,editing_count" \
-        "noise_count,matched_length,All_mismatches" "splice_pattern,introns_spliced,introns_retained"
+    _process_sample_10 bc bc_RPI_1 "$_X_TMP/in/bc_RPI_1" "$_X_TMP/out"
 ) > /dev/null 2>&1
 _X_CSV="$_X_TMP/out/10_csv/bc_bc_RPI_1.csv"
 check_exact "step 10: every row has the header's 20 columns" \

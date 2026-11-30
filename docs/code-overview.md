@@ -19,7 +19,7 @@ and writes, and where the code for it is. Parameter defaults are quoted from
                     └───────────────┬─────────────────────────┘
                                     ▼
               scripts/NN_*.sh  (steps 01-08, 10)   bash, one file per step
-              src/l3rseq/      (steps 09, 11)      Python
+              src/l3rseq/      (steps 09, 10, 11)  Python
                                     │
                                     ▼
    <output dir>/01_concat  02_trim  03_demux  04_umi  05_consensus  06_extract
@@ -284,7 +284,7 @@ N, spliced/retained), `tags.py` (the tags above). `blast.py` runs blastn;
 The 3' end is taken from the right-hand clip, so the reference must be in
 the orientation of the transcript.
 
-### Step 10: export (`scripts/10_export_csv.sh`)
+### Step 10: export (`scripts/10_export_csv.sh`, `src/l3rseq/export_csv.py`)
 
 | | |
 |---|---|
@@ -292,7 +292,18 @@ the orientation of the transcript.
 | **Input** | `09_correct/{bc}/{s}/{s}_corrected.sam` |
 | **Output** | `10_csv/{bc}_{s}.csv`, `10_csv/{bc}_{s}_quality_report.txt` |
 | **Command** | `L3Rseq export --input <dir> --outdir <dir>` |
-| **Tools** | awk, python3 |
+| **Tools** | python3 (standard library only) |
+
+The shell script walks the samples and writes the summary numbers; the
+module does the work for one sample
+(`python -m l3rseq.export_csv --sam ... --csv ... --report ... --label ...`).
+The CSV header has `secondary_editing_count` only when step 09 ran with
+`--count-pattern`, and the three splice columns only with `--introns`. A
+row whose `DS` tag step 09 had to leave out (3' end beyond position
+~214,748) gets the value back from `3E` and `RC`, so every row has the
+columns of the header. A SAM that cannot be exported (for example a tag that
+should be a number and is not) ends the sample with a message naming file
+and line; no CSV or report is left for it.
 
 ## After the pipeline
 
@@ -312,9 +323,14 @@ summary tables are made by awk functions in `scripts/11_count.sh`.
 `isoform_discovery.tsv`, `gene_counts_normalized.tsv`,
 `coverage/{bc}_{s}_{gene}.depth.tsv`.
 
-### `scripts/discover_introns.sh`: `L3Rseq discover-introns`
+### `scripts/discover_introns.sh`, `src/l3rseq/discover_introns.py`: `L3Rseq discover-introns`
 Looks for large deletions shared by many reads in the step-07 alignments
 and writes them as candidate introns (BED and a report) for `--introns`.
+Deletions of at least `--min-del-length` bases (default 50) are grouped
+when start and end lie within `--boundary-tolerance` (10) of a group; a
+group is written to the BED file when at least `--min-support-pct` (5) of
+the reads carry it. Positions are grouped without regard to the reference
+sequence name, so use it with single-sequence references.
 
 ### `scripts/setup_blast_db.sh`
 Builds the two BLAST databases for step 09 in `resources/blast/`: by
@@ -384,10 +400,11 @@ for looking at tracks and taking headless screenshots.
 
 | File | What it tests |
 |---|---|
-| `tests/run_tests.sh` | The pipeline on synthetic data through `L3Rseq`: steps 01-10, error cases, both UMI methods, SLAM-type counting, splicing, BLAST, gene counting, the viewer API. 230 checks; `--quick` (149 checks) is what CI runs on every push. |
+| `tests/run_tests.sh` | The pipeline on synthetic data through `L3Rseq`: steps 01-10, error cases, both UMI methods, SLAM-type counting, splicing, BLAST, gene counting, the viewer API. 233 checks; `--quick` (152 checks) is what CI runs on every push. |
 | `tests/run_tests_snake.sh` | Snakemake against the dispatcher: step 09 and 11 output must be identical. |
-| `tests/python/` | pytest for `src/l3rseq/` (207 tests). |
+| `tests/python/` | pytest for `src/l3rseq/` (309 tests). |
 | `tests/test_shell_functions.sh` | Shell functions on their own: reference handling of step 07, `setup_blast_db.sh`, the CSV of step 10, `iterate_samples`. |
+| `tests/benchmarks/` | Comparisons of an old and a new implementation on whole run folders: `diff_step10.sh`, `diff_discover_introns.sh` (v1.2.3 against the Python modules), `diff_step11.sh`. Not part of CI. |
 | `tests/test_dispatcher.sh` | `L3Rseq` argument handling. |
 | `tests/test_umic_seq.py`, `tests/test_plot_umi_bins.py` | Unit tests that need the `UMIC-seq` and `analysis` environments. |
 | `igv_viewer/test_buttons.js`, `test_stress.js` | The viewer in a headless browser (Puppeteer); the stress test needs a real dataset. |

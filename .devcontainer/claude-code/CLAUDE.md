@@ -42,7 +42,7 @@ arbitrary `curl` will fail.
 | `UMIC-seq` | python3, biopython, scikit-bio | alt UMI method |
 | `Entrez` | efetch, esearch | NCBI fetch |
 | `analysis` | matplotlib, numpy | plotting |
-| `l3rseq_py` | pysam, biopython, pyranges, snakemake, pandas, scipy, pytest, ruff, mypy | step 09/11 + dev tooling |
+| `l3rseq_py` | pysam, biopython, pyranges, snakemake, pandas, scipy, pytest, ruff, mypy | steps 09-11, `discover-introns` + dev tooling |
 
 The `L3Rseq` dispatcher handles env activation automatically. The IGV
 viewer auto-starts on port 8080 via `postStartCommand`. Puppeteer + Chrome
@@ -204,11 +204,15 @@ The bash → Python modernization (Phases 0–4) is complete: step 09 + 11
 run from `src/l3rseq/` under `l3rseq_py`, the Snakefile wraps all 11
 steps, `config.yaml` is the single source of truth. (The phase-by-phase
 history, `docs/PIPELINE_MODERNIZATION.md`, was removed after v1.2.1.)
+After v1.2.3 the Python that was written as text inside two shell scripts
+moved there too: step 10 (`export_csv.py`) and `L3Rseq discover-introns`
+(`discover_introns.py`). Both use only the standard library and write the
+same bytes as before; the shell scripts still walk the samples.
 
 - **Pre-commit check trio for Python changes** (run before any commit
   under `src/l3rseq/` or `tests/python/`):
   ```bash
-  /opt/miniforge/envs/l3rseq_py/bin/ruff check src/ tests/python/
+  /opt/miniforge/envs/l3rseq_py/bin/ruff check src/ tests/python/ scripts/
   /opt/miniforge/envs/l3rseq_py/bin/mypy src/l3rseq/
   /opt/miniforge/envs/l3rseq_py/bin/pytest tests/python/ -v
   ```
@@ -216,7 +220,9 @@ history, `docs/PIPELINE_MODERNIZATION.md`, was removed after v1.2.1.)
 - **Algorithm modules stay pure**: `cigar.py`, `walk.py`, `variants.py`,
   `splice.py`, `tags.py` MUST NOT `import pysam`, touch the filesystem,
   or spawn subprocesses. Only `tail_correct.py`, `count.py`, `blast.py`,
-  `config.py` may. Keeps tests isolatable.
+  `config.py` may. Keeps tests isolatable. `export_csv.py` and
+  `discover_introns.py` read and write files only in `export_sample()` /
+  `discover_sample()`; their other functions take lines and return text.
 - **Config centralized in `config.yaml`**. `config.sh` holds only conda
   env names + nproc-derived defaults. Dispatcher precedence: CLI flag >
   YAML > `_fallback_defaults()` in `scripts/load_config.sh`. To add or
@@ -239,6 +245,11 @@ history, `docs/PIPELINE_MODERNIZATION.md`, was removed after v1.2.1.)
   byte-identical SAM/BAM output on full quick-test fixtures
   (`samtools view | sort | diff`). Document any deviation in the commit.
   Pattern: `tests/benchmarks/diff_step11.sh`, `tests/run_tests_snake.sh`.
+  For step 10 and `discover-introns`, `tests/benchmarks/diff_step10.sh` and
+  `diff_discover_introns.sh` run the v1.2.3 code (taken from git) and the
+  module on any run folder; the outputs of v1.2.3 for small fixtures are
+  kept in `tests/data/step10/` and `tests/data/discover_introns/` and
+  pytest compares against them.
 - **Benchmark with `date +%s.%N`**, not bash `SECONDS` (integer rounding
   hides sub-10s signal); run several iterations and report min/median/mean.
 
@@ -373,9 +384,9 @@ clustering, custom SAM-tag IGV visualization, BLAST for sequence ID.
 ## Running tests
 
 ```bash
-bash tests/run_tests.sh                    # Full suite (230 checks, ~85s)
+bash tests/run_tests.sh                    # Full suite (233 checks, ~85s)
 bash tests/run_tests.sh --skip-preprocess  # Steps 04-10 only (~30s)
-bash tests/run_tests.sh --quick            # Smoke test (~60s, 149 checks, CI)
+bash tests/run_tests.sh --quick            # Smoke test (~60s, 152 checks, CI)
 bash tests/run_tests.sh --no-viewer        # Skip viewer auto-start
 bash tests/test_shell_functions.sh         # CIGAR/splice/BLAST helpers
 bash tests/test_docker_image.sh            # Host only — NOT inside container
@@ -385,7 +396,7 @@ Tests are deterministic. Output goes to `tests/output/`.
 **Python tests** (from `l3rseq_py`):
 ```bash
 pytest tests/python/ -v --cov=src/l3rseq --cov-report=term-missing
-ruff check src/ tests/python/
+ruff check src/ tests/python/ scripts/
 mypy src/l3rseq/
 ```
 All three must pass before any commit under `src/l3rseq/` or `tests/python/`.
@@ -455,7 +466,7 @@ per-gene references for 3' tail analysis.
 - `scripts/` — pipeline steps 01-11 + regions.sh
 - `longread_umi_L3Rseq/scripts/` — UMI binning + consensus
 - `igv_viewer/` — Node.js viewer (IGV.js + Chart.js)
-- `src/l3rseq/` — Python algorithmic core (steps 09, 11)
+- `src/l3rseq/` — Python algorithmic core (steps 09, 10, 11, `discover-introns`)
 - `tests/` — test suite, fixtures, expected output
 - `resources/` — reference FASTAs, RPI barcodes, BLAST DBs
 - `docs/` — [adaptation](../docs/adaptation.md), [testing](../docs/testing.md), [development](../docs/development.md), [requirements](../docs/requirements.md), [troubleshooting](../docs/troubleshooting.md)

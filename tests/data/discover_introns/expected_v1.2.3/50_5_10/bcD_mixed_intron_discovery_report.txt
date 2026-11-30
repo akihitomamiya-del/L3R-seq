@@ -1,0 +1,35 @@
+L3Rseq Intron Discovery Report: bcD / mixed
+============================================================
+Reference: chrT
+Mapped reads: 100
+Large deletions found (>=50bp): 66
+Clusters formed: 8
+
+Candidate introns:
+  #1  Position 300-500 (200bp)    50/100 reads (50.0%)  HIGH CONFIDENCE
+      Start cluster: 300 +/- 0.5bp
+      End cluster:   500 +/- 0.0bp
+  #2  Position 900-1020 (120bp)    4/100 reads (4.0%)  LOW (below 5% threshold)
+      Start cluster: 900 +/- 0.0bp
+      End cluster:   1020 +/- 0.0bp
+  #3  Position 1309-1409 (100bp)    2/100 reads (2.0%)  LOW (below 5% threshold)
+      Start cluster: 1309 +/- 4.5bp
+      End cluster:   1409 +/- 4.5bp
+  #4  Position 1327-1427 (100bp)    2/100 reads (2.0%)  LOW (below 5% threshold)
+      Start cluster: 1327 +/- 4.5bp
+      End cluster:   1427 +/- 4.5bp
+  #5  Position 1345-1445 (100bp)    2/100 reads (2.0%)  LOW (below 5% threshold)
+      Start cluster: 1345 +/- 4.5bp
+      End cluster:   1445 +/- 4.5bp
+  #6  Position 1363-1463 (100bp)    2/100 reads (2.0%)  LOW (below 5% threshold)
+      Start cluster: 1363 +/- 4.5bp
+      End cluster:   1463 +/- 4.5bp
+  #7  Position 1381-1481 (100bp)    2/100 reads (2.0%)  LOW (below 5% threshold)
+      Start cluster: 1381 +/- 4.5bp
+      End cluster:   1481 +/- 4.5bp
+  #8  Position 1399-1499 (100bp)    2/100 reads (2.0%)  LOW (below 5% threshold)
+      Start cluster: 1399 +/- 4.5bp
+      End cluster:   1499 +/- 4.5bp
+
+High-confidence candidates written to: out/bcD_mixed_candidate_introns.bed
+Review and use with: L3Rseq run --introns out/bcD_mixed_candidate_introns.bed

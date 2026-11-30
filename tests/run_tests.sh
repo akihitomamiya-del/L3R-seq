@@ -18,7 +18,7 @@
 #                           splice=4, blast=5, viewer=6, plots=7, counting=8,
 #                           shell=9, dispatcher=dispatcher
 #
-# Timing reference (measured at 199 checks; 230 since v1.2.3, all steps 01-10):
+# Timing reference (measured at 199 checks; 233 now, all steps 01-10):
 #
 #   Codespaces 4-core (AMD EPYC 7763, 4 vCPU / 32 GB RAM):
 #     Full run:  ~90s
@@ -926,6 +926,30 @@ check_exact "Step 10: exit status when one sample fails" \
     "$(_fs_run 10 export --input "$_fs/in10" --outdir "$_fs/out")" "1"
 check_exact "Step 10: only the good sample has a CSV" \
     "$(cd "$_fs/out/10_csv" && ls *.csv | tr '\n' ' ')" "barcode01_barcode01_RPI_1.csv "
+
+# Step 10: a SAM the quality report cannot be made from (an EC tag that is not
+# a number). Until v1.2.3 the report code ran with its error output discarded:
+# the CSV was written, the report was not, the only trace was "python3
+# required", and the step ended with exit status 0. Now the sample fails with
+# the reason, and files of an earlier run for it are removed.
+mkdir -p "$_fs/in10b/barcode01" "$_fs/in10b/barcode09/barcode09_RPI_9" "$_fs/out10b/10_csv"
+cp -r "$OUT/09_correct/$_fs_g1" "$_fs/in10b/barcode01/"
+sed '0,/EC:i:[0-9]*/s//EC:i:many/' \
+    "$OUT/09_correct/$_fs_g1/barcode01_RPI_1_corrected.sam" \
+    > "$_fs/in10b/barcode09/barcode09_RPI_9/barcode09_RPI_9_corrected.sam"
+echo "from an earlier run" > "$_fs/out10b/10_csv/barcode09_barcode09_RPI_9.csv"
+echo "from an earlier run" > "$_fs/out10b/10_csv/barcode09_barcode09_RPI_9_quality_report.txt"
+check_exact "Step 10: exit status when the report cannot be made" \
+    "$(_fs_run 10b export --input "$_fs/in10b" --outdir "$_fs/out10b")" "1"
+if grep -q 'barcode09_RPI_9_corrected.sam: line [0-9]*: EC tag is not an integer' "$_fs/10b.log" \
+   && _fs_listed 10b "barcode09/barcode09_RPI_9"; then
+    pass "Step 10: the message names the file, the line and the reason"
+else
+    fail "Step 10: no usable message for a SAM that cannot be exported (see $_fs/10b.log)"
+fi
+check_exact "Step 10: files left in 10_csv (good sample only, nothing of the earlier run)" \
+    "$(cd "$_fs/out10b/10_csv" && ls | tr '\n' ' ')" \
+    "barcode01_barcode01_RPI_1.csv barcode01_barcode01_RPI_1_quality_report.txt "
 
 # `L3Rseq run`: a failure in step 06 stops the run before step 07.
 mkdir -p "$_fs/run/05_consensus/barcode01" "$_fs/run/05_consensus/barcode09/barcode09_RPI_9"
