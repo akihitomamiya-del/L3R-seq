@@ -4,6 +4,8 @@ All notable changes are documented here.
 
 ## [Unreleased]
 
+## [1.2.5] - 2026-11-30
+
 ### Fixed
 - **Step 08 never ended for a sample of about 25,000 molecules or more**
   (v1.2.3 and v1.2.4). Consensus reads have no base qualities, so LoFreq
