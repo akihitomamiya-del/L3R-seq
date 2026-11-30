@@ -82,11 +82,13 @@ faster without changing their output:
   Step 05 is now about 90% of the two steps.
 - **Check on a run of your own**: `tests/benchmarks/diff_umi_consensus.sh
   <run A> <run B>` compares every bin and consensus file of two run folders.
-- **Order of the sequences in `consensus_*.fa`** is the order in which
-  `find` lists the bin folders, not a property of the result. For a sample
-  of more than 10,000 bins it differs from one run to the next (GNU find
-  lists such a folder by inode number, which follows the order in which the
-  bin folders were made; this was so in v1.2.3 too). Compare sorted records.
+- **Order of the sequences in `consensus_*.fa`**: by bin number since
+  v1.2.4 (`sort -V`), so two runs on the same reads give the same files up
+  to the CSV of step 10. Until v1.2.3 it was the order in which `find`
+  listed the bin folders; GNU find lists a folder of more than 10,000
+  entries by inode number, so for such a sample the order (and the row order
+  of the later BAM and CSV files) differed from run to run. Against a run
+  made with v1.2.3 or earlier, compare sorted records or rows.
 - **racon and small bins**: a stretch is corrected only where at least two
   reads cover it. A bin of one read gives no sequence. In a bin of two reads
   no error can be outvoted: the result is the seed read or a mix of the two
@@ -415,9 +417,9 @@ clustering, custom SAM-tag IGV visualization, BLAST for sequence ID.
 ## Running tests
 
 ```bash
-bash tests/run_tests.sh                    # Full suite (245 checks, ~85s)
+bash tests/run_tests.sh                    # Full suite (247 checks, ~85s)
 bash tests/run_tests.sh --skip-preprocess  # Steps 04-10 only (~30s)
-bash tests/run_tests.sh --quick            # Smoke test (~60s, 164 checks, CI)
+bash tests/run_tests.sh --quick            # Smoke test (~60s, 166 checks, CI)
 bash tests/run_tests.sh --no-viewer        # Skip viewer auto-start
 bash tests/test_shell_functions.sh         # CIGAR/splice/BLAST helpers
 bash tests/test_docker_image.sh            # Host only — NOT inside container

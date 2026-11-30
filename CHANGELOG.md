@@ -44,14 +44,29 @@ All notable changes are documented here.
   sizes, the UMI references and all 978,358 consensus sequences are
   identical to the October run (its bin files were not kept).
   `tests/benchmarks/diff_umi_consensus.sh <run A> <run B>` makes this
-  comparison for two run folders. In a sample of more than 10,000 bins the
-  sequences can be in another order in `consensus_*.fa` from one run to the
-  next, as before; the script compares sorted records in that case.
+  comparison for two run folders; where the order of the sequences in a
+  consensus file differs, it compares sorted records.
 
   Continued to step 10, the first two runs give the same CSV tables and
   quality reports as v1.2.3 (342 files, 547,835 rows): 338 files are
   byte-identical, and the 4 CSV files of samples with more than 10,000
-  molecules hold the same rows in another order.
+  molecules hold the same rows in another order. That difference is the one
+  between any two runs of v1.2.3; the next entry removes it. (All these
+  comparisons were made before that change.)
+- **Step 05 writes the consensus file in the order of the bin numbers**
+  (`umi1bins`, `umi2bins`, ...), so two runs on the same reads give the
+  same files. Until now the order was that of the directory listing, and
+  GNU find lists a folder of more than 10,000 entries by inode number: for
+  a sample of more than 10,000 bins the sequences, and with them the rows
+  of the later BAM and CSV files, came in another order in every run.
+  Checked on the first PacBio run above: 28 samples (4 of them above 10,000
+  bins) run twice give byte-identical consensus files and, continued to
+  step 10, byte-identical CSV tables and quality reports. The sequences and
+  rows themselves are unchanged. **Compared with a run made with v1.2.3 or
+  earlier, the same sequences and CSV rows are in another order**, and a
+  quality report can list entries with equal counts in another order. To
+  compare such runs, sort the lines (`diff_umi_consensus.sh` does this for
+  the consensus files).
 - **Step 10 (`L3Rseq export`) is done by a Python module**,
   `src/l3rseq/export_csv.py`, instead of an awk program and Python text
   inside `scripts/10_export_csv.sh`. The CSV files and quality reports are

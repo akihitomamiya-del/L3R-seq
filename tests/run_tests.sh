@@ -18,7 +18,7 @@
 #                           splice=4, blast=5, viewer=6, plots=7, counting=8,
 #                           shell=9, dispatcher=dispatcher
 #
-# Timing reference (measured at 199 checks; 245 now, all steps 01-10):
+# Timing reference (measured at 199 checks; 247 now, all steps 01-10):
 #
 #   Codespaces 4-core (AMD EPYC 7763, 4 vCPU / 32 GB RAM):
 #     Full run:  ~90s
@@ -1050,6 +1050,21 @@ if [ -s "$_sp_ce" ] && diff <(_sp_sorted "$_sp_ce") <(_sp_sorted "$_sp_ct") > /d
     pass "Step 05: the consensus subcommand and L3Rseq run give the same sequences"
 else
     fail "Step 05: the consensus subcommand and L3Rseq run differ (see $_sp)"
+fi
+# The sequences are written in the order of the bin numbers, so runs on the
+# same bins give the same file (until v1.2.3: the order of the directory
+# listing, which differed between runs for more than 10,000 bins).
+_sp_nums=$(sed -n 's/^>umi\([0-9][0-9]*\)bins;.*/\1/p' "$_sp_ce" 2>/dev/null)
+if [ -n "$_sp_nums" ] && [ "$(echo "$_sp_nums" | wc -l | tr -d ' ')" = "$(grep -c '^>' "$_sp_ce")" ] \
+   && echo "$_sp_nums" | sort -n -c 2>/dev/null; then
+    pass "Step 05: the consensus file is in the order of the bin numbers"
+else
+    fail "Step 05: the consensus file is not in the order of the bin numbers ($_sp_ce)"
+fi
+if cmp -s "$_sp_ce" "$_sp_ca" && cmp -s "$_sp_ce" "$_sp_ct"; then
+    pass "Step 05: three runs on the same bins give the same consensus file, byte for byte"
+else
+    fail "Step 05: runs on the same bins give consensus files that differ as files (see $_sp)"
 fi
 check_exact "Step 05: with L3RSEQ_RACON_ALL_ROUNDS=1 every bin runs all 4 rounds" \
     "$(awk '{print $2}' "$_sp/all.rounds" 2>/dev/null | sort | uniq -c | tr -s ' ' | tr '\n' ';')" " $_sp_bins 4;"

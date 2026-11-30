@@ -21,6 +21,9 @@
 #    - Polishing stops when a round returns the sequence it was given; the
 #      remaining rounds would return it again. Same consensus sequences.
 #      L3RSEQ_RACON_ALL_ROUNDS=1 runs all rounds.
+#    - The consensus file lists the sequences in the order of the bin numbers
+#      (was the order of the directory listing, which is not the same in
+#      every run when a sample has more than 10,000 bins).
 #    Original: https://github.com/SorenKarst/longread_umi
 
 ### Description ----------------------------------------------------------------
@@ -237,7 +240,14 @@ if [ "$XARGS_RC" -ne 0 ]; then
 fi
 rm -f $BIN_LIST
 
-#Collect seed-racon consensus sequences
+#Collect seed-racon consensus sequences, in the order of the bin numbers
+# (umi1bins, umi2bins, ..., umi10bins, ...).
+#
+# Until v1.2.3 the order was that of the directory listing (find -exec cat).
+# GNU find lists a folder of more than 10,000 entries by inode number, which
+# follows the order in which the bin folders were made, so for a sample of
+# more than 10,000 bins the order of the sequences (and with it the order of
+# the rows in the later BAM and CSV files) differed from one run to the next.
 OUT_NAME=${OUT##*/}
 OUT_NAME=${OUT_NAME%.*}
 
@@ -245,5 +255,7 @@ find $OUT/ \
   -mindepth 2 \
   -maxdepth 2 \
   -name "*_sr*.fa" \
-  -exec cat {} + \
+  -print0 |\
+  LC_ALL=C sort -z -V |\
+  xargs -0 -r cat \
   > $OUT/consensus_${OUT_NAME}.fa

@@ -189,10 +189,11 @@ bin of one read gives no consensus, because racon needs two reads over a
 stretch to correct it. In a bin of two reads no error can be outvoted: where
 the reads differ, the result is the seed read or a mix of the two decided by
 base quality. A few larger bins give no consensus either (well under 1%);
-the step reports how many. The sequences are written in the order in which
-`find` lists the bin folders; for a sample of more than 10,000 bins this
-order can differ between two runs on the same reads (the sequences are the
-same).
+the step reports how many. The sequences are written in the order of the
+bin numbers (`umi1bins`, `umi2bins`, ...), so two runs on the same reads
+give the same file. (Until v1.2.3 the order was that of the directory
+listing, which for a sample of more than 10,000 bins differed from run to
+run; compared with such a run the same sequences are in another order.)
 
 | | |
 |---|---|
@@ -412,7 +413,7 @@ for looking at tracks and taking headless screenshots.
 
 | File | What it tests |
 |---|---|
-| `tests/run_tests.sh` | The pipeline on synthetic data through `L3Rseq`: steps 01-10, error cases, both UMI methods, SLAM-type counting, splicing, BLAST, gene counting, the viewer API. 245 checks; `--quick` (164 checks) is what CI runs on every push. |
+| `tests/run_tests.sh` | The pipeline on synthetic data through `L3Rseq`: steps 01-10, error cases, both UMI methods, SLAM-type counting, splicing, BLAST, gene counting, the viewer API. 247 checks; `--quick` (166 checks) is what CI runs on every push. |
 | `tests/run_tests_snake.sh` | Snakemake against the dispatcher: step 09 and 11 output must be identical. |
 | `tests/python/` | pytest for `src/l3rseq/` (309 tests). |
 | `tests/test_shell_functions.sh` | Shell functions on their own: reference handling of step 07, `setup_blast_db.sh`, the CSV of step 10, `iterate_samples`. |
