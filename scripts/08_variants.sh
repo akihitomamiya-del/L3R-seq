@@ -25,14 +25,23 @@ _process_sample_08() {
     # to replace an existing variants.vcf ("Cowardly refusing to overwrite"),
     # so re-running step 08 in an existing output directory always failed.
     # LoFreq's messages are shown only when it fails (it is noisy otherwise).
-    local _lofreq_err
-    if ! { _lofreq_err=$(lofreq call --force-overwrite ${_lofreq_opt[@]+"${_lofreq_opt[@]}"} -f "$ref_file" \
+    # Only the last lines are kept, in a file: reads without base qualities
+    # (consensus FASTA -> quality 255) make LoFreq print one "Base quality above
+    # allowed maximum" warning per base, gigabytes for one sample. Held in a
+    # shell variable, that stopped bash for good once it passed 2 GB (seen on
+    # PB250723 ccmC barcode18_RPI_22, 2026-11-30).
+    local _lofreq_errf="$odir/lofreq.stderr.tail"
+    if ! { lofreq call --force-overwrite ${_lofreq_opt[@]+"${_lofreq_opt[@]}"} -f "$ref_file" \
         -o "$odir/variants.vcf" \
-        "$sort_bam" 2>&1 >&3); } 3>&1; then
+        "$sort_bam" 2>&1 >&3 \
+        | { grep -v -F 'Base quality above allowed maximum' || true; } \
+        | tail -n 5 > "$_lofreq_errf"; } 3>&1; then
         echo "  ERROR: lofreq failed for $bname/$rpi_name" >&2
-        [ -n "$_lofreq_err" ] && echo "$_lofreq_err" | tail -n 5 | sed 's/^/    lofreq: /' >&2
+        [ -s "$_lofreq_errf" ] && sed 's/^/    lofreq: /' "$_lofreq_errf" >&2
+        rm -f "$_lofreq_errf"
         return 1
     fi
+    rm -f "$_lofreq_errf"
 
     # LoFreq writes a VCFv4.0 header without ##contig lines, so htslib warns
     # for every sample ("Contig ... is not defined in the header", and from

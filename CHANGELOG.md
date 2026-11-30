@@ -4,6 +4,23 @@ All notable changes are documented here.
 
 ## [Unreleased]
 
+## [1.2.5] - 2026-11-30
+
+### Fixed
+- **Step 08 never ended for a sample of about 25,000 molecules or more**
+  (v1.2.3 and v1.2.4). Consensus reads have no base qualities, so LoFreq
+  prints one "Base quality above allowed maximum" warning per base, more than
+  2 GB for such a sample. Step 08 kept LoFreq's messages in a shell variable
+  to show them after a failure, and bash stops for good once such a text
+  passes 2 GB: the run stayed at the same step count with `lofreq` idle and
+  its parent `bash` busy at about 90% CPU. The messages now go through a filter that
+  drops this warning and keeps the last five lines in a file, which is shown
+  after a failure and then removed. The variant lists are unchanged. Samples
+  below the limit were not affected, apart from up to 2 GB of memory per job.
+  A run that is stuck there: stop it, update, and start it again (Snakemake
+  resumes at step 08). New test in `tests/test_shell_functions.sh` (a
+  stand-in `lofreq` that writes 2.3 GB of warnings).
+
 ## [1.2.4] - 2026-11-30
 
 ### Changed
