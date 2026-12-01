@@ -97,6 +97,17 @@ if [ -z "$how" ]; then
     fi
 fi
 
+# BlackJAX (ChEES-HMC / MEADS: samplers in which all chains take the same number of steps, for many chains on the
+# GPU; trial of 2026-12). Added on top of the env without changing any package already installed
+# (--freeze-installed), so everything in the lock stays as it is. If it cannot be added, the build goes on
+# without it. After a successful rebuild check-bayes-env.sh reports the extra packages as a difference from
+# the lock: refresh the lock (command in the header) once the trial is judged worth keeping.
+if "$MAMBA" install -y -n bayes -c conda-forge --freeze-installed blackjax; then
+    how="$how + blackjax (added with --freeze-installed)"
+else
+    echo "[bayes-env] WARNING: blackjax could not be added without changing installed packages; env left as it was" >&2
+fi
+
 echo "$(date -u +%Y-%m-%dT%H:%MZ) from $how" > "$ENV_DIR/L3RSEQ_BAYES_BUILD"
 echo "[bayes-env] built from: $how"
 
