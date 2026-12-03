@@ -236,6 +236,15 @@ address the issue.
   every mismatch; `<sample>_indel_repair.tsv` lists the reads. Keep 4sU and
   other libraries in separate runs (the option is per run). Outputs of 4sU
   runs made without it: re-run steps 09-10. See `docs/troubleshooting.md`.
+- **Copies and carry-over among UMI bins: `L3Rseq flag-bins`** (or
+  `flag_bins: true`; tables in `12_flags/`, nothing is removed). In libraries
+  where a few long molecules get hundreds of reads, such a molecule also
+  appears in bins of 2-5 reads under other UMIs (copy, same sample) or under
+  the same UMI in other samples (carry-over). A UMI bin is not always a
+  molecule. Copy rule: same content, rare in the other samples of the barcode,
+  AND the parent has >= 3x the reads of all the others together (without the
+  second condition, samples of another genotype in the same barcode get
+  thousands of false marks). Check `carryover_check.tsv` on new library types.
 - **RPI-filter rerun**: `rm -rf` previous OUTDIR before rerunning
   `examples/run_pipeline_with_rpi_filter.sh` — leftover `03_demux_all/`
   breaks RPI filtering on the second pass.
@@ -260,7 +269,7 @@ same bytes as before; the shell scripts still walk the samples.
   ```
   CI runs the same trio. Mypy is `strict = true` — missing hints fail.
 - **Algorithm modules stay pure**: `cigar.py`, `walk.py`, `variants.py`,
-  `splice.py`, `tags.py`, `indel_pairs.py` MUST NOT `import pysam`, touch the filesystem,
+  `splice.py`, `tags.py`, `indel_pairs.py`, `bin_flags.py` MUST NOT `import pysam`, touch the filesystem,
   or spawn subprocesses. Only `tail_correct.py`, `count.py`, `blast.py`,
   `config.py` may. Keeps tests isolatable. `export_csv.py` and
   `discover_introns.py` read and write files only in `export_sample()` /
@@ -426,9 +435,9 @@ clustering, custom SAM-tag IGV visualization, BLAST for sequence ID.
 ## Running tests
 
 ```bash
-bash tests/run_tests.sh                    # Full suite (250 checks, ~85s)
+bash tests/run_tests.sh                    # Full suite (253 checks, ~85s)
 bash tests/run_tests.sh --skip-preprocess  # Steps 04-10 only (~30s)
-bash tests/run_tests.sh --quick            # Smoke test (~60s, 169 checks, CI)
+bash tests/run_tests.sh --quick            # Smoke test (~60s, 172 checks, CI)
 bash tests/run_tests.sh --no-viewer        # Skip viewer auto-start
 bash tests/test_shell_functions.sh         # CIGAR/splice/BLAST helpers
 bash tests/test_docker_image.sh            # Host only — NOT inside container

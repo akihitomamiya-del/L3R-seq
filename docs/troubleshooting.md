@@ -217,6 +217,39 @@ lengthens a C run); these do not change editing calls.
 
 ---
 
+## The same molecule in several UMI bins, or in several samples
+
+**Symptom**: A few molecules have hundreds of reads (typically long products
+that the library preparation favours), and next to such a bin there are bins
+of 2-5 reads with exactly the same 3' end, tail and mismatches under other
+UMIs, in the same sample or in other samples of the run.
+
+**Cause**: In the PCR, products can prime on each other. A short product
+that carries a UMI primes on a finished molecule: the molecule gets another
+UMI (a *copy*, in the same sample), or, after the samples are pooled, the
+index of another sample (*carry-over*; the UMI then stays the same). The
+copy's UMI is unrelated to the original one, so UMI clustering cannot merge
+it.
+
+**Solution**: mark such bins and leave them out downstream where it matters:
+
+```bash
+L3Rseq flag-bins --input <run_dir>        # or flag_bins: true (Snakemake)
+```
+
+`12_flags/bin_flags.tsv` lists the marked bins with the bin they derive from.
+No file of the pipeline is changed; join the table by barcode, sample and
+read name. Read `carryover_check.tsv` first for a new kind of library: the
+carry-over mark relies on bins with the same UMI and many more reads in
+another sample having the same 3' end far more often than shuffled pairs.
+
+The marks are a lower bound. Copies of molecules that are common in every
+sample (for example the mature, fully edited form) cannot be told from
+separate molecules and are not marked, and only exact copies are found (a
+copy whose consensus differs by one base is not).
+
+---
+
 ## Reads assigned to the wrong RPI of a close pair
 
 **Symptom**: none visible — step 03 reports nothing unusual. A few reads per

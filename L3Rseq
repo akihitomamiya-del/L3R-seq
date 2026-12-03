@@ -117,6 +117,8 @@ Subcommands (core pipeline):
 Analysis:
   regions          Prepare gene regions from GFF, BED, or coordinates
   count            Gene-level read counting (corrected BAMs of step 09, else step 07)
+  flag-bins        Mark UMI bins that are copies of another bin or carry-over
+                   from another sample (tables in 12_flags/; no bin is removed)
 
 Utility:
   discover-introns  Discover candidate intron positions from mapped reads
@@ -807,6 +809,60 @@ cmd_discover_introns() {
 }
 
 # ---------------------------------------------------------------------------
+# Subcommand: flag-bins (after the pipeline; needs 04_umi/ and 09_correct/)
+# ---------------------------------------------------------------------------
+cmd_flag_bins() {
+    local input_dir="${YAML_OUTPUT_DIR:-}" output_dir=""
+    local _py_args=()
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --input)            require_arg "$1" "${2:-}"; input_dir="$2"; shift 2 ;;
+            --outdir)           require_arg "$1" "${2:-}"; output_dir="$2"; shift 2 ;;
+            --max-expected|--min-pool-bins|--copy-read-ratio|--read-ratio|--end-tolerance)
+                                require_arg "$1" "${2:-}"; _py_args+=("$1" "$2"); shift 2 ;;
+            --help)             cat <<'USAGE'
+Usage: L3Rseq flag-bins --input <run_dir> [--outdir <dir>] [options]
+
+Marks UMI bins that are probably not molecules of their sample. Nothing is
+removed: BAM, CSV and counts keep every bin. Tables in <outdir>/12_flags/:
+  bin_flags.tsv          one row per mark (join by barcode, sample, read)
+  bin_flags_summary.tsv  one row per sample
+  carryover_check.tsv    does the carry-over rule hold in this run?
+
+  copy       same 3' end, tail, mismatches and indels as a bin of the same
+             sample that holds nearly all the reads, and that content is rare
+             in the other samples of the barcode
+  carryover  same UMI as a bin with many more reads in another sample of the
+             run, and the same 3' end
+
+  --input <dir>            Run folder with 04_umi/ and 09_correct/
+  --outdir <dir>           Where 12_flags/ is written (default: the run folder)
+  --max-expected <float>   copy: largest number of further bins with the same
+                           content expected by chance (default 0.05)
+  --min-pool-bins <int>    copy: bins needed in the other samples of the
+                           barcode (default 1000)
+  --copy-read-ratio <x>    copy: the parent has at least x times the reads of
+                           all other bins with its content together (default 3)
+  --read-ratio <x>         carryover: the other sample's bin has at least x
+                           times the reads (default 3)
+  --end-tolerance <int>    carryover: largest difference of the 3' ends (default 2)
+USAGE
+                                return 0 ;;
+            *)                  echo "Unknown option: $1" >&2; return 1 ;;
+        esac
+    done
+    [ -z "$input_dir" ] && { echo "ERROR: --input is required (run folder with 04_umi/ and 09_correct/)" >&2; return 1; }
+    [ -d "$input_dir" ] || { echo "ERROR: --input folder not found: $input_dir" >&2; return 1; }
+    [ -n "$output_dir" ] && _py_args+=(--outdir "$output_dir")
+
+    conda activate "$ENV_PY"
+    local rc=0
+    PYTHONPATH="$SCRIPT_DIR/src" python -m l3rseq.flag_bins --input "$input_dir" "${_py_args[@]}" || rc=$?
+    conda deactivate
+    return "$rc"
+}
+
+# ---------------------------------------------------------------------------
 # Subcommand: run (full pipeline)
 # ---------------------------------------------------------------------------
 cmd_run() {
@@ -1311,6 +1367,7 @@ case "$subcommand" in
     export)            cmd_export "$@" ;;
     regions)           cmd_regions "$@" ;;
     count)             cmd_count "$@" ;;
+    flag-bins)         cmd_flag_bins "$@" ;;
     discover-introns)  cmd_discover_introns "$@" ;;
     viewer)            cmd_viewer "$@" ;;
     run)               cmd_run "$@" ;;

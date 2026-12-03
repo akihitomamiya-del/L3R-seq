@@ -70,7 +70,7 @@ from step 05 on every output file starts with the sample name. Below,
 ### `L3Rseq`
 Bash dispatcher. Subcommands: `run` (steps 01-10), one per step (`concat`,
 `trim`, `demux`, `filter`, `umi`, `consensus`, `extract`, `map`, `variants`,
-`correct`, `export`), and `regions`, `count`, `discover-introns`, `viewer`.
+`correct`, `export`), and `regions`, `count`, `flag-bins`, `discover-introns`, `viewer`.
 It activates the conda environment each step needs, checks required files
 before step 1, writes a timestamped log and `pipeline_summary.tsv` into the
 output folder, and hides tool messages unless `--verbose` is given.
@@ -336,6 +336,34 @@ summary tables are made by awk functions in `scripts/11_count.sh`.
 **Output:** `11_count/gene_counts_all.tsv`, `{bc}_{s}_gene_counts.tsv`,
 `isoform_discovery.tsv`, `gene_counts_normalized.tsv`,
 `coverage/{bc}_{s}_{gene}.depth.tsv`.
+
+### `src/l3rseq/flag_bins.py`, `src/l3rseq/bin_flags.py`: `L3Rseq flag-bins`
+
+Marks UMI bins that are probably not molecules of their sample. Nothing is
+removed: the BAM files, the CSV and the step-11 counts keep every bin.
+
+| Mark | Rule |
+|---|---|
+| `copy` | Same 3' end, tail, mismatches and insertions/deletions as another bin of the same sample, where (1) that content is rare (fewer than 0.05 further bins with it expected by chance, judged from the other samples of the barcode) and (2) one bin, the parent, has at least 3 times the reads of all the others together. |
+| `carryover` | Same UMI as a bin with at least 3 times the reads in another sample of the run, and the same 3' end (within 2 nt). |
+
+| | |
+|---|---|
+| **Input** | `09_correct/{bc}/{s}/{s}_corrected.sam`, `04_umi/{bc}/{s}/umi_ref/umi_ref.fa` (longread-umi method) |
+| **Output** | `12_flags/bin_flags.tsv` (one row per mark, with the parent bin), `bin_flags_summary.tsv` (per sample), `carryover_check.tsv` |
+| **Command** | `L3Rseq flag-bins --input <run_dir> [--outdir <dir>]`; Snakemake: `flag_bins: true` |
+| **Options** | `--max-expected`, `--min-pool-bins`, `--copy-read-ratio`, `--read-ratio`, `--end-tolerance` |
+
+Limits: copies of the common kinds of molecule (seen in every sample) cannot
+be found; a sample is not tested for copies when the other samples of its
+barcode hold too few bins (column `copy_test` of the summary); the marks are
+a lower bound. `carryover_check.tsv` shows, per barcode, how often bins that
+share a UMI across samples also share the 3' end, against shuffled partners:
+where the rule holds, partners with many more reads agree far more often than
+shuffling gives. See [troubleshooting](troubleshooting.md).
+
+`bin_flags.py` holds the two rules (no file access); `flag_bins.py` reads the
+run folder and writes the tables.
 
 ### `scripts/discover_introns.sh`, `src/l3rseq/discover_introns.py`: `L3Rseq discover-introns`
 Looks for large deletions shared by many reads in the step-07 alignments
