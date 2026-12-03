@@ -227,6 +227,15 @@ address the issue.
 - **Known issues**: `docs/testing.md` § "Known issues" tracks bugs
   (coverage ignoring min-mapq, stale file globs after rename) and test
   gaps. Consult before working on steps 07-11 or the test suite.
+- **4sU runs: `repair_indel_pairs: true`** (step 09, off by default; with
+  `count_pattern: "TC"`). Where an editing site neighbours a U, an edited
+  molecule with that U converted is mapped with an insertion + a deletion
+  instead of mismatches: the sites read as unedited, the more so the stronger
+  the label (looked like "labelling slows editing" in ccmB). The option
+  re-reads such pairs without gaps when editing sites and conversions explain
+  every mismatch; `<sample>_indel_repair.tsv` lists the reads. Keep 4sU and
+  other libraries in separate runs (the option is per run). Outputs of 4sU
+  runs made without it: re-run steps 09-10. See `docs/troubleshooting.md`.
 - **RPI-filter rerun**: `rm -rf` previous OUTDIR before rerunning
   `examples/run_pipeline_with_rpi_filter.sh` — leftover `03_demux_all/`
   breaks RPI filtering on the second pass.
@@ -251,7 +260,7 @@ same bytes as before; the shell scripts still walk the samples.
   ```
   CI runs the same trio. Mypy is `strict = true` — missing hints fail.
 - **Algorithm modules stay pure**: `cigar.py`, `walk.py`, `variants.py`,
-  `splice.py`, `tags.py` MUST NOT `import pysam`, touch the filesystem,
+  `splice.py`, `tags.py`, `indel_pairs.py` MUST NOT `import pysam`, touch the filesystem,
   or spawn subprocesses. Only `tail_correct.py`, `count.py`, `blast.py`,
   `config.py` may. Keeps tests isolatable. `export_csv.py` and
   `discover_introns.py` read and write files only in `export_sample()` /
@@ -417,9 +426,9 @@ clustering, custom SAM-tag IGV visualization, BLAST for sequence ID.
 ## Running tests
 
 ```bash
-bash tests/run_tests.sh                    # Full suite (247 checks, ~85s)
+bash tests/run_tests.sh                    # Full suite (250 checks, ~85s)
 bash tests/run_tests.sh --skip-preprocess  # Steps 04-10 only (~30s)
-bash tests/run_tests.sh --quick            # Smoke test (~60s, 166 checks, CI)
+bash tests/run_tests.sh --quick            # Smoke test (~60s, 169 checks, CI)
 bash tests/run_tests.sh --no-viewer        # Skip viewer auto-start
 bash tests/test_shell_functions.sh         # CIGAR/splice/BLAST helpers
 bash tests/test_docker_image.sh            # Host only — NOT inside container

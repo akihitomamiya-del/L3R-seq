@@ -172,6 +172,51 @@ unspliced genes this changes the site list little or not at all.
 
 ---
 
+## Edited sites read as unedited in 4sU-labelled molecules
+
+**Symptom**: In a run with 4sU labelling (`count_pattern: "TC"`), molecules
+with many U-to-C conversions look less edited than unlabelled molecules of the
+same kind, at editing sites that have a U next to them. The affected reads
+carry an insertion and a deletion of the same length a few bases apart (or one
+of the two right after the read start).
+
+**Cause**: A molecule that is edited at such a site AND has the neighbouring U
+converted reads like the reference shifted by one or two bases:
+
+```
+reference  G T T T C T C G      (editing sites: both C)
+molecule   G T T T T C T G      edited at both, the U between them converted
+```
+
+The true reading has three mismatches. minimap2 (`lr:hq`) writes one inserted
+and one deleted base instead. The edited sites then read as reference C or as
+deleted, and the conversion is not counted. The more conversions a molecule
+has, the more often this happens, so it looks like an effect of labelling on
+editing.
+
+**Solution**: switch the repair on and re-run steps 09 and 10:
+
+```yaml
+repair_indel_pairs: true
+```
+
+(`--repair-indel-pairs` for `L3Rseq run` and `L3Rseq correct`.) Step 09 then
+re-reads every such pair without gaps and keeps the new reading only if each
+mismatch in it is a `count_pattern` conversion or an editing site of the
+step-08 list (`observed_variants.txt`, or the `--var` file). The corrected
+BAM, the tags and the CSV carry the repaired alignment;
+`09_correct/<bc>/<rpi>/<rpi>_indel_repair.tsv` lists the repaired reads with
+their alignment before and after. The 3' end, the tail and the reference span
+of a read do not change.
+
+Leave the option off for runs without 4sU: there the same pattern arises only
+from a sequencing or PCR error (about 0.04% of reads in one data set) and the
+output stays identical to earlier versions. Not repaired: other indels that a
+conversion can cause away from editing sites (for example a converted U that
+lengthens a C run); these do not change editing calls.
+
+---
+
 ## Reads assigned to the wrong RPI of a close pair
 
 **Symptom**: none visible — step 03 reports nothing unusual. A few reads per

@@ -283,15 +283,16 @@ marks annotated introns as spliced or retained.
 | | |
 |---|---|
 | **Input** | `07_map/{bc}/{s}/{s}_mapped_only.sam`, `08_variants/{bc}/{s}/observed_variants.txt`, reference FASTA |
-| **Output** | `09_correct/{bc}/{s}/{s}_corrected.sam`, `{s}_corrected.sort.bam`; with BLAST also `{s}_chimeric_rightclip.sam` / `.sort.bam` (reads set aside) and the BLAST queries and results |
+| **Output** | `09_correct/{bc}/{s}/{s}_corrected.sam`, `{s}_corrected.sort.bam`; with BLAST also `{s}_chimeric_rightclip.sam` / `.sort.bam` (reads set aside) and the BLAST queries and results; with `--repair-indel-pairs` also `{s}_indel_repair.tsv` (the repaired reads) |
 | **Command** | `L3Rseq correct --input <dir> --outdir <dir> --ref <file> --pattern CT` |
-| **Options** | `--var`, `--count-pattern`, `--introns` (BED file or `start-end,...`), `--clip-thresh`, `--blast-db`, `--blast-db2` |
+| **Options** | `--var`, `--count-pattern`, `--repair-indel-pairs` (4sU runs: re-read insertion + deletion pairs made by a conversion next to an editing site, see [troubleshooting](troubleshooting.md)), `--introns` (BED file or `start-end,...`), `--clip-thresh`, `--blast-db`, `--blast-db2` |
 | **Tools** | pysam; blastn if databases are given |
 
 The algorithm is in modules without file access, each with its own tests:
 `cigar.py` (parse and rebuild CIGAR strings), `walk.py` (the walk into the
 clip), `variants.py` (mismatch list and counts), `splice.py` (introns: D to
-N, spliced/retained), `tags.py` (the tags above). `blast.py` runs blastn;
+N, spliced/retained), `tags.py` (the tags above), `indel_pairs.py` (the
+optional indel-pair repair for 4sU runs). `blast.py` runs blastn;
 `tail_correct.py` reads and writes the files.
 
 The 3' end is taken from the right-hand clip, so the reference must be in
