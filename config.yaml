@@ -136,7 +136,8 @@ blast_db2:   ""   # cDNA DB (PCR chimera detection)
 # conversion is lost (the more conversions a molecule has, the more often).
 # true = step 09 re-reads such pairs without gaps and keeps the new reading
 # when every mismatch in it is a count_pattern conversion or an editing site
-# of the step-08 list; the corrected BAM, the tags and the CSV then carry the
+# of the step-08 list (plus the sites that at least half of the samples of the
+# run list); the corrected BAM, the tags and the CSV then carry the
 # repaired alignment, and <sample>_indel_repair.tsv in 09_correct/ lists the
 # repaired reads. false = alignments as mapped. See docs/troubleshooting.md.
 repair_indel_pairs: false
@@ -150,7 +151,8 @@ repair_indel_pairs: false
 # over from another sample (same UMI and 3' end as a bin with >= 3 times the
 # reads there). Marks only: BAM, CSV and step-11 counts keep every bin. Useful
 # for libraries in which a few molecules get hundreds of reads. Needs the
-# longread-umi method. See docs/troubleshooting.md.
+# longread-umi method. 12_flags/library_check.tsv also shows how the reads of
+# each library are spread over its molecules. See docs/troubleshooting.md.
 flag_bins: false
 
 # ---------------------------------------------------------------------------

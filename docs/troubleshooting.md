@@ -203,7 +203,9 @@ repair_indel_pairs: true
 (`--repair-indel-pairs` for `L3Rseq run` and `L3Rseq correct`.) Step 09 then
 re-reads every such pair without gaps and keeps the new reading only if each
 mismatch in it is a `count_pattern` conversion or an editing site of the
-step-08 list (`observed_variants.txt`, or the `--var` file). The corrected
+step-08 list (`observed_variants.txt`, or the `--var` file; the sites that at
+least half of the samples of the run list are used for every sample, see
+`09_correct/indel_repair_run_sites.txt`). The corrected
 BAM, the tags and the CSV carry the repaired alignment;
 `09_correct/<bc>/<rpi>/<rpi>_indel_repair.tsv` lists the repaired reads with
 their alignment before and after. The 3' end, the tail and the reference span
@@ -242,6 +244,8 @@ No file of the pipeline is changed; join the table by barcode, sample and
 read name. Read `carryover_check.tsv` first for a new kind of library: the
 carry-over mark relies on bins with the same UMI and many more reads in
 another sample having the same 3' end far more often than shuffled pairs.
+`library_check.tsv` shows how uneven a library is: reads per bin by 3' end
+and the share of the reads that bins with 100 reads or more take.
 
 The marks are a lower bound. Copies of molecules that are common in every
 sample (for example the mature, fully edited form) cannot be told from

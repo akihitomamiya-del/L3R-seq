@@ -14,12 +14,13 @@ from pathlib import Path
 import pysam
 import pytest
 
-from l3rseq.indel_pairs import IndelRepair, repair_indel_pairs
+from l3rseq.indel_pairs import IndelRepair, repair_indel_pairs, sites_of_the_run
 from l3rseq.tail_correct import (
     CorrectionResult,
     ReadKind,
     _load_reference,
     compute_correction,
+    tail_correct_directory,
     tail_correct_sample,
 )
 from l3rseq.variants import call_variants
@@ -497,3 +498,108 @@ class TestFiles:
         sam.write_text("".join(lines))
         _run_sample(ref, sam, out, repair=True)
         assert len((out / f"{_SAMPLE}_indel_repair.tsv").read_text().splitlines()) == 1
+
+
+# ---------------------------------------------------------------------------
+# Editing sites shared by the samples of a run
+# ---------------------------------------------------------------------------
+
+
+class TestSitesOfTheRun:
+    def test_sites_listed_by_at_least_half_of_the_samples(self) -> None:
+        lists = [
+            frozenset({"15CT", "17CT", "99CT"}),
+            frozenset({"15CT", "17CT"}),
+            frozenset({"15CT"}),
+            frozenset({"15CT", "17CT", "400CT"}),
+        ]
+        # 15: 4 of 4; 17: 3 of 4; 99 and 400: 1 of 4
+        assert sites_of_the_run(lists) == frozenset({"15CT", "17CT"})
+
+    def test_exactly_half_counts(self) -> None:
+        lists = [frozenset({"15CT", "17CT"}), frozenset({"15CT"})]
+        assert sites_of_the_run(lists) == frozenset({"15CT", "17CT"})
+        assert sites_of_the_run(lists, min_share=0.6) == frozenset({"15CT"})
+
+    def test_samples_without_a_list_are_not_counted(self) -> None:
+        lists = [frozenset({"15CT"}), frozenset({"15CT", "17CT"}), frozenset(), frozenset()]
+        assert sites_of_the_run(lists) == frozenset({"15CT", "17CT"})
+
+    def test_one_sample_shares_nothing(self) -> None:
+        assert sites_of_the_run([frozenset({"15CT", "17CT"})]) == frozenset()
+        assert sites_of_the_run([]) == frozenset()
+
+
+def _write_run(tmp_path: Path, lists: dict[str, list[str]]) -> tuple[Path, Path, Path]:
+    """Run folder with one read (the cluster molecule) per sample and the
+    given step-08 site list per sample."""
+    ref = tmp_path / "ref.fa"
+    ref.write_text(f">cluster\n{REF_ID}\n")
+    pysam.faidx(str(ref))
+    for sample, sites in lists.items():
+        sam = tmp_path / "07_map" / "barcode01" / sample / f"{sample}_mapped_only.sam"
+        sam.parent.mkdir(parents=True)
+        sam.write_text(
+            "@HD\tVN:1.6\tSO:unsorted\n"
+            f"@SQ\tSN:cluster\tLN:{len(REF_ID)}\n"
+            f"pair\t0\tcluster\t1\t60\t{CIGAR_ID}\t*\t0\t0\t{READ_ID}\t*\n"
+        )
+        var = tmp_path / "08_variants" / "barcode01" / sample / "observed_variants.txt"
+        var.parent.mkdir(parents=True)
+        var.write_text("".join(f"{s}\n" for s in sites))
+    return ref, tmp_path / "07_map", tmp_path / "08_variants"
+
+
+def _cigars(tmp_path: Path) -> dict[str, str | None]:
+    out = {}
+    for d in sorted((tmp_path / "09_correct" / "barcode01").iterdir()):
+        with pysam.AlignmentFile(str(d / f"{d.name}_corrected.sort.bam")) as bam:
+            out[d.name] = next(iter(bam)).cigarstring
+    return out
+
+
+class TestRunSiteList:
+    LISTS = {
+        "barcode01_RPI_1": ["15CT", "17CT"],
+        "barcode01_RPI_2": ["15CT", "17CT", "30CT"],
+        "barcode01_RPI_3": ["15CT"],  # small sample: site 17 not called
+    }
+
+    def _run(self, tmp_path: Path, repair: bool, lists: dict[str, list[str]]) -> None:
+        ref, map_dir, var_dir = _write_run(tmp_path, lists)
+        tail_correct_directory(
+            input_dir=map_dir, output_dir=tmp_path, ref_file=ref, var_file=None,
+            pattern="CT", count_pattern="TC", clip_thresh=50, chrm_db=None, cdna_db=None,
+            variants_dir=var_dir, introns_spec="", repair_indels=repair,
+        )
+
+    def test_small_sample_is_repaired_with_the_sites_of_the_run(self, tmp_path: Path) -> None:
+        self._run(tmp_path, True, self.LISTS)
+        assert _cigars(tmp_path) == dict.fromkeys(self.LISTS, "46M")
+        shared = (tmp_path / "09_correct" / "indel_repair_run_sites.txt").read_text()
+        assert shared == "15CT\n17CT\n"  # 30CT: one sample of three
+
+    def test_site_of_one_sample_only_does_not_spread(self, tmp_path: Path) -> None:
+        lists = {
+            "barcode01_RPI_1": ["15CT", "17CT"],
+            "barcode01_RPI_2": ["15CT"],
+            "barcode01_RPI_3": ["15CT"],
+        }
+        self._run(tmp_path, True, lists)
+        assert _cigars(tmp_path) == {
+            "barcode01_RPI_1": "46M",
+            "barcode01_RPI_2": CIGAR_ID,
+            "barcode01_RPI_3": CIGAR_ID,
+        }
+
+    def test_off_writes_no_site_file_and_removes_an_old_one(self, tmp_path: Path) -> None:
+        self._run(tmp_path, True, self.LISTS)
+        site_file = tmp_path / "09_correct" / "indel_repair_run_sites.txt"
+        assert site_file.exists()
+        tail_correct_directory(
+            input_dir=tmp_path / "07_map", output_dir=tmp_path, ref_file=tmp_path / "ref.fa",
+            var_file=None, pattern="CT", count_pattern="TC", clip_thresh=50, chrm_db=None,
+            cdna_db=None, variants_dir=tmp_path / "08_variants", introns_spec="",
+        )
+        assert not site_file.exists()
+        assert _cigars(tmp_path) == dict.fromkeys(self.LISTS, CIGAR_ID)

@@ -295,6 +295,11 @@ N, spliced/retained), `tags.py` (the tags above), `indel_pairs.py` (the
 optional indel-pair repair for 4sU runs). `blast.py` runs blastn;
 `tail_correct.py` reads and writes the files.
 
+With `--repair-indel-pairs` the editing sites that at least half of the
+samples of the run list (`09_correct/indel_repair_run_sites.txt`) are added
+to every sample's own list for the repair, so that a sample with few
+molecules, whose own list is short, is repaired like the others.
+
 The 3' end is taken from the right-hand clip, so the reference must be in
 the orientation of the transcript.
 
@@ -350,7 +355,7 @@ removed: the BAM files, the CSV and the step-11 counts keep every bin.
 | | |
 |---|---|
 | **Input** | `09_correct/{bc}/{s}/{s}_corrected.sam`, `04_umi/{bc}/{s}/umi_ref/umi_ref.fa` (longread-umi method) |
-| **Output** | `12_flags/bin_flags.tsv` (one row per mark, with the parent bin), `bin_flags_summary.tsv` (per sample), `carryover_check.tsv` |
+| **Output** | `12_flags/bin_flags.tsv` (one row per mark, with the parent bin), `bin_flags_summary.tsv` (per sample), `carryover_check.tsv`, `library_check.tsv` |
 | **Command** | `L3Rseq flag-bins --input <run_dir> [--outdir <dir>]`; Snakemake: `flag_bins: true` |
 | **Options** | `--max-expected`, `--min-pool-bins`, `--copy-read-ratio`, `--read-ratio`, `--end-tolerance` |
 
@@ -361,6 +366,13 @@ a lower bound. `carryover_check.tsv` shows, per barcode, how often bins that
 share a UMI across samples also share the 3' end, against shuffled partners:
 where the rule holds, partners with many more reads agree far more often than
 shuffling gives. See [troubleshooting](troubleshooting.md).
+
+`library_check.tsv` describes each library (barcode) rather than single bins:
+bins, reads and median reads per bin, for all bins and by 3' end in classes
+of 100 nt counted from the most common 3' end, with the number of bins of 100
+reads or more and their share of the reads. Median reads per bin that rise
+with the 3' end mean the library preparation favoured long products; a large
+share of the reads in few bins means sequencing spent on few molecules.
 
 `bin_flags.py` holds the two rules (no file access); `flag_bins.py` reads the
 run folder and writes the tables.

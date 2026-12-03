@@ -39,7 +39,7 @@ import pysam
 
 from l3rseq.blast import BatchBlastResult, blast_db_exists, run_batch_blast
 from l3rseq.cigar import parse_cigar, rebuild_cigar
-from l3rseq.indel_pairs import RepairWindow, repair_indel_pairs
+from l3rseq.indel_pairs import RepairWindow, repair_indel_pairs, sites_of_the_run
 from l3rseq.splice import Intron, check_splice, convert_intron_d_to_n, parse_introns
 from l3rseq.tags import Step09TagValues, TagTuple, build_tags
 from l3rseq.variants import call_variants
@@ -159,6 +159,7 @@ def compute_correction(
     blast_chrm_hit: bool = False,
     blast_cdna_hit: bool = False,
     repair_indels: bool = False,
+    repair_variants: frozenset[str] | None = None,
 ) -> CorrectionResult:
     """Compute the step-09 correction for a single read.
 
@@ -190,6 +191,9 @@ def compute_correction(
             conversion next to an editing site before anything else is
             computed (:mod:`l3rseq.indel_pairs`). Off by default: the
             alignment is then used as mapped.
+        repair_variants: Editing sites the repair may use to explain a
+            mismatch; ``None`` = ``known_variants``. The walk into the 3'
+            clip always uses ``known_variants``.
 
     Returns:
         :class:`CorrectionResult` with the new CIGAR and tag set.
@@ -213,7 +217,7 @@ def compute_correction(
             read_seq=query_seq,
             aln_start=aln_start,
             ref_seq=ref_seq,
-            known_variants=known_variants,
+            known_variants=known_variants if repair_variants is None else repair_variants,
             count_pattern=count_pattern,
         )
         cigar_str, aln_start = repair.cigar, repair.aln_start
@@ -394,6 +398,25 @@ def _load_variants(var_file: Path | None) -> frozenset[str]:
     return frozenset(variants)
 
 
+def _sample_var_file(
+    var_file: Path | None, variants_dir: Path | None, bname: str, rpi_name: str
+) -> Path | None:
+    """Variant file of one sample: ``--var`` if given, else the step-08 list."""
+    if var_file is not None and var_file.is_file():
+        return var_file
+    if variants_dir is not None:
+        candidate = variants_dir / bname / rpi_name / "observed_variants.txt"
+        if candidate.is_file():
+            return candidate
+    return var_file
+
+
+def _site_order(site: str) -> tuple[int, str]:
+    """Sort key for ``"<pos><ref><alt>"`` strings: by position."""
+    digits = "".join(ch for ch in site if ch.isdigit())
+    return (int(digits) if digits else 0, site)
+
+
 def _collect_blast_queries(
     input_sam_path: Path,
     clip_thresh: int,
@@ -496,6 +519,7 @@ def tail_correct_sample(
     cdna_db: Path | None,
     introns: list[Intron],
     repair_indels: bool = False,
+    repair_variants: frozenset[str] | None = None,
 ) -> SampleStats:
     """Process one sample's mapped_only SAM into corrected + chimeric BAMs.
 
@@ -506,7 +530,8 @@ def tail_correct_sample(
     With ``repair_indels`` the indel-pair repair runs on every read that is
     not set aside as chimeric, and ``<sample>_indel_repair.tsv`` lists the
     repaired reads (one row per read; written also when it has no row, so
-    its presence says the option was on).
+    its presence says the option was on). ``repair_variants`` are the editing
+    sites the repair may use (default: ``known_variants``).
     """
     rpi_name = input_sam_path.parent.name
     prefix = f"{rpi_name}_"
@@ -568,6 +593,7 @@ def tail_correct_sample(
                     blast_chrm_hit=idx in chrm_hits,
                     blast_cdna_hit=idx in cdna_hits,
                     repair_indels=repair_indels,
+                    repair_variants=repair_variants,
                 )
 
                 if result.kind == ReadKind.CHIMERIC:
@@ -719,6 +745,29 @@ def tail_correct_directory(
     correct_root = output_dir / "09_correct"
     correct_root.mkdir(parents=True, exist_ok=True)
 
+    # Indel-pair repair: a sample with few molecules has a short site list
+    # (step 08 calls each sample alone), so the sites that the samples of the
+    # run share are added to every sample's list, for the repair only.
+    run_sites: frozenset[str] = frozenset()
+    run_sites_file = correct_root / "indel_repair_run_sites.txt"
+    if repair_indels:
+        run_sites = sites_of_the_run(
+            _load_variants(_sample_var_file(var_file, variants_dir, bc.name, rpi.name))
+            for bc in sorted(input_dir.iterdir())
+            if bc.is_dir()
+            for rpi in sorted(bc.iterdir())
+            if rpi.is_dir() and (rpi / f"{rpi.name}_mapped_only.sam").is_file()
+        )
+        run_sites_file.write_text("".join(f"{s}\n" for s in sorted(run_sites, key=_site_order)))
+        _LOG.info(
+            "    Indel-pair repair: %d editing site(s) are listed by at least half of "
+            "the samples and are used for every sample (%s)",
+            len(run_sites),
+            run_sites_file.name,
+        )
+    else:
+        run_sites_file.unlink(missing_ok=True)
+
     for barcode_dir in sorted(input_dir.iterdir()):
         if not barcode_dir.is_dir():
             continue
@@ -740,15 +789,9 @@ def tail_correct_directory(
                 continue
 
             # Resolve the active variant file (explicit --var or auto-detect)
-            active_var_file = var_file
-            if active_var_file is None or not active_var_file.is_file():
-                if variants_dir is not None:
-                    candidate = (
-                        variants_dir / bname / rpi_name / "observed_variants.txt"
-                    )
-                    if candidate.is_file():
-                        active_var_file = candidate
-                        _LOG.info("    Using detected variants: %s", candidate)
+            active_var_file = _sample_var_file(var_file, variants_dir, bname, rpi_name)
+            if active_var_file is not None and active_var_file != var_file:
+                _LOG.info("    Using detected variants: %s", active_var_file)
             known_variants = _load_variants(active_var_file)
             if active_var_file is None or not active_var_file.is_file():
                 _LOG.info(
@@ -771,6 +814,7 @@ def tail_correct_directory(
                 cdna_db=cdna_db,
                 introns=introns,
                 repair_indels=repair_indels,
+                repair_variants=known_variants | run_sites if repair_indels else None,
             )
             if repair_indels:
                 _LOG.info(

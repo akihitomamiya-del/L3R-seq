@@ -828,6 +828,8 @@ removed: BAM, CSV and counts keep every bin. Tables in <outdir>/12_flags/:
   bin_flags.tsv          one row per mark (join by barcode, sample, read)
   bin_flags_summary.tsv  one row per sample
   carryover_check.tsv    does the carry-over rule hold in this run?
+  library_check.tsv      reads per bin by 3' end, and the share of the reads
+                         in bins with 100 reads or more, per barcode
 
   copy       same 3' end, tail, mismatches and indels as a bin of the same
              sample that holds nearly all the reads, and that content is rare
