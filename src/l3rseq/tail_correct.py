@@ -39,6 +39,7 @@ import pysam
 
 from l3rseq.blast import BatchBlastResult, blast_db_exists, run_batch_blast
 from l3rseq.cigar import parse_cigar, rebuild_cigar
+from l3rseq.indel_pairs import RepairWindow, repair_indel_pairs
 from l3rseq.splice import Intron, check_splice, convert_intron_d_to_n, parse_introns
 from l3rseq.tags import Step09TagValues, TagTuple, build_tags
 from l3rseq.variants import call_variants
@@ -74,11 +75,18 @@ class CorrectionResult:
         tags: Step-09 SAM tags as pysam tuples. For chimeric reads, an
             empty list (tags are stripped — matches the bash
             ``cut -f1-11`` at ``legacy/09_tail_correct.sh@v1.2.1:175``).
+        new_aln_start: 1-based alignment start to set on the output read.
+            Differs from the input only when the indel-pair repair moved the
+            read start (``--repair-indel-pairs``, read-start form).
+        indel_windows: Stretches re-read without gaps by the indel-pair
+            repair; empty when the option is off or nothing was repaired.
     """
 
     kind: ReadKind
     new_cigar: str
     tags: list[TagTuple]
+    new_aln_start: int | None = None
+    indel_windows: tuple[RepairWindow, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -89,6 +97,7 @@ class SampleStats:
     corrected_reads: int
     chimeric_reads: int
     blast_queries: int
+    repaired_reads: int = 0
 
 
 # ============================================================================
@@ -149,6 +158,7 @@ def compute_correction(
     introns: list[Intron],
     blast_chrm_hit: bool = False,
     blast_cdna_hit: bool = False,
+    repair_indels: bool = False,
 ) -> CorrectionResult:
     """Compute the step-09 correction for a single read.
 
@@ -176,18 +186,14 @@ def compute_correction(
             BLAST DB (translocation → TL=1).
         blast_cdna_hit: True if this read's right-clip hit the cDNA
             BLAST DB (PCR chimera → route to chimeric output).
+        repair_indels: Re-read insertion + deletion pairs made by a
+            conversion next to an editing site before anything else is
+            computed (:mod:`l3rseq.indel_pairs`). Off by default: the
+            alignment is then used as mapped.
 
     Returns:
         :class:`CorrectionResult` with the new CIGAR and tag set.
     """
-    parsed = parse_cigar(cigar_str)
-    rightclip_n = parsed.rightclip_n
-    total_m = parsed.total_m
-    total_d = parsed.total_d
-    # Introns already written as N by a splice-aware aligner; without them the
-    # 3' end and the walk start would land upstream by the intron length.
-    total_n = _sum_n_ops(cigar_str)
-
     # cDNA hit → PCR chimera. Strip tags, return as-is. Matches
     # legacy/09_tail_correct.sh@v1.2.1:172-177.
     if blast_cdna_hit:
@@ -197,10 +203,34 @@ def compute_correction(
             tags=[],
         )
 
+    # Optional: indel pairs made by a conversion next to an editing site are
+    # re-read without gaps. Everything below then works on the repaired
+    # alignment (CIGAR and, for the read-start form, alignment start).
+    indel_windows: tuple[RepairWindow, ...] = ()
+    if repair_indels:
+        repair = repair_indel_pairs(
+            cigar_str=cigar_str,
+            read_seq=query_seq,
+            aln_start=aln_start,
+            ref_seq=ref_seq,
+            known_variants=known_variants,
+            count_pattern=count_pattern,
+        )
+        cigar_str, aln_start = repair.cigar, repair.aln_start
+        indel_windows = repair.windows
+
+    parsed = parse_cigar(cigar_str)
+    rightclip_n = parsed.rightclip_n
+    total_m = parsed.total_m
+    total_d = parsed.total_d
+    # Introns already written as N by a splice-aware aligner; without them the
+    # 3' end and the walk start would land upstream by the intron length.
+    total_n = _sum_n_ops(cigar_str)
+
     translocation = 1 if blast_chrm_hit else 0
 
     if rightclip_n == 0:
-        return _compute_no_clip(
+        result = _compute_no_clip(
             cigar_str=cigar_str,
             query_seq=query_seq,
             aln_start=aln_start,
@@ -213,6 +243,13 @@ def compute_correction(
             pattern=pattern,
             count_pattern=count_pattern,
             introns=introns,
+        )
+        return CorrectionResult(
+            kind=result.kind,
+            new_cigar=result.new_cigar,
+            tags=result.tags,
+            new_aln_start=aln_start,
+            indel_windows=indel_windows,
         )
 
     # With right-clip: walk correct
@@ -265,6 +302,8 @@ def compute_correction(
         kind=ReadKind.CORRECTED,
         new_cigar=final_cigar,
         tags=build_tags(values),
+        new_aln_start=aln_start,
+        indel_windows=indel_windows,
     )
 
 
@@ -403,6 +442,47 @@ def _preserve_blast_outputs(
         )
 
 
+#: Columns of ``<sample>_indel_repair.tsv`` (``--repair-indel-pairs``).
+_REPAIR_HEADER = "\t".join(
+    (
+        "read",
+        "pos_mapped",
+        "cigar_mapped",
+        "pos_repaired",
+        "cigar_repaired",
+        "windows",
+        "kinds",
+        "mismatches_in_windows",
+    )
+)
+
+
+def _repair_row(
+    qname: str, pos_mapped: int, cigar_mapped: str, result: CorrectionResult
+) -> str:
+    """One line of the repair table.
+
+    ``cigar_repaired`` is the CIGAR written to the corrected BAM, i.e. after
+    the repair AND the usual step-09 changes (3' clip walk, intron D to N).
+    ``windows`` are the re-read stretches as ``start-end`` (1-based reference
+    positions), ``kinds`` says ``pair`` or ``start`` for each, and
+    ``mismatches_in_windows`` lists the mismatches of the new reading.
+    """
+    windows = result.indel_windows
+    return "\t".join(
+        (
+            qname,
+            str(pos_mapped),
+            cigar_mapped,
+            str(result.new_aln_start),
+            result.new_cigar,
+            ";".join(f"{w.ref_start}-{w.ref_end}" for w in windows),
+            ";".join(w.kind for w in windows),
+            ";".join(m for w in windows for m in w.mismatches),
+        )
+    )
+
+
 def tail_correct_sample(
     *,
     input_sam_path: Path,
@@ -415,12 +495,18 @@ def tail_correct_sample(
     chrm_db: Path | None,
     cdna_db: Path | None,
     introns: list[Intron],
+    repair_indels: bool = False,
 ) -> SampleStats:
     """Process one sample's mapped_only SAM into corrected + chimeric BAMs.
 
     Mirrors the per-sample body of ``legacy/09_tail_correct.sh@v1.2.1:246-478``.
     Single-threaded — per-read parallelism deferred until the differential
     test passes and the benchmark shows it's needed.
+
+    With ``repair_indels`` the indel-pair repair runs on every read that is
+    not set aside as chimeric, and ``<sample>_indel_repair.tsv`` lists the
+    repaired reads (one row per read; written also when it has no row, so
+    its presence says the option was on).
     """
     rpi_name = input_sam_path.parent.name
     prefix = f"{rpi_name}_"
@@ -431,6 +517,8 @@ def tail_correct_sample(
     corrected_sort = output_dir / f"{prefix}corrected.sort.bam"
     chimeric_sam = output_dir / f"{prefix}chimeric_rightclip.sam"
     chimeric_sort = output_dir / f"{prefix}chimeric_rightclip.sort.bam"
+    repair_table = output_dir / f"{prefix}indel_repair.tsv"
+    repair_rows: list[str] = []
 
     # BLAST pre-pass
     with tempfile.TemporaryDirectory() as tmp_str:
@@ -479,6 +567,7 @@ def tail_correct_sample(
                     introns=introns,
                     blast_chrm_hit=idx in chrm_hits,
                     blast_cdna_hit=idx in cdna_hits,
+                    repair_indels=repair_indels,
                 )
 
                 if result.kind == ReadKind.CHIMERIC:
@@ -486,6 +575,17 @@ def tail_correct_sample(
                     fchim.write(read)
                     chimeric_count += 1
                 else:
+                    if result.indel_windows:
+                        repair_rows.append(
+                            _repair_row(
+                                read.query_name or "",
+                                read.reference_start + 1,
+                                read.cigarstring,
+                                result,
+                            )
+                        )
+                        if result.new_aln_start is not None:
+                            read.reference_start = result.new_aln_start - 1
                     if result.new_cigar != read.cigarstring:
                         read.cigarstring = result.new_cigar
                     read.set_tags(result.tags)
@@ -502,11 +602,22 @@ def tail_correct_sample(
         pysam.sort("-o", str(chimeric_sort), str(chimeric_sam))
         pysam.index(str(chimeric_sort))
 
+    if repair_indels:
+        with repair_table.open("w") as fh:
+            fh.write(_REPAIR_HEADER + "\n")
+            for row in repair_rows:
+                fh.write(row + "\n")
+    else:
+        # a table left by an earlier run with the option on would describe
+        # alignments that are no longer in this folder
+        repair_table.unlink(missing_ok=True)
+
     return SampleStats(
         total_reads=total,
         corrected_reads=corrected_count,
         chimeric_reads=chimeric_count,
         blast_queries=len(blast_queries),
+        repaired_reads=len(repair_rows),
     )
 
 
@@ -560,6 +671,7 @@ def tail_correct_directory(
     cdna_db: Path | None,
     variants_dir: Path | None,
     introns_spec: str,
+    repair_indels: bool = False,
 ) -> None:
     """Iterate all barcode/rpi samples in ``input_dir`` and correct each.
 
@@ -583,6 +695,21 @@ def tail_correct_directory(
         _LOG.info("    Intron annotations loaded: %d intron(s)", len(introns))
 
     _log_blast_status(chrm_db, cdna_db, clip_thresh)
+    if repair_indels:
+        _LOG.info(
+            "    Indel-pair repair is ON: insertion + deletion pairs explained "
+            "by editing%s alone are re-read without gaps",
+            f" and {count_pattern[:1]}-to-{count_pattern[1:2]} conversion"
+            if len(count_pattern) >= 2
+            else "",
+        )
+        if len(count_pattern) < 2:
+            _LOG.warning(
+                "    WARNING: --repair-indel-pairs without --count-pattern: only "
+                "listed editing sites can explain a mismatch, so hardly any "
+                "read will be repaired. The option is meant for 4sU runs "
+                "(--count-pattern TC)."
+            )
     if len(ref_seqs) > 1 and (introns or var_file is not None or variants_dir is not None):
         _LOG.info(
             "    Note: editing sites and introns are matched by position only, "
@@ -643,7 +770,13 @@ def tail_correct_directory(
                 chrm_db=chrm_db,
                 cdna_db=cdna_db,
                 introns=introns,
+                repair_indels=repair_indels,
             )
+            if repair_indels:
+                _LOG.info(
+                    "    indel-pair repair: %d read(s) repaired",
+                    stats.repaired_reads,
+                )
             _LOG.info(
                 "    %d reads → %d corrected, %d chimeric (BLAST queries: %d)",
                 stats.total_reads,
@@ -726,6 +859,15 @@ def main(argv: list[str] | None = None) -> int:
         "--introns", default="", help="Intron spec (shorthand, BED, or GFF3)"
     )
     parser.add_argument(
+        "--repair-indel-pairs",
+        action="store_true",
+        help=(
+            "Re-read insertion + deletion pairs that a conversion next to an "
+            "editing site makes at the mapping step (for 4sU runs, with "
+            "--count-pattern TC). Off by default."
+        ),
+    )
+    parser.add_argument(
         "--threads",
         type=int,
         default=1,
@@ -754,6 +896,7 @@ def main(argv: list[str] | None = None) -> int:
         cdna_db=args.blast_db2,
         variants_dir=args.variants_dir,
         introns_spec=args.introns,
+        repair_indels=args.repair_indel_pairs,
     )
     return 0
 

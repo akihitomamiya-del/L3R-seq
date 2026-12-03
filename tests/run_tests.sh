@@ -18,7 +18,7 @@
 #                           splice=4, blast=5, viewer=6, plots=7, counting=8,
 #                           shell=9, dispatcher=dispatcher
 #
-# Timing reference (measured at 199 checks; 247 now, all steps 01-10):
+# Timing reference (measured at 199 checks; 250 now, all steps 01-10):
 #
 #   Codespaces 4-core (AMD EPYC 7763, 4 vCPU / 32 GB RAM):
 #     Full run:  ~90s
@@ -1361,6 +1361,38 @@ if [ -f "$SLAM_OUT/10_csv/slam_slam_RPI_5_quality_report.txt" ]; then
     pass "SLAM quality report exists"
 else
     fail "SLAM quality report missing"
+fi
+
+# --repair-indel-pairs reaches step 09 through the dispatcher. The synthetic
+# reads carry no insertion + deletion pair, so the counts must not move; the
+# repair itself is tested in tests/python/test_indel_pairs.py.
+SLAM_RI_OUT="$OUTPUT_DIR/pipeline_SLAM_repair"
+mkdir -p "$SLAM_RI_OUT"
+"$PIPELINE_DIR/L3Rseq" run \
+    --input "$SLAM_DATA" \
+    --outdir "$SLAM_RI_OUT" \
+    --ref "$REF" \
+    --method longread-umi \
+    --pattern CT \
+    --count-pattern TC \
+    --repair-indel-pairs \
+    --start-at 9 --stop-at 10 \
+    --threads 4 > "$OUTPUT_DIR/test4c.log" 2>&1
+SLAM_RI_DIR="$SLAM_RI_OUT/09_correct/slam/slam_RPI_5"
+if [ -f "$SLAM_RI_DIR/slam_RPI_5_indel_repair.tsv" ]; then
+    pass "SLAM --repair-indel-pairs: repair table written"
+else
+    fail "SLAM --repair-indel-pairs: repair table missing"
+fi
+if [ ! -e "$SLAM_OUT/09_correct/slam/slam_RPI_5/slam_RPI_5_indel_repair.tsv" ]; then
+    pass "SLAM without the option: no repair table"
+else
+    fail "SLAM without the option: repair table present"
+fi
+if diff -q <(grep -v '^@' "$SLAM_SAM") <(grep -v '^@' "$SLAM_RI_DIR/slam_RPI_5_corrected.sam") >/dev/null; then
+    pass "SLAM --repair-indel-pairs: reads without indel pairs unchanged"
+else
+    fail "SLAM --repair-indel-pairs: reads differ from the run without the option"
 fi
 
 echo "  ⏱ Test 3: $(( SECONDS - T_START ))s"

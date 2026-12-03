@@ -86,6 +86,7 @@ RUN_SCOPED_KEYS: tuple[str, ...] = (
     "rpi_fasta",
     "umi_method",
     "count_pattern",
+    "repair_indel_pairs",
     "introns",
     "umi_probe",
     "blast_db",

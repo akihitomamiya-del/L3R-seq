@@ -129,6 +129,17 @@ clip_thresh: 50
 # two lines left empty. Step 09 prints a warning whenever BLAST is off.
 blast_db:    ""   # chromosome DB (translocation detection)
 blast_db2:   ""   # cDNA DB (PCR chimera detection)
+# For runs with 4sU labelling (count_pattern: "TC") only. Where an editing site
+# neighbours a U, a molecule that is edited AND has that U converted reads like
+# the reference shifted by 1-2 bases; minimap2 then writes an insertion plus a
+# deletion instead of mismatches, so the edited sites read as unedited and the
+# conversion is lost (the more conversions a molecule has, the more often).
+# true = step 09 re-reads such pairs without gaps and keeps the new reading
+# when every mismatch in it is a count_pattern conversion or an editing site
+# of the step-08 list; the corrected BAM, the tags and the CSV then carry the
+# repaired alignment, and <sample>_indel_repair.tsv in 09_correct/ lists the
+# repaired reads. false = alignments as mapped. See docs/troubleshooting.md.
+repair_indel_pairs: false
 
 # ---------------------------------------------------------------------------
 # Step 11 — gene counting

@@ -50,10 +50,28 @@ OUTPUT_DIR = config["output_dir"]
 REF        = config["ref"]
 RPI_FASTA  = config["rpi_fasta"]
 
+def _on(key):
+    """True if the on/off option `key` is switched on.
+
+    A value from the configfile is a YAML boolean, but `--config key=false`
+    on the command line can arrive as the text "false", which Python counts
+    as true. Both are read here; anything else is an error.
+    """
+    value = config.get(key, False)
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in ("true", "yes", "on", "1"):
+        return True
+    if text in ("false", "no", "off", "0", "", "none"):
+        return False
+    raise ValueError(f"config key '{key}' must be true or false, not {value!r}")
+
+
 # When true, the DAG runs steps 1→7 then jumps directly to step 11 (gene counting),
 # skipping 8/9/10 entirely. count.py auto-detects 07_map/ when 09_correct/ is absent.
 # Useful for mapping + qPCR-style transcript counting without editing analysis.
-SKIP_CORRECT = bool(config.get("skip_correct", False))
+SKIP_CORRECT = _on("skip_correct")
 
 # Conda env name map — mirrors config.sh ENV_*.
 # Rule `conda:` directives use these names. Snakemake resolves them to
@@ -257,7 +275,7 @@ checkpoint demux:
         rpi_fasta=RPI_FASTA,
         er=config["demux_error_rate"],
         mo=config["demux_min_overlap"],
-        drop_ambiguous=1 if config.get("demux_drop_ambiguous", False) else 0,
+        drop_ambiguous=1 if _on("demux_drop_ambiguous") else 0,
     shell:
         _shell_preamble(ENVS["cutadapt"]) + r"""
         tmp_in=$(mktemp -d)
@@ -434,6 +452,7 @@ rule correct:
     params:
         pattern=config["pattern"],
         count_pattern=config.get("count_pattern", ""),
+        repair_indels=1 if _on("repair_indel_pairs") else 0,
         introns=config.get("introns", ""),
         clip_thresh=config["clip_thresh"],
         blast_db=config.get("blast_db", ""),
@@ -443,6 +462,7 @@ rule correct:
         _shell_preamble(ENVS["python"]) + r"""
         extra=""
         [ -n "{params.count_pattern}" ] && extra="$extra --count-pattern {params.count_pattern}"
+        [ "{params.repair_indels}" = 1 ] && extra="$extra --repair-indel-pairs"
         [ -n "{params.introns}"       ] && extra="$extra --introns {params.introns}"
         [ -n "{params.blast_db}"      ] && extra="$extra --blast-db {params.blast_db}"
         [ -n "{params.blast_db2}"     ] && extra="$extra --blast-db2 {params.blast_db2}"
