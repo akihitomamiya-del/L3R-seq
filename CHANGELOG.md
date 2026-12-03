@@ -4,6 +4,48 @@ All notable changes are documented here.
 
 ## [Unreleased]
 
+## [1.2.6] - 2026-12-03
+
+### Added
+- **Step 09: repair of insertion + deletion pairs made by 4sU conversions
+  next to editing sites** (`repair_indel_pairs: true`, `--repair-indel-pairs`;
+  off by default). Where an editing site has a U next to it, a molecule that
+  is edited at the site and has that U converted reads like the reference
+  shifted by one or two bases, and minimap2 writes an insertion plus a
+  deletion instead of mismatches. The edited sites then read as unedited or
+  deleted and the conversion is lost, more often the more conversions a
+  molecule carries, which looks like an effect of labelling on editing. With
+  the option, step 09 re-reads such a stretch without gaps and keeps the new
+  reading only if every mismatch in it is a `count_pattern` conversion or a
+  listed editing site (the sample's step-08 list plus the sites that at least
+  half of the samples of the run list). Two forms: a pair inside the read,
+  and one indel right after the read start. The corrected BAM, the tags and
+  the CSV carry the repaired alignment; `<sample>_indel_repair.tsv` lists the
+  repaired reads; the 3' end, tail and chimera calls do not change. For runs
+  with 4sU labelling only: keep such libraries in a run of their own. Outputs
+  of 4sU runs made with earlier versions: run steps 09 and 10 again. On the
+  PacBio data set in which the problem was found, 2,284 of 193,599 reads of
+  one gene were repaired (39 of 189,485 for the other); step 09 took 19.5 s
+  instead of 18.9 s. See `docs/troubleshooting.md`.
+- **`L3Rseq flag-bins` (Snakemake: `flag_bins: true`): marks for UMI bins
+  that are probably not molecules of their sample.** In libraries where a few
+  (long) molecules get hundreds of reads, such a molecule also turns up in
+  bins of 2-5 reads under other UMIs of the same sample (*copy*) or under the
+  same UMI in other samples (*carry-over*). The step writes tables to
+  `12_flags/` and changes nothing else: `bin_flags.tsv` (the marked bins with
+  the bin they derive from), `bin_flags_summary.tsv` (per sample),
+  `carryover_check.tsv` (does the carry-over rule hold in this run?) and
+  `library_check.tsv` (reads per bin by 3' end, and the share of the reads in
+  bins with 100 reads or more). The marks are a lower bound: only exact
+  copies are found, and copies of molecules that are common in every sample
+  cannot be told from separate molecules. Needs the longread-umi method.
+
+### Fixed
+- **Snakemake: an on/off option given as `--config key=false` was read as
+  true** (the text "false"). This held for `skip_correct` and
+  `demux_drop_ambiguous`; values in the config file were read correctly.
+  Anything other than true/false (yes/no, on/off, 1/0) is now an error.
+
 ## [1.2.5] - 2026-11-30
 
 ### Fixed
