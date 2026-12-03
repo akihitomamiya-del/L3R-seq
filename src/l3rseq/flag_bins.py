@@ -8,13 +8,16 @@ sample of a run folder,
 * ``04_umi/<barcode>/<sample>/umi_ref/umi_ref.fa``: the UMI sequence of every
   bin (longread-umi method),
 
-and writes three tables to ``<outdir>/12_flags/``:
+and writes four tables to ``<outdir>/12_flags/``:
 
 * ``bin_flags.tsv``: one row per mark (a bin can have both marks);
 * ``bin_flags_summary.tsv``: one row per sample;
 * ``carryover_check.tsv``: per barcode, how often bins that share a UMI
   across samples also share the 3' end, against shuffled partners. Read it
   before trusting the carry-over marks of a new kind of library.
+* ``library_check.tsv``: per barcode, how the reads are spread over the
+  molecules: reads per bin by 3' end (do long molecules get more reads?) and
+  the share of the reads in bins with 100 reads or more.
 
 Nothing else is written or changed: BAM, CSV and step-11 counts keep every
 bin. To leave marked bins out of an analysis, join ``bin_flags.tsv`` by
@@ -46,6 +49,7 @@ from l3rseq.bin_flags import (
     find_copies,
     find_umi_pairs,
     indel_signature,
+    library_check,
 )
 
 _LOG = logging.getLogger("l3rseq.flag_bins")
@@ -77,6 +81,18 @@ SUMMARY_HEADER = (
     "carryover",
     "bins_marked",
     "copy_test",
+)
+LIBRARY_HEADER = (
+    "barcode",
+    "reference",
+    "most_common_end3",
+    "end3_from_most_common",
+    "bins",
+    "reads",
+    "pct_of_reads",
+    "median_reads_per_bin",
+    "bins_100_reads_or_more",
+    "pct_of_reads_in_those",
 )
 CHECK_HEADER = (
     "barcode",
@@ -302,6 +318,28 @@ def flag_run(
             for barcode, label, n, same, shuffled in carryover_check(
                 pairs, end_tolerance=end_tolerance
             )
+        ),
+    )
+
+    _write(
+        out / "library_check.tsv",
+        LIBRARY_HEADER,
+        (
+            "\t".join(
+                (
+                    r.barcode,
+                    r.ref,
+                    str(r.most_common_end3),
+                    r.end_class,
+                    str(r.bins),
+                    str(r.reads),
+                    f"{100 * r.share_of_reads:.1f}",
+                    f"{r.median_reads_per_bin:g}",
+                    str(r.heavy_bins),
+                    f"{100 * r.share_of_reads_in_heavy_bins:.1f}",
+                )
+            )
+            for r in library_check(all_bins)
         ),
     )
 

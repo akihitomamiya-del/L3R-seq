@@ -20,7 +20,9 @@ calls these functions and writes the tables.
 
 from __future__ import annotations
 
+import math
 import re
+import statistics
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -41,6 +43,11 @@ COPY_READ_RATIO = 3.0
 READ_RATIO = 3.0
 #: Carry-over: the two 3' ends differ by at most this many bases.
 END_TOLERANCE = 2
+
+#: Library check: a bin with at least this many reads is "heavily read".
+HEAVY_READS = 100
+#: Library check: width of the 3'-end classes, in bases.
+END_CLASS_WIDTH = 100
 
 #: Read-ratio classes of the carry-over check table (partner reads / own
 #: reads), as (label, lower bound, upper bound); bounds are inclusive below.
@@ -322,4 +329,83 @@ def carryover_check(
                     _shuffled_agreement(group, end_tolerance),
                 )
             )
+    return rows
+
+
+@dataclass(frozen=True)
+class LibraryRow:
+    """One row of the library check (see :func:`library_check`).
+
+    ``end_class`` is ``"all"`` or the range of 3' ends relative to the most
+    common 3' end of the library, e.g. ``"+101 to +200"``.
+    """
+
+    barcode: str
+    ref: str
+    most_common_end3: int
+    end_class: str
+    bins: int
+    reads: int
+    share_of_reads: float
+    median_reads_per_bin: float
+    heavy_bins: int
+    share_of_reads_in_heavy_bins: float
+
+
+def library_check(
+    bins: Iterable[Bin],
+    *,
+    heavy_reads: int = HEAVY_READS,
+    class_width: int = END_CLASS_WIDTH,
+) -> list[LibraryRow]:
+    """How the reads of each library are spread over its molecules.
+
+    Per barcode and reference: one row for all bins, then one row per class
+    of 3' end (``class_width`` bases wide, counted from the most common 3'
+    end of the library). Each row gives the bins, their reads, the median
+    reads per bin, and the bins with at least ``heavy_reads`` reads with
+    their share of the reads.
+
+    What to look for: if the median reads per bin rises with the 3' end
+    (longer molecules), the library preparation favoured long products; a
+    large share of the reads in a few heavily read bins means sequencing
+    spent on few molecules, and those bins are the source of copies and
+    carry-over.
+    """
+    groups: dict[tuple[str, str], list[Bin]] = defaultdict(list)
+    for b in bins:
+        groups[(b.barcode, b.ref)].append(b)
+
+    def row(
+        barcode: str, ref: str, mode: int, label: str, members: list[Bin], total: int
+    ) -> LibraryRow:
+        reads = sum(b.reads for b in members)
+        heavy = [b for b in members if b.reads >= heavy_reads]
+        return LibraryRow(
+            barcode=barcode,
+            ref=ref,
+            most_common_end3=mode,
+            end_class=label,
+            bins=len(members),
+            reads=reads,
+            share_of_reads=reads / total if total else 0.0,
+            median_reads_per_bin=float(statistics.median(b.reads for b in members)),
+            heavy_bins=len(heavy),
+            share_of_reads_in_heavy_bins=sum(b.reads for b in heavy) / reads if reads else 0.0,
+        )
+
+    rows: list[LibraryRow] = []
+    for barcode, ref in sorted(groups):
+        members = groups[(barcode, ref)]
+        ends = Counter(b.end3 for b in members)
+        # most common 3' end; the smaller position decides between equals
+        mode = min(ends, key=lambda e: (-ends[e], e))
+        total = sum(b.reads for b in members)
+        rows.append(row(barcode, ref, mode, "all", members, total))
+        classes: dict[int, list[Bin]] = defaultdict(list)
+        for b in members:
+            classes[math.ceil((b.end3 - mode) / class_width)].append(b)
+        for k in sorted(classes):
+            low, high = (k - 1) * class_width + 1, k * class_width
+            rows.append(row(barcode, ref, mode, f"{low:+d} to {high:+d}", classes[k], total))
     return rows

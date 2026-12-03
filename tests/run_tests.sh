@@ -1120,7 +1120,7 @@ set +e
 _fb_rc=$?
 set -e
 check_exact "flag-bins: exit status / tables written" \
-    "$_fb_rc $(find "$_fb/12_flags" -maxdepth 1 -name '*.tsv' 2>/dev/null | wc -l | tr -d ' ')" "0 3"
+    "$_fb_rc $(find "$_fb/12_flags" -maxdepth 1 -name '*.tsv' 2>/dev/null | wc -l | tr -d ' ')" "0 4"
 check_exact "flag-bins: samples / samples whose bins all have a UMI sequence" \
     "$(awk -F'\t' 'NR>1{n++; if ($3>0 && $3==$4) u++} END{print n+0, u+0}' "$_fb/12_flags/bin_flags_summary.tsv" 2>/dev/null)" "4 4"
 check_exact "flag-bins: marks in the fixture / run folder left as it was" \

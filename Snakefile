@@ -554,6 +554,7 @@ rule flag_bins:
         flags=f"{OUTPUT_DIR}/12_flags/bin_flags.tsv",
         summary=f"{OUTPUT_DIR}/12_flags/bin_flags_summary.tsv",
         check=f"{OUTPUT_DIR}/12_flags/carryover_check.tsv",
+        library=f"{OUTPUT_DIR}/12_flags/library_check.tsv",
     shell:
         _shell_preamble(ENVS["python"]) + r"""
         PYTHONPATH={SRC_DIR} python -m l3rseq.flag_bins --input "{OUTPUT_DIR}"

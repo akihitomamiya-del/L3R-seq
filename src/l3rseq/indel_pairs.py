@@ -45,6 +45,8 @@ pysam, no files.
 from __future__ import annotations
 
 import re
+from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 _CIGAR_OP_RE = re.compile(r"(\d+)([MIDNSHP=X])")
@@ -57,6 +59,33 @@ MAX_DISTANCE = 15
 START_WINDOW = 15
 #: Largest number of mismatches accepted in a read-start window.
 START_MAX_MISMATCHES = 4
+#: An editing site belongs to the list of the run when at least this share of
+#: the samples that have a site list carry it.
+RUN_SITE_MIN_SHARE = 0.5
+
+
+def sites_of_the_run(
+    sample_lists: Iterable[frozenset[str]], min_share: float = RUN_SITE_MIN_SHARE
+) -> frozenset[str]:
+    """Editing sites that at least ``min_share`` of the samples list.
+
+    The repair accepts a C-to-U mismatch only at a listed editing site. The
+    list of a sample comes from that sample alone (step 08), so a sample with
+    few molecules lists few sites and its reads would not be repaired. The
+    sites shared by the samples of the run fill that gap; a site that only
+    one or two samples list (noise at the frequency threshold) is not shared.
+
+    Samples without any listed site are not counted. With fewer than two
+    samples that have a list there is nothing to share and the result is
+    empty.
+    """
+    lists = [sites for sites in sample_lists if sites]
+    if len(lists) < 2:
+        return frozenset()
+    count: Counter[str] = Counter()
+    for sites in lists:
+        count.update(sites)
+    return frozenset(site for site, n in count.items() if n >= min_share * len(lists))
 
 
 @dataclass(frozen=True)

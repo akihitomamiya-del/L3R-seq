@@ -17,6 +17,7 @@ from l3rseq.bin_flags import (
     find_copies,
     find_umi_pairs,
     indel_signature,
+    library_check,
 )
 from l3rseq.flag_bins import FlagBinsError, flag_run, main, parse_sam, parse_umi_fasta
 
@@ -457,3 +458,71 @@ class TestRunFolder:
         assert {r["flag"] for r in flags} == {"carryover"}
         assert main(["--input", str(tmp_path / "nothing")]) == 1
         assert "run step 09 first" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# library check
+# ---------------------------------------------------------------------------
+
+
+class TestLibraryCheck:
+    def _bins(self) -> list[Bin]:
+        bins = [_bin("s1", i, 4) for i in range(10)]  # mature end, 4 reads each
+        bins += [_bin("s2", 20 + i, 6, end3=MATURE - 1) for i in range(5)]
+        bins += [_bin("s1", 40, 300, end3=MATURE + 150), _bin("s1", 41, 2, end3=MATURE + 150)]
+        bins += [_bin("s1", 50, 100, end3=MATURE + 100)]
+        bins += [_bin("s1", 60, 8, end3=MATURE - 100)]
+        return bins
+
+    def test_rows(self) -> None:
+        rows = {r.end_class: r for r in library_check(self._bins())}
+        assert list(rows) == ["all", "-199 to -100", "-99 to +0", "+1 to +100", "+101 to +200"]
+        total = 10 * 4 + 5 * 6 + 302 + 100 + 8
+        everything = rows["all"]
+        assert (everything.barcode, everything.ref, everything.most_common_end3) == (
+            "barcode01", REF, MATURE,
+        )
+        assert (everything.bins, everything.reads, everything.heavy_bins) == (19, total, 2)
+        assert everything.median_reads_per_bin == 4
+        assert everything.share_of_reads == 1
+        assert everything.share_of_reads_in_heavy_bins == pytest.approx(400 / total)
+        mature = rows["-99 to +0"]
+        assert (mature.bins, mature.reads, mature.median_reads_per_bin) == (15, 70, 4)
+        assert mature.heavy_bins == 0
+        # a 3' end exactly 100 nt downstream belongs to the first class
+        assert (rows["+1 to +100"].bins, rows["+1 to +100"].heavy_bins) == (1, 1)
+        long = rows["+101 to +200"]
+        assert (long.bins, long.reads, long.median_reads_per_bin) == (2, 302, 151)
+        assert long.share_of_reads_in_heavy_bins == pytest.approx(300 / 302)
+        assert long.share_of_reads == pytest.approx(302 / total)
+        assert rows["-199 to -100"].bins == 1
+
+    def test_one_block_per_barcode(self) -> None:
+        bins = self._bins() + [_bin("s9", 1, 3, end3=500, barcode="barcode02")]
+        rows = library_check(bins)
+        assert [r.barcode for r in rows if r.end_class == "all"] == ["barcode01", "barcode02"]
+        other = [r for r in rows if r.barcode == "barcode02"]
+        assert [(r.end_class, r.most_common_end3, r.bins) for r in other] == [
+            ("all", 500, 1), ("-99 to +0", 500, 1),
+        ]
+
+    def test_limits_are_parameters(self) -> None:
+        table = library_check(self._bins(), heavy_reads=6, class_width=1000)
+        rows = {r.end_class: r for r in table}
+        assert list(rows) == ["all", "-999 to +0", "+1 to +1000"]
+        assert rows["all"].heavy_bins == 8
+
+    def test_no_bins(self) -> None:
+        assert library_check([]) == []
+
+
+def test_library_table_is_written(tmp_path: Path) -> None:
+    run = _run_folder(tmp_path)
+    flag_run(input_dir=run, output_dir=run)
+    table = _table(run / "12_flags" / "library_check.tsv")
+    everything = table[0]
+    assert (everything["end3_from_most_common"], everything["most_common_end3"]) == ("all", "700")
+    # 3 x 600 ordinary bins + 5 of sample 1 (the secondary record is no bin) + 2 of sample 2
+    assert everything["bins"] == "1807"
+    assert everything["bins_100_reads_or_more"] == "2"
+    assert {r["end3_from_most_common"] for r in table} >= {"-99 to +0", "+301 to +400"}
