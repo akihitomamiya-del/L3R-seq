@@ -142,6 +142,18 @@ blast_db2:   ""   # cDNA DB (PCR chimera detection)
 repair_indel_pairs: false
 
 # ---------------------------------------------------------------------------
+# After step 09 — marks for UMI bins that are probably not molecules of their
+# sample (optional; `L3Rseq flag-bins` does the same on a finished run)
+# ---------------------------------------------------------------------------
+# true = write 12_flags/bin_flags.tsv: bins that are a copy of a bin with far
+# more reads in the same sample (same molecule under another UMI), or carried
+# over from another sample (same UMI and 3' end as a bin with >= 3 times the
+# reads there). Marks only: BAM, CSV and step-11 counts keep every bin. Useful
+# for libraries in which a few molecules get hundreds of reads. Needs the
+# longread-umi method. See docs/troubleshooting.md.
+flag_bins: false
+
+# ---------------------------------------------------------------------------
 # Step 11 — gene counting
 # ---------------------------------------------------------------------------
 regions:      ""       # path to regions TSV (required to run step 11). "" = skip step 11

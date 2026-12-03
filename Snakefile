@@ -72,6 +72,9 @@ def _on(key):
 # skipping 8/9/10 entirely. count.py auto-detects 07_map/ when 09_correct/ is absent.
 # Useful for mapping + qPCR-style transcript counting without editing analysis.
 SKIP_CORRECT = _on("skip_correct")
+# When true, UMI bins that are copies or carry-over are marked after step 09
+# (tables in 12_flags/; no bin is removed).
+FLAG_BINS = _on("flag_bins")
 
 # Conda env name map — mirrors config.sh ENV_*.
 # Rule `conda:` directives use these names. Snakemake resolves them to
@@ -180,6 +183,8 @@ def all_targets(wildcards=None):
     targets = [] if SKIP_CORRECT else list(csv_outputs())
     if config.get("regions"):
         targets.append(f"{OUTPUT_DIR}/11_count/gene_counts_all.tsv")
+    if FLAG_BINS and not SKIP_CORRECT:
+        targets.append(f"{OUTPUT_DIR}/12_flags/bin_flags.tsv")
     return targets
 
 rule all:
@@ -536,3 +541,20 @@ rule count:
             $extra
         """
 
+# ---------------------------------------------------------------------------
+# Optional — marks for UMI bins that are copies or carry-over (flag_bins: true)
+# ---------------------------------------------------------------------------
+rule flag_bins:
+    # Run-wide: carry-over is searched among all samples of the run, and a
+    # copy is judged against the other samples of its barcode. Reads the
+    # step-09 SAM files and the UMI sequences of step 04; writes tables only.
+    input:
+        done=f"{OUTPUT_DIR}/09_correct/.done",
+    output:
+        flags=f"{OUTPUT_DIR}/12_flags/bin_flags.tsv",
+        summary=f"{OUTPUT_DIR}/12_flags/bin_flags_summary.tsv",
+        check=f"{OUTPUT_DIR}/12_flags/carryover_check.tsv",
+    shell:
+        _shell_preamble(ENVS["python"]) + r"""
+        PYTHONPATH={SRC_DIR} python -m l3rseq.flag_bins --input "{OUTPUT_DIR}"
+        """

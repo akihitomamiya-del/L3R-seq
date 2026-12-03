@@ -18,7 +18,7 @@
 #                           splice=4, blast=5, viewer=6, plots=7, counting=8,
 #                           shell=9, dispatcher=dispatcher
 #
-# Timing reference (measured at 199 checks; 250 now, all steps 01-10):
+# Timing reference (measured at 199 checks; 253 now, all steps 01-10):
 #
 #   Codespaces 4-core (AMD EPYC 7763, 4 vCPU / 32 GB RAM):
 #     Full run:  ~90s
@@ -1108,6 +1108,24 @@ check_exact "Step 05: a racon that writes nothing: sequences / files in the resu
     "$(grep -c '^>' "$_sp/shim_none_out/consensus_shim_none_out.fa" 2>/dev/null) $(find "$_sp/shim_none_out" -maxdepth 1 -type f | wc -l | tr -d ' ')" \
     "0 1"
 rm -rf "$_sp"
+
+# flag-bins on the finished run (dispatcher -> src/l3rseq/flag_bins.py). The
+# fixture is too small for a copy test (reported as such) and has no bin that
+# shares a UMI with a much larger bin of another sample; the rules themselves
+# are tested in tests/python/test_bin_flags.py.
+_fb="$OUTPUT_DIR/pipeline_CT_flags"
+rm -rf "$_fb"
+set +e
+"$PIPELINE_DIR/L3Rseq" flag-bins --input "$OUT" --outdir "$_fb" > "$OUTPUT_DIR/test2_flag_bins.log" 2>&1
+_fb_rc=$?
+set -e
+check_exact "flag-bins: exit status / tables written" \
+    "$_fb_rc $(find "$_fb/12_flags" -maxdepth 1 -name '*.tsv' 2>/dev/null | wc -l | tr -d ' ')" "0 3"
+check_exact "flag-bins: samples / samples whose bins all have a UMI sequence" \
+    "$(awk -F'\t' 'NR>1{n++; if ($3>0 && $3==$4) u++} END{print n+0, u+0}' "$_fb/12_flags/bin_flags_summary.tsv" 2>/dev/null)" "4 4"
+check_exact "flag-bins: marks in the fixture / run folder left as it was" \
+    "$(( $(wc -l < "$_fb/12_flags/bin_flags.tsv" 2>/dev/null || echo 0) - 1 )) $([ -e "$OUT/12_flags" ] && echo changed || echo untouched)" \
+    "0 untouched"
 echo "  ⏱ Test 2: $(( SECONDS - T_START ))s"
 echo ""
 fi  # should_run 2
