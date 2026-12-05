@@ -9,9 +9,10 @@
 #      (bayes-env/conda-linux-64.lock) or a fresh solve;
 #   2. NumPyro NUTS on the CPU (float64);
 #   3. the same on the GPU, if the container has one (skipped otherwise);
-#   4. PyMC with the nutpie sampler;
-#   5. CmdStanPy: compile and run a small Stan program;
-#   6. ArviZ reads the results.
+#   4. BlackJAX NUTS with window adaptation on the CPU (float64);
+#   5. PyMC with the nutpie sampler;
+#   6. CmdStanPy: compile and run a small Stan program;
+#   7. ArviZ reads the results.
 # Exit status 0 = nothing failed (a skipped GPU check does not count).
 set -uo pipefail
 
@@ -87,6 +88,47 @@ good = rhat < 1.05 and abs(mu - 3.0) < 0.5 and abs(sigma - 2.0) < 0.5
 print(f"RESULT {'pass' if good else 'fail'} on {platform}: mu={mu:.2f} sigma={sigma:.2f} r_hat={rhat:.3f}")
 PY
 
+cat > "$WORK/blackjax_check.py" <<'PY'
+"""Tiny BlackJAX NUTS fit (window adaptation, then 4 chains); prints one RESULT line."""
+import jax
+
+jax.config.update("jax_enable_x64", True)
+import blackjax
+import jax.numpy as jnp
+import jax.scipy.stats as st
+from numpyro.diagnostics import gelman_rubin
+
+print(f"blackjax {blackjax.__version__}, devices {jax.devices()}")
+y = 3.0 + 2.0 * jax.random.normal(jax.random.PRNGKey(0), (400,))
+
+
+def logdensity(p):
+    sigma = jnp.exp(p["log_sigma"])  # + log_sigma below: Jacobian of exp
+    return (st.norm.logpdf(p["mu"], 0.0, 10.0) + st.norm.logpdf(sigma, 0.0, 5.0)
+            + p["log_sigma"] + st.norm.logpdf(y, p["mu"], sigma).sum())
+
+
+init = {"mu": jnp.asarray(0.0), "log_sigma": jnp.asarray(0.0)}
+warmup = blackjax.window_adaptation(blackjax.nuts, logdensity)
+(state, params), _ = warmup.run(jax.random.PRNGKey(1), init, num_steps=300)
+nuts = blackjax.nuts(logdensity, **params)
+
+
+def chain(key):
+    def one(s, k):
+        s, _ = nuts.step(k, s)
+        return s, s.position
+    _, pos = jax.lax.scan(one, state, jax.random.split(key, 300))
+    return pos
+
+
+draws = jax.vmap(chain)(jax.random.split(jax.random.PRNGKey(2), 4))
+rhat = float(gelman_rubin(draws["mu"]))
+mu, sigma = float(draws["mu"].mean()), float(jnp.exp(draws["log_sigma"]).mean())
+good = rhat < 1.05 and abs(mu - 3.0) < 0.5 and abs(sigma - 2.0) < 0.5
+print(f"RESULT {'pass' if good else 'fail'} blackjax nuts: mu={mu:.2f} sigma={sigma:.2f} r_hat={rhat:.3f}")
+PY
+
 cat > "$WORK/pymc_check.py" <<'PY'
 """PyMC + nutpie, then ArviZ on the result; prints RESULT lines."""
 import numpy as np
@@ -147,7 +189,7 @@ run_check() {    # <title> <env assignments or ""> <script> [args...]
     # shellcheck disable=SC2086  # $envs is a list of VAR=value words
     out=$(env $envs /opt/miniforge/bin/conda run --no-capture-output -n bayes python "$script" "$@" 2>&1)
     local rc=$?
-    echo "$out" | grep -vE '^RESULT ' | grep -E '^(jax|pymc|cmdstanpy) ' | sed 's/^/  /'
+    echo "$out" | grep -vE '^RESULT ' | grep -E '^(jax|blackjax|pymc|cmdstanpy) ' | sed 's/^/  /'
     local results
     results=$(echo "$out" | grep '^RESULT ')
     if [ -z "$results" ]; then
@@ -174,6 +216,7 @@ else
     echo "== NumPyro NUTS, GPU =="
     skip "no GPU in this container (nvidia-smi missing or failing); JAX runs on the CPU"
 fi
+run_check "BlackJAX NUTS, CPU" "JAX_PLATFORMS=cpu" "$WORK/blackjax_check.py"
 run_check "PyMC + nutpie, ArviZ" "" "$WORK/pymc_check.py"
 run_check "CmdStanPy" "" "$WORK/stan_check.py" "$WORK"
 

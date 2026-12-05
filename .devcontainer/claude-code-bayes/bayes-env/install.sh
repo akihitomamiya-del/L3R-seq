@@ -9,7 +9,9 @@
 # NumPyro/JAX for vectorised NUTS (CPU, or GPU when the container has one:
 # see hostRequirements in devcontainer.json), PyMC + nutpie, CmdStanPy +
 # CmdStan to run Stan programs (e.g. brms::make_stancode() output) as
-# cross-checks against R analyses, ArviZ for diagnostics.
+# cross-checks against R analyses, ArviZ for diagnostics, BlackJAX for
+# samplers in which all chains take the same number of steps (ChEES-HMC,
+# MEADS: many chains on the GPU; added 2026-12 for batches of refits).
 #
 # The env is built to be the SAME on every rebuild. Before this file existed
 # the env was solved from lower bounds only ("jax>=0.4.30", ...), so each
@@ -57,12 +59,13 @@ PINS=(
     pandas=3.1.1
     scipy=1.18.1
     matplotlib=3.11.2
+    blackjax=1.7.1
 )
 # What the env was solved from before the pins (last resort only).
 LOOSE=(
     python=3.12 'jax>=0.4.30' 'numpyro>=0.15' 'pymc>=5.16' 'nutpie>=0.13'
     'cmdstanpy>=1.2' 'cmdstan>=2.35' 'arviz>=0.19' 'pandas>=2' 'scipy>=1.13'
-    'matplotlib>=3.8'
+    'matplotlib>=3.8' 'blackjax>=1.2'
 )
 
 # amd64 gets the CUDA build of jaxlib (conda-forge builds include sm_120,

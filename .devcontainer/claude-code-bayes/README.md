@@ -2,7 +2,7 @@
 
 `L3Rseq Pipeline (Claude Code + Bayes)` is the Claude Code Sandbox container
 (`../claude-code/`) plus a `bayes` conda env for Bayesian modelling
-(NumPyro/JAX, PyMC + nutpie, CmdStanPy + CmdStan, ArviZ). It is analysis
+(NumPyro/JAX, BlackJAX, PyMC + nutpie, CmdStanPy + CmdStan, ArviZ). It is analysis
 tooling: the L3Rseq pipeline does not use it, and it is not in the published
 pipeline image.
 
@@ -29,7 +29,8 @@ because a container was rebuilt.
 - **`bayes` env.** Built from `bayes-env/conda-linux-64.lock`, the exact
   package files of the env as it was on 27 November 2026 (jax 0.12.0.1 with
   the CUDA 12.9 jaxlib, numpyro 0.22.0, pymc 6.4.0, nutpie 0.16.11,
-  cmdstan 2.39.0, arviz 1.3.0, numpy 2.5.5, pandas 3.1.1, scipy 1.18.1).
+  cmdstan 2.39.0, arviz 1.3.0, numpy 2.5.5, pandas 3.1.1, scipy 1.18.1;
+  blackjax 1.7.1 added on 1 December 2026 without changing any of them).
   Before the lock existed the env was solved from lower bounds at every
   rebuild and moved with conda-forge.
 - **Pipeline tools.** `L3RSEQ_IMAGE_TAG` selects the release of
@@ -49,8 +50,8 @@ bash .devcontainer/claude-code-bayes/check-bayes-env.sh
 ```
 
 It takes under a minute and reports whether the env matches the lock, then
-runs a small fit with NumPyro (CPU, and GPU if there is one), PyMC + nutpie
-and CmdStan. A missing GPU is reported as skipped, not as a failure; if you
+runs a small fit with NumPyro (CPU, and GPU if there is one), BlackJAX (CPU),
+PyMC + nutpie and CmdStan. A missing GPU is reported as skipped, not as a failure; if you
 expected one, check `nvidia-smi` on the host and
 `docker info | grep -i nvidia`.
 
