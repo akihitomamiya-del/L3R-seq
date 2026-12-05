@@ -284,27 +284,46 @@ rebuild once more.
 
 **3. Firewall initialized successfully:**
 ```bash
-cat /run/firewall/status
-# → ok
+sh /usr/local/bin/firewall-warning.sh
+# → (no output)
 ```
-If `failed`: init-firewall.sh failed *closed*, so egress is BLOCKED (not open) —
-the network may not work until you retry. A red banner also appears at the top
-of every new shell. Retry: `sudo /usr/local/bin/start-firewall.sh` and read
-`/run/firewall/init.log`.
+No output means the firewall was set up in this start of the container.
+`cat /run/firewall/status` alone is not enough: `/run` is not cleared when the
+container restarts, but the firewall rules are. After a start that skipped
+`postStartCommand` (`docker start`, or a tool that does not run the lifecycle
+commands) the file can still say `ok` from the earlier start while nothing is
+filtered. It counts only together with `/run/firewall/start-id`, which records
+the start of the container it was written in.
 
-**4. Firewall warning banner is wired up** (only visible when the firewall
-fails). The status file `/run/firewall/status` is root-owned under `/run`, and
-the restricted sudo no longer permits `sudo tee`, so the unprivileged `vscode`
-user can neither forge nor suppress it — a misbehaving agent cannot silence its
-own firewall-failure banner. The banner appears automatically in every new
-shell whenever a real init failure writes `failed`:
+If it reports that the firewall has not run since the container started, egress
+is NOT restricted: run `sudo /usr/local/bin/start-firewall.sh` (opening the
+folder in the container from VS Code also runs it for a new start).
+If it reports `failed`: init-firewall.sh failed *closed*, so egress is BLOCKED
+(not open) — the network may not work until you retry. Retry:
+`sudo /usr/local/bin/start-firewall.sh` and read `/run/firewall/init.log`.
+
+**4. Firewall warning banner is wired up** (only visible when the firewall is
+not up). The status files under `/run/firewall` are root-owned, and the
+restricted sudo no longer permits `sudo tee`, so the unprivileged `vscode` user
+cannot forge them. (It could still delete the banner line from its own
+`~/.zshrc`: the banner reports failures honestly, it is not a lock against a
+misbehaving agent; the firewall rules are.) The banner appears in every new
+shell when the firewall has not run in this start of the container:
+```
+#   ⚠  WARNING: Network firewall has not run since this container started.
+#      Egress is NOT restricted.
+#      Start: sudo /usr/local/bin/start-firewall.sh
+```
+or when it failed in this start:
 ```
 #   ⚠  WARNING: Network firewall failed to initialize.
 #      Egress is BLOCKED (firewall failed closed) — network may not work.
 #      Retry: sudo /usr/local/bin/start-firewall.sh
 ```
-To exercise it deliberately you must write the status as root, e.g. from the
-host: `docker exec -u 0 <ctr> sh -c 'echo failed > /run/firewall/status'`.
+To exercise the second deliberately you must write the status as root, e.g.
+from the host: `docker exec -u 0 <ctr> sh -c 'echo failed > /run/firewall/status'`;
+the first appears after `docker restart <ctr>` (until the firewall is started
+again).
 
 **5. `postCreateCommand` uses `&&` throughout** (no silent failures between
 steps):

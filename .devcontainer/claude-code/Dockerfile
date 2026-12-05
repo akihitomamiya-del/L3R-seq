@@ -79,9 +79,10 @@ RUN mkdir -p /home/vscode/.claude /home/vscode/.codex /home/vscode/.gemini /usr/
 # visudo -c: a broken sudoers file would stop the firewall from starting.
 COPY .devcontainer/claude-code/init-firewall.sh .devcontainer/claude-code/start-firewall.sh .devcontainer/claude-code/firewall-warning.sh .devcontainer/claude-code/fix-runs-perms.sh /usr/local/bin/
 COPY .devcontainer/claude-code/egress-denied.sh /usr/local/bin/egress-denied
+COPY .devcontainer/claude-code/container-start-id.sh /usr/local/bin/container-start-id
 COPY .devcontainer/claude-code/egress-proxy-start.sh /usr/local/sbin/egress-proxy-start
 COPY .devcontainer/claude-code/egress-proxy.conf .devcontainer/claude-code/egress-allow.txt /etc/egress-proxy/
-RUN chmod 0755 /usr/local/bin/init-firewall.sh /usr/local/bin/start-firewall.sh /usr/local/bin/firewall-warning.sh /usr/local/bin/fix-runs-perms.sh /usr/local/bin/egress-denied /usr/local/sbin/egress-proxy-start && \
+RUN chmod 0755 /usr/local/bin/init-firewall.sh /usr/local/bin/start-firewall.sh /usr/local/bin/firewall-warning.sh /usr/local/bin/fix-runs-perms.sh /usr/local/bin/egress-denied /usr/local/bin/container-start-id /usr/local/sbin/egress-proxy-start && \
     chmod 0755 /etc/egress-proxy && chmod 0644 /etc/egress-proxy/* && \
     rm -f /etc/sudoers.d/vscode && \
     echo 'vscode ALL=(root) NOPASSWD: /usr/local/bin/start-firewall.sh "", /usr/local/bin/fix-runs-perms.sh ""' > /etc/sudoers.d/vscode-firewall && \

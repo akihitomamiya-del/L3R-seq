@@ -95,8 +95,12 @@ coding agents. Both run inside the container, behind the same firewall:
   start-firewall.sh` refuses to run while the firewall is up (marker chain
   `FW_READY`; a re-run used to open egress for seconds while the rules were
   rebuilt); sudo allows both helper scripts only without arguments; DNS only
-  to the resolvers in `/etc/resolv.conf`; IPv6 closed except loopback; a
-  missing status file gives a red "has not run" banner. Re-initialise
+  to the resolvers in `/etc/resolv.conf`; IPv6 closed except loopback; red
+  "has not run" banner when the firewall was not set up in the current start
+  of the container (`/run` survives a restart, the rules do not, so
+  `/run/firewall/status` counts only with a matching `start-id`): check with
+  `sh /usr/local/bin/firewall-warning.sh` (no output = up), not with
+  `cat /run/firewall/status`. Re-initialise
   deliberately only as root from the host:
   `docker exec -u 0 <ctr> /usr/local/bin/init-firewall.sh`. Outbound SSH
   only to the address allowlist (GitHub): VS Code forwards the user's SSH

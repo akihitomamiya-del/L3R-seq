@@ -6,7 +6,8 @@ name: Dev container sandbox
 #
 # Job "lifecycle" then runs the claude-code configuration the way a rebuild
 # does (devcontainer CLI: Features, named volumes, postCreateCommand,
-# postStartCommand). Not covered (only a real rebuild shows them): the bayes
+# postStartCommand), restarts it without postStartCommand (the shell banner
+# must warn) and opens it again (the firewall must start). Not covered (only a real rebuild shows them): the bayes
 # Feature and GPU, VS Code extensions installing and signing in, logins with
 # real accounts.
 on:
@@ -159,6 +160,7 @@ jobs:
           mustfail v sh -c 'echo www.wikipedia.org >> /etc/egress-proxy/egress-allow.txt'
           mustfail v sh -c 'echo x > /run/egress-proxy/allow-map.conf'
           mustfail v sh -c 'echo ok > /run/firewall/status'
+          mustfail v sh -c 'echo x > /run/firewall/start-id'
           statuses
           ok https://chatgpt.com/
 
@@ -186,15 +188,32 @@ jobs:
           ok https://chatgpt.com/
           v kill "$victim"
 
-      - name: After a container restart the firewall is set up again
+      - name: After a container restart the firewall is set up again; the banner warns until then
         run: |
           source "$RUNNER_TEMP/h.sh"
           docker restart sb
+          # /run survives the restart, the rules do not: the old "ok" is still
+          # there, but it belongs to the earlier start, so the banner warns.
+          test "$(v cat /run/firewall/status)" = ok
+          v sh /usr/local/bin/firewall-warning.sh > banner.txt; cat banner.txt
+          grep -q 'has not run' banner.txt
           v sudo /usr/local/bin/start-firewall.sh
           statuses
           test "$(v cat /run/firewall/status)" = ok
           test "$(v cat /run/firewall/proxy-status)" = ok
+          test -z "$(v sh /usr/local/bin/firewall-warning.sh)"
           ok https://chatgpt.com/
+          deny https://example.com/
+          # Set up by root directly (the deliberate re-initialisation) after a
+          # restart: the banner warns until start-firewall.sh, which then only
+          # records that the firewall is up, has run.
+          docker restart sb
+          r /usr/local/bin/init-firewall.sh > /dev/null
+          v sh /usr/local/bin/firewall-warning.sh > banner.txt
+          grep -q 'has not run' banner.txt
+          out=$(v sudo /usr/local/bin/start-firewall.sh); echo "$out"
+          echo "$out" | grep -q "already active"
+          test -z "$(v sh /usr/local/bin/firewall-warning.sh)"
           deny https://example.com/
 
       - name: Agent CLIs, config folders, Codex settings, shell banner
@@ -256,6 +275,30 @@ jobs:
           docker volume ls --format '{{.Name}}' | tee vols.txt
           grep -q '^codex-config-' vols.txt
           grep -q '^antigravity-config-' vols.txt
+          test -z "$(x sh /usr/local/bin/firewall-warning.sh)"   # no banner
+
+      - name: A start without postStartCommand is shown; devcontainer up sets the firewall up again
+        run: |
+          set -euo pipefail
+          cfg=(--workspace-folder . --config .devcontainer/claude-code/devcontainer.json)
+          x() { npx --yes @devcontainers/cli@0 exec "${cfg[@]}" "$@"; }
+          c=$(docker ps -q --filter "label=devcontainer.local_folder=$PWD")
+          if [ "$(echo "$c" | wc -w)" -ne 1 ]; then
+            docker ps --format '{{.ID}} {{.Labels}}'; echo "FAIL: expected one dev container"; exit 1
+          fi
+          # Started the way `docker start` or a tool that skips the lifecycle
+          # commands would: no postStartCommand, so no firewall. The status
+          # file still says "ok" from the earlier start; the banner must warn.
+          docker restart "$c"
+          test "$(x cat /run/firewall/status)" = ok
+          x sh /usr/local/bin/firewall-warning.sh > banner.txt; cat banner.txt
+          grep -q 'has not run' banner.txt
+          # Opening it again (as VS Code does) runs postStartCommand for the new start.
+          npx --yes @devcontainers/cli@0 up "${cfg[@]}" > /dev/null
+          test "$(x cat /run/firewall/status)" = ok
+          test -z "$(x sh /usr/local/bin/firewall-warning.sh)"
+          x curl -sS -o /dev/null --max-time 20 https://chatgpt.com/
+          if x curl -sS -o /dev/null --max-time 10 https://example.com/ 2>/dev/null; then echo "FAIL: example.com reachable"; exit 1; fi
 
       - name: Diagnostics (on failure)
         if: failure()
