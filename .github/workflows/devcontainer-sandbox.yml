@@ -4,9 +4,11 @@ name: Dev container sandbox
 # a running container with the same capabilities as devcontainer.json. Nothing
 # else builds this image in CI, and it cannot be built inside the container.
 #
-# Not covered here (only a real rebuild shows them): the bayes Feature and GPU,
-# VS Code extensions installing and signing in, the named volumes,
-# postCreateCommand, and logins with real accounts.
+# Job "lifecycle" then runs the claude-code configuration the way a rebuild
+# does (devcontainer CLI: Features, named volumes, postCreateCommand,
+# postStartCommand). Not covered (only a real rebuild shows them): the bayes
+# Feature and GPU, VS Code extensions installing and signing in, logins with
+# real accounts.
 on:
   pull_request:
     paths:
@@ -202,3 +204,44 @@ jobs:
           d 'curl -v -o /dev/null --max-time 15 https://oauth2.googleapis.com/'
           d 'su -s /bin/sh vscode -c "curl -v -o /dev/null --max-time 15 https://chatgpt.com/"'
           d 'nginx -T -c /etc/egress-proxy/egress-proxy.conf'
+
+  lifecycle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Log in to ghcr.io
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: devcontainer up (claude-code configuration, as a rebuild does)
+        run: npx --yes @devcontainers/cli@0 up --workspace-folder . --config .devcontainer/claude-code/devcontainer.json
+
+      - name: Checks inside the container
+        run: |
+          set -euo pipefail
+          x() { npx --yes @devcontainers/cli@0 exec --workspace-folder . --config .devcontainer/claude-code/devcontainer.json "$@"; }
+          echo "firewall=$(x cat /run/firewall/status) proxy=$(x cat /run/firewall/proxy-status)"
+          test "$(x cat /run/firewall/status)" = ok
+          test "$(x cat /run/firewall/proxy-status)" = ok
+          x sh -c 'grep -q "^approval_policy = \"untrusted\"" ~/.codex/config.toml'   # seeded by postCreateCommand
+          x test -s /home/vscode/.claude/CLAUDE.md
+          x test -L /workspace/runs
+          x sh -c 'test -O ~/.codex && test -O ~/.gemini'
+          x curl -sS -o /dev/null --max-time 20 https://chatgpt.com/
+          if x curl -sS -o /dev/null --max-time 10 https://example.com/ 2>/dev/null; then echo "FAIL: example.com reachable"; exit 1; fi
+          out=$(x sh -c 'codex login status 2>&1' || true); echo "$out"
+          echo "$out" | grep -qi 'not logged in'
+          docker volume ls --format '{{.Name}}' | tee vols.txt
+          grep -q '^codex-config-' vols.txt
+          grep -q '^antigravity-config-' vols.txt
+
+      - name: Diagnostics (on failure)
+        if: failure()
+        run: |
+          c=$(docker ps -q | head -1)
+          docker exec -u 0 "$c" sh -c 'cat /run/firewall/init.log; cat /run/firewall/status /run/firewall/proxy-status; tail -30 /var/log/egress-proxy/error.log' || true
+          docker logs "$c" 2>&1 | tail -50 || true
