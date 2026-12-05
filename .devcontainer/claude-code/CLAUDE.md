@@ -27,9 +27,10 @@ container restarts.
 
 ## Container environment
 
-Sandboxed devcontainer with a network firewall: only GitHub, npm, and
-Anthropic APIs are reachable — `apt-get install`, `pip install`, and
-arbitrary `curl` will fail.
+Sandboxed devcontainer with a network firewall: only GitHub, npm,
+Anthropic APIs and the hosts in `.devcontainer/claude-code/egress-allow.txt`
+(OpenAI and Google for Codex and Antigravity, see below) are reachable —
+`apt-get install`, `pip install`, and arbitrary `curl` will fail.
 
 **Conda envs are pre-built and read-only** — activate before use:
 
@@ -51,6 +52,65 @@ is available (use `--no-sandbox`).
 **Auth**: browser login (`claude /login`) or host-injected
 `CLAUDE_CODE_OAUTH_TOKEN` (precedence: env var > credentials file >
 prompt). Verify with `claude -p "say pong"`. Setup: `docs/auth.md`.
+
+## Codex and Antigravity (same container)
+
+The `claude-code/` and `claude-code-bayes/` containers also carry two other
+coding agents. Both run inside the container, behind the same firewall:
+
+- **Codex** (OpenAI): CLI `codex` (npm `@openai/codex`, installed at build)
+  and the VS Code extension `openai.chatgpt`. Log in once with
+  `codex login --device-auth` (ChatGPT plan; enable device-code login in the
+  ChatGPT security settings first). Login + settings live in `~/.codex` (named
+  volume). `config.toml` is seeded from
+  `.devcontainer/claude-code/codex-config.toml` if missing:
+  `sandbox_mode = "danger-full-access"` because Codex's bubblewrap sandbox
+  cannot create namespaces in this unprivileged container (the container and
+  firewall are the boundary, as for Claude), no update check, no analytics,
+  and `[features] remote_plugin = false`: the plugins installed in the
+  ChatGPT account are not downloaded (they come from OpenAI file storage,
+  which the proxy refuses; user decision 2026-12-05). A `config.toml` seeded
+  earlier keeps its old settings: add such a line there by hand.
+  Without a sandbox Codex runs commands without asking except forced `rm`
+  (default approval policy; Codex 0.174 rejects `approval_policy =
+  "untrusted"` in config.toml and then refuses to start).
+- **Antigravity** (Google): the VS Code extension `Google.google-antigravity`;
+  its agent (`agy`) runs in the container. Sign in from its panel. Tokens and
+  the agent binary live in `~/.gemini` (named volume). The Antigravity IDE's
+  own dev-container mode was NOT chosen: it reportedly skips
+  `postStartCommand`, so the firewall would never start.
+- **Egress proxy** (`egress-proxy-start.sh`, run by `init-firewall.sh`):
+  OpenAI is behind Cloudflare and Google's API hosts rotate addresses, so the
+  firewall's resolve-once address list cannot hold them. Any HTTPS connection
+  to an address outside that list is redirected to a local nginx (user
+  `egress-proxy`) that reads the requested hostname from the TLS handshake
+  (no decryption), resolves it itself and connects only to hostnames in
+  `.devcontainer/claude-code/egress-allow.txt`. Keep that list short: hosts
+  through which anyone can store data are left out unless a tool cannot work
+  without them (`api.openai.com` is out; `storage.googleapis.com` is in only
+  because the Antigravity extension downloads its agent from it).
+  `egress-denied` lists refused hostnames. To allow one: add
+  it to the file and rebuild, or without a rebuild as root from the Docker
+  host (`docker exec -u 0 <ctr> ...`, steps in the script's header; an agent
+  in the container cannot do this). Status: `/run/firewall/proxy-status`
+  (yellow banner when it failed; the rest of the firewall is unaffected).
+- **Firewall rules that also changed with this** (all checked by the CI job
+  `devcontainer-sandbox.yml`, which builds the image): `sudo
+  start-firewall.sh` refuses to run while the firewall is up (marker chain
+  `FW_READY`; a re-run used to open egress for seconds while the rules were
+  rebuilt); sudo allows both helper scripts only without arguments; DNS only
+  to the resolvers in `/etc/resolv.conf`; IPv6 closed except loopback; red
+  "has not run" banner when the firewall was not set up in the current start
+  of the container (`/run` survives a restart, the rules do not, so
+  `/run/firewall/status` counts only with a matching `start-id`): check with
+  `sh /usr/local/bin/firewall-warning.sh` (no output = up), not with
+  `cat /run/firewall/status`. Re-initialise
+  deliberately only as root from the host:
+  `docker exec -u 0 <ctr> /usr/local/bin/init-firewall.sh`. Outbound SSH
+  only to the address allowlist (GitHub): VS Code forwards the user's SSH
+  agent into the container, and the Docker host's sshd is reachable on the
+  bridge, so open port 22 let any process log in to the host (user decision
+  2026-12-05: no ssh/scp from the container to other machines).
 
 ## Step 04 RPI parallelism
 
@@ -114,9 +174,17 @@ docker run --rm -v l3rseq-runs:/data -v "$PWD:/out" alpine \
 | Directory | Notes |
 |---|---|
 | `devcontainer.json` (root) | Default for Codespaces. Pre-built ghcr image. No Claude CLI. |
-| `claude-code/` | Builds Dockerfile. Adds Claude CLI, firewall, dev tooling. |
+| `claude-code/` | Builds Dockerfile. Adds Claude and Codex CLIs, the Codex and Antigravity extensions, firewall + egress proxy, dev tooling. |
 | `claude-code-bayes/` | Same as `claude-code/`, plus a `bayes` conda env (NumPyro/JAX, PyMC, CmdStan) installed from an exact package list, optional GPU pass-through, and a fixed pipeline image tag. Analysis only; see its README. |
 | `build/` | Builds Dockerfile. For testing local image changes. |
+
+The two `claude-code*` configs are shown in VS Code as "L3Rseq Pipeline (AI
+Agent Sandbox)" and "L3Rseq Pipeline (AI Agent Sandbox + Bayes)". Keep the
+folder names: the volumes (`~/.claude` with login and memory, `~/.codex`,
+`~/.gemini`, shell history) are named with `${devcontainerId}`, a hash of the
+workspace path and the config file path, so a renamed folder starts with
+empty volumes (the old ones stay on the host). The shown `name` is not in
+the hash.
 
 ## Docker image publishing
 

@@ -1,0 +1,67 @@
+# Hostnames reachable through the dev container's egress proxy (HTTPS only).
+#
+# How it works (egress-proxy-start.sh): traffic to GitHub's published address
+# ranges and to the addresses the firewall's own host lists had at container
+# start goes straight out. Any other HTTPS connection is redirected to a local
+# nginx that reads the hostname the client asks for in the TLS handshake (SNI;
+# nothing is decrypted) and connects only if that hostname is listed here. This
+# makes services behind Cloudflare (OpenAI) and Google's front ends reachable,
+# whose addresses change too often for an allowlist of addresses, without
+# opening whole address ranges.
+#
+# Keep this list SHORT. A shared host through which anyone can store data
+# (cloud storage, file-upload APIs, paste sites) lets a misled agent send your
+# files out with nothing but a URL, so such hosts are left out unless a tool
+# cannot work without them. A listed host is reachable by every process in
+# the container, not only by the tool it is listed for.
+#
+# One hostname per line: "name" = exactly that host, ".name" = the host and
+# all its subdomains. "#" starts a comment. The file is copied into the image:
+# a change needs a rebuild (or, without one, the root-only steps in
+# egress-proxy-start.sh, run from the Docker host). Hostnames that were
+# refused: run `egress-denied` in the container.
+
+# --- OpenAI Codex (CLI and VS Code extension), ChatGPT-plan login ----------
+auth.openai.com             # sign-in (device code) and token refresh
+chatgpt.com                 # model calls with a ChatGPT plan (/backend-api/codex)
+# api.openai.com            # only for API-key login (not used: ChatGPT plan);
+#                           # also accepts uploads with anyone's API key
+
+# --- Google Antigravity (VS Code extension; its agent runs in the container) -
+accounts.google.com         # sign-in
+oauth2.googleapis.com       # sign-in, token refresh
+www.googleapis.com          # sign-in (user info). NOTE: also hosts Google
+                            # Drive / Cloud Storage upload APIs (need a token)
+lh3.googleusercontent.com   # profile picture (blocking it once broke start-up)
+antigravity.google
+antigravity-unleash.goog    # feature flags
+cloudcode-pa.googleapis.com         # agent and models
+daily-cloudcode-pa.googleapis.com   # agent and models
+aicode.googleapis.com               # agent
+antigravity-cli-auto-updater-974169037036.us-central1.run.app   # agent (agy) version manifest
+storage.googleapis.com      # agent download: the manifest points to
+                            # storage.googleapis.com/antigravity-public/... (checked
+                            # by SHA-512). NOTE: this is Cloud Storage as a whole
+                            # (anyone's bucket; uploads need only a signed URL).
+                            # Once the agent is installed (~/.gemini/bin, on a
+                            # volume) the extension falls back to it when an
+                            # update download fails, as long as it meets the
+                            # extension's minimum agent version, so this line can
+                            # be removed after the first sign-in (re-add it when
+                            # an extension update needs a newer agent).
+edgedl.me.gvt1.com          # agent updates (Google's download server; read-only)
+# aiplatform.googleapis.com # Vertex AI (Google Cloud projects), not used with a
+#                           # personal Google account
+# Never add cloudflare-ech.com: a client using Encrypted Client Hello names
+# that instead of the real host, so allowing it would allow any such site.
+
+# --- Already allowed by address in init-firewall.sh; listed here too so they
+#     keep working when their addresses change after container start --------
+registry.npmjs.org
+api.anthropic.com
+marketplace.visualstudio.com
+vscode.blob.core.windows.net
+update.code.visualstudio.com
+.gallerycdn.vsassets.io     # extension downloads ({publisher}.gallerycdn...)
+.gallery.vsassets.io
+.vscode-cdn.net

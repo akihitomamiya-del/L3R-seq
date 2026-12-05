@@ -1,0 +1,33 @@
+# Codex (CLI and VS Code extension) settings for the L3Rseq dev container.
+# postCreateCommand copies this to ~/.codex/config.toml only if that file does
+# not exist yet; ~/.codex is a named volume, so your own edits (and the login
+# in ~/.codex/auth.json) survive rebuilds.
+
+# Codex's own command sandbox (bubblewrap) cannot create namespaces in this
+# unprivileged container, so commands would fail under it. Codex therefore
+# runs them without it; the container and its egress firewall are the
+# boundary, as for Claude Code.
+sandbox_mode = "danger-full-access"
+
+# approval_policy is left at Codex's default ("on-request"). Without a sandbox
+# that means: commands run without asking, except ones Codex flags as
+# dangerous (on Linux: forced rm), which it always asks about. Codex 0.174
+# rejects the stricter "untrusted" in config.toml. "never" would run
+# everything and refuse the flagged ones instead of asking.
+
+# No update check (rebuild the container to update Codex), no analytics and no
+# feedback uploads (their hosts are not in egress-allow.txt).
+check_for_update_on_startup = false
+
+[analytics]
+enabled = false
+
+[feedback]
+enabled = false
+
+# Plugins installed in your ChatGPT account (GitHub, Gmail, Google Drive, ...)
+# are not downloaded into Codex here. Codex would fetch them from OpenAI's file
+# storage (sdmntpr*.oaiusercontent.com), a storage host that egress-allow.txt
+# leaves out (see its header), so every start only logged refused downloads.
+[features]
+remote_plugin = false

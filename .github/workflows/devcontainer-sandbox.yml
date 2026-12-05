@@ -1,0 +1,310 @@
+name: Dev container sandbox
+# Builds the AI agent sandbox image (.devcontainer/claude-code/Dockerfile,
+# also used by claude-code-bayes/) and checks its firewall and egress proxy in
+# a running container with the same capabilities as devcontainer.json. Nothing
+# else builds this image in CI, and it cannot be built inside the container.
+#
+# Job "lifecycle" then runs the claude-code configuration the way a rebuild
+# does (devcontainer CLI: Features, named volumes, postCreateCommand,
+# postStartCommand), restarts it without postStartCommand (the shell banner
+# must warn) and opens it again (the firewall must start). Not covered (only a real rebuild shows them): the bayes
+# Feature and GPU, VS Code extensions installing and signing in, logins with
+# real accounts.
+on:
+  pull_request:
+    paths:
+      - '.devcontainer/claude-code/**'
+      - '.devcontainer/claude-code-bayes/**'
+      - '.github/workflows/devcontainer-sandbox.yml'
+  workflow_dispatch:
+
+jobs:
+  firewall:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Dev container configurations parse
+        run: |
+          for c in claude-code claude-code-bayes; do
+            npx --yes @devcontainers/cli@0 read-configuration --workspace-folder . \
+              --config ".devcontainer/$c/devcontainer.json" > /dev/null
+            echo "$c: ok"
+          done
+
+      - name: Log in to ghcr.io
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Build image (pipeline image tag as in claude-code-bayes/)
+        run: |
+          tag=$(grep -o '"L3RSEQ_IMAGE_TAG": "[^"]*"' .devcontainer/claude-code-bayes/devcontainer.json | cut -d'"' -f4)
+          echo "L3RSEQ_IMAGE_TAG=$tag"
+          docker build -f .devcontainer/claude-code/Dockerfile \
+            --build-arg L3RSEQ_IMAGE_TAG="$tag" --build-arg TZ=UTC -t sandbox:test .
+
+      - name: Test helpers
+        run: |
+          cat > "$RUNNER_TEMP/h.sh" <<'EOF'
+          set -euo pipefail
+          v() { docker exec -u vscode sb "$@"; }   # the vscode user: where the agents run
+          r() { docker exec -u 0 sb "$@"; }        # root: the container owner via docker exec
+          ok() { echo "expect reachable: $*"; v curl -sS -o /dev/null --connect-timeout 5 --max-time 20 "$@"; }
+          deny() {
+            echo "expect refused:   $*"
+            if v curl -sS -o /dev/null --connect-timeout 5 --max-time 10 "$@" 2>/dev/null; then
+              echo "FAIL: reachable: $*"; return 1
+            fi
+          }
+          mustfail() {   # (a bare `! cmd` would not stop a bash -e step)
+            if "$@"; then echo "FAIL: succeeded: $*"; return 1; fi
+          }
+          statuses() { echo "firewall=$(v cat /run/firewall/status) proxy=$(v cat /run/firewall/proxy-status)"; }
+          EOF
+
+      - name: Start container and firewall (as postStartCommand does)
+        run: |
+          source "$RUNNER_TEMP/h.sh"
+          docker run -d --name sb --cap-add=NET_ADMIN --cap-add=NET_RAW sandbox:test sleep infinity
+          v sudo /usr/local/bin/start-firewall.sh
+          r cat /run/firewall/init.log
+          statuses
+          test "$(v cat /run/firewall/status)" = ok
+          test "$(v cat /run/firewall/proxy-status)" = ok
+          r iptables -n -L FW_READY > /dev/null
+
+      - name: Allowed hosts are reachable
+        run: |
+          source "$RUNNER_TEMP/h.sh"
+          ok https://api.github.com/zen            # address allowlist (GitHub ranges)
+          ok https://registry.npmjs.org/           # address allowlist
+          ok https://api.anthropic.com/            # address allowlist
+          ok https://auth.openai.com/              # proxy (Cloudflare)
+          ok https://chatgpt.com/                  # proxy (Cloudflare)
+          ok https://oauth2.googleapis.com/        # proxy (Google front end)
+          ok https://cloudcode-pa.googleapis.com/  # proxy (Google front end)
+          ok https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json
+          ok https://storage.googleapis.com/       # agent download host
+
+      - name: Everything else is refused
+        run: |
+          source "$RUNNER_TEMP/h.sh"
+          deny https://example.com/
+          deny https://www.wikipedia.org/
+          deny https://pypi.org/
+          deny https://api.openai.com/v1/models          # left out on purpose (API-key only)
+          deny https://aiplatform.googleapis.com/        # left out on purpose
+          deny http://example.com/                       # port 80
+          deny https://chatgpt.com:8443/                 # allowed name, other port
+          deny https://1.1.1.1/                          # no hostname at all
+          # The requested NAME decides, not the address the client picked:
+          cf=$(v dig +short chatgpt.com | grep -E '^[0-9.]+$' | head -1)
+          ex=$(v dig +short example.com | grep -E '^[0-9.]+$' | head -1)
+          deny https://example.com/ --resolve "example.com:443:$cf"   # refused name to an allowed host's address
+          ok https://chatgpt.com/ --resolve "chatgpt.com:443:$ex"     # allowed name: nginx connects to the real host
+          v egress-denied | tee denied.txt
+          grep -q 'example.com' denied.txt
+          grep -q '(no name)' denied.txt
+
+      - name: SSH only to GitHub, never to the Docker host
+        run: |
+          source "$RUNNER_TEMP/h.sh"
+          # stand-in for the host's SSH server, on the Docker bridge address
+          gw=$(docker exec sb ip route | awk '$1=="default"{print $3; exit}')
+          sudo python3 -m http.server 22 --bind "$gw" > /dev/null 2>&1 &
+          sleep 2
+          timeout 5 bash -c "</dev/tcp/$gw/22" && echo "stand-in listening on $gw:22"
+          # IPv4 addresses on purpose: bash tries only the first address, and
+          # IPv6 is closed anyway, so a name could pass for the wrong reason.
+          gh4=$(v dig +short github.com A | grep -E '^[0-9.]+$' | head -1)
+          gl4=$(v dig +short gitlab.com A | grep -E '^[0-9.]+$' | head -1)
+          echo "github.com=$gh4 gitlab.com=$gl4 host=$gw"
+          v timeout 8 bash -c "</dev/tcp/$gh4/22"                  # GitHub: allowed
+          mustfail v timeout 8 bash -c "</dev/tcp/$gw/22"          # Docker host: refused
+          mustfail v timeout 8 bash -c "</dev/tcp/$gl4/22"         # any other server: refused
+          sudo pkill -f 'http.server 22' || true
+
+      - name: DNS only through the configured resolver; IPv6 closed
+        run: |
+          source "$RUNNER_TEMP/h.sh"
+          test -n "$(v dig +short +time=3 +tries=1 example.com)"
+          mustfail v dig +time=2 +tries=1 @1.1.1.1 example.com
+          mustfail v dig +time=2 +tries=1 @8.8.8.8 example.com
+          r ip6tables -S | tee ip6.txt
+          grep -q -- '-P OUTPUT DROP' ip6.txt
+
+      - name: Re-running the firewall is refused while it is up (no open window)
+        run: |
+          source "$RUNNER_TEMP/h.sh"
+          out=$(v sh -c 'sudo /usr/local/bin/start-firewall.sh & for i in $(seq 1 40); do curl -s -o /dev/null --max-time 1 https://example.com/ && echo LEAK443; curl -s -o /dev/null --max-time 1 http://example.com/ && echo LEAK80; sleep 0.1; done; wait' 2>&1)
+          echo "$out"
+          echo "$out" | grep -q "already active"
+          if echo "$out" | grep -q LEAK; then echo "FAIL: egress opened during a re-run"; exit 1; fi
+          r iptables -n -L FW_READY > /dev/null
+          statuses
+          ok https://chatgpt.com/
+
+      - name: The vscode user cannot change the firewall or the proxy
+        run: |
+          source "$RUNNER_TEMP/h.sh"
+          mustfail v sudo -n iptables -F
+          mustfail v sudo -n nginx -s stop
+          mustfail v sudo -n /usr/local/bin/start-firewall.sh --any-argument   # sudo allows no arguments
+          mustfail v sudo -n /usr/local/bin/init-firewall.sh
+          mustfail v sudo -n /usr/local/sbin/egress-proxy-start
+          mustfail v /usr/local/sbin/egress-proxy-start                        # refuses non-root
+          mustfail v kill "$(v cat /run/egress-proxy/nginx.pid)"
+          mustfail v sh -c 'echo www.wikipedia.org >> /etc/egress-proxy/egress-allow.txt'
+          mustfail v sh -c 'echo x > /run/egress-proxy/allow-map.conf'
+          mustfail v sh -c 'echo ok > /run/firewall/status'
+          mustfail v sh -c 'echo x > /run/firewall/start-id'
+          statuses
+          ok https://chatgpt.com/
+
+      - name: Root (container owner) can change the allowlist without a rebuild
+        run: |
+          source "$RUNNER_TEMP/h.sh"
+          r sh -c 'echo www.wikipedia.org >> /etc/egress-proxy/egress-allow.txt'
+          r /usr/local/sbin/egress-proxy-start
+          ok https://www.wikipedia.org/
+          r sed -i '/^www\.wikipedia\.org$/d' /etc/egress-proxy/egress-allow.txt
+          r /usr/local/sbin/egress-proxy-start
+          deny https://www.wikipedia.org/
+
+      - name: A stale nginx pid file never signals an unrelated process
+        run: |
+          source "$RUNNER_TEMP/h.sh"
+          mpid=$(r cat /run/egress-proxy/nginx.pid)
+          r kill "$mpid"
+          for i in $(seq 1 20); do r test -e "/proc/$mpid" || break; sleep 0.5; done
+          victim=$(v sh -c 'setsid sleep 600 > /dev/null 2>&1 < /dev/null & echo $!')
+          r sh -c "echo $victim > /run/egress-proxy/nginx.pid"
+          r /usr/local/sbin/egress-proxy-start
+          v kill -0 "$victim"
+          echo "unrelated process $victim survived"
+          ok https://chatgpt.com/
+          v kill "$victim"
+
+      - name: After a container restart the firewall is set up again; the banner warns until then
+        run: |
+          source "$RUNNER_TEMP/h.sh"
+          docker restart sb
+          # /run survives the restart, the rules do not: the old "ok" is still
+          # there, but it belongs to the earlier start, so the banner warns.
+          test "$(v cat /run/firewall/status)" = ok
+          v sh /usr/local/bin/firewall-warning.sh > banner.txt; cat banner.txt
+          grep -q 'has not run' banner.txt
+          v sudo /usr/local/bin/start-firewall.sh
+          statuses
+          test "$(v cat /run/firewall/status)" = ok
+          test "$(v cat /run/firewall/proxy-status)" = ok
+          test -z "$(v sh /usr/local/bin/firewall-warning.sh)"
+          ok https://chatgpt.com/
+          deny https://example.com/
+          # Set up by root directly (the deliberate re-initialisation) after a
+          # restart: the banner warns until start-firewall.sh, which then only
+          # records that the firewall is up, has run.
+          docker restart sb
+          r /usr/local/bin/init-firewall.sh > /dev/null
+          v sh /usr/local/bin/firewall-warning.sh > banner.txt
+          grep -q 'has not run' banner.txt
+          out=$(v sudo /usr/local/bin/start-firewall.sh); echo "$out"
+          echo "$out" | grep -q "already active"
+          test -z "$(v sh /usr/local/bin/firewall-warning.sh)"
+          deny https://example.com/
+
+      - name: Agent CLIs, config folders, Codex settings, shell banner
+        run: |
+          source "$RUNNER_TEMP/h.sh"
+          v claude --version
+          v codex --version
+          v sh -c 'ls -ld ~/.codex ~/.gemini; test -O ~/.codex && test -O ~/.gemini'
+          docker cp .devcontainer/claude-code/codex-config.toml sb:/tmp/codex-config.toml
+          r chmod 0644 /tmp/codex-config.toml
+          out=$(v sh -c 'cp /tmp/codex-config.toml ~/.codex/config.toml && codex login status 2>&1' || true)
+          echo "$out"
+          echo "$out" | grep -qi 'not logged in'      # config.toml was read without errors
+          # No download of the plugins installed in the ChatGPT account.
+          test "$(v codex features list | awk '$1 == "remote_plugin" {print $NF}')" = false
+          test -z "$(v sh /usr/local/bin/firewall-warning.sh)"   # no banner when all is well
+
+      - name: Diagnostics (on failure)
+        if: failure()
+        run: |
+          d() { echo "::group::$*"; docker exec -u 0 sb sh -c "$*" 2>&1 || true; echo "::endgroup::"; }
+          d 'cat /run/firewall/init.log; echo; cat /run/firewall/status /run/firewall/proxy-status'
+          d 'cat /etc/resolv.conf; cat /run/egress-proxy/resolver.conf; cat /run/egress-proxy/allow-map.conf'
+          d 'ps -eo user,pid,args | grep [n]ginx; ss -ltnp'
+          d 'cat /var/log/egress-proxy/error.log; echo ---; tail -50 /var/log/egress-proxy/access.log'
+          d 'iptables-save; ip6tables-save'
+          d 'curl -v -o /dev/null --max-time 15 https://oauth2.googleapis.com/'
+          d 'su -s /bin/sh vscode -c "curl -v -o /dev/null --max-time 15 https://chatgpt.com/"'
+          d 'nginx -T -c /etc/egress-proxy/egress-proxy.conf'
+
+  lifecycle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Log in to ghcr.io
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: devcontainer up (claude-code configuration, as a rebuild does)
+        run: npx --yes @devcontainers/cli@0 up --workspace-folder . --config .devcontainer/claude-code/devcontainer.json
+
+      - name: Checks inside the container
+        run: |
+          set -euo pipefail
+          x() { npx --yes @devcontainers/cli@0 exec --workspace-folder . --config .devcontainer/claude-code/devcontainer.json "$@"; }
+          echo "firewall=$(x cat /run/firewall/status) proxy=$(x cat /run/firewall/proxy-status)"
+          test "$(x cat /run/firewall/status)" = ok
+          test "$(x cat /run/firewall/proxy-status)" = ok
+          x sh -c 'grep -q "^sandbox_mode = \"danger-full-access\"" ~/.codex/config.toml'   # seeded by postCreateCommand
+          x test -s /home/vscode/.claude/CLAUDE.md
+          x test -L /workspace/runs
+          x sh -c 'test -O ~/.codex && test -O ~/.gemini'
+          x curl -sS -o /dev/null --max-time 20 https://chatgpt.com/
+          if x curl -sS -o /dev/null --max-time 10 https://example.com/ 2>/dev/null; then echo "FAIL: example.com reachable"; exit 1; fi
+          out=$(x sh -c 'codex login status 2>&1' || true); echo "$out"
+          echo "$out" | grep -qi 'not logged in'
+          docker volume ls --format '{{.Name}}' | tee vols.txt
+          grep -q '^codex-config-' vols.txt
+          grep -q '^antigravity-config-' vols.txt
+          test -z "$(x sh /usr/local/bin/firewall-warning.sh)"   # no banner
+
+      - name: A start without postStartCommand is shown; devcontainer up sets the firewall up again
+        run: |
+          set -euo pipefail
+          cfg=(--workspace-folder . --config .devcontainer/claude-code/devcontainer.json)
+          x() { npx --yes @devcontainers/cli@0 exec "${cfg[@]}" "$@"; }
+          c=$(docker ps -q --filter "label=devcontainer.local_folder=$PWD")
+          if [ "$(echo "$c" | wc -w)" -ne 1 ]; then
+            docker ps --format '{{.ID}} {{.Labels}}'; echo "FAIL: expected one dev container"; exit 1
+          fi
+          # Started the way `docker start` or a tool that skips the lifecycle
+          # commands would: no postStartCommand, so no firewall. The status
+          # file still says "ok" from the earlier start; the banner must warn.
+          docker restart "$c"
+          test "$(x cat /run/firewall/status)" = ok
+          x sh /usr/local/bin/firewall-warning.sh > banner.txt; cat banner.txt
+          grep -q 'has not run' banner.txt
+          # Opening it again (as VS Code does) runs postStartCommand for the new start.
+          npx --yes @devcontainers/cli@0 up "${cfg[@]}" > /dev/null
+          test "$(x cat /run/firewall/status)" = ok
+          test -z "$(x sh /usr/local/bin/firewall-warning.sh)"
+          x curl -sS -o /dev/null --max-time 20 https://chatgpt.com/
+          if x curl -sS -o /dev/null --max-time 10 https://example.com/ 2>/dev/null; then echo "FAIL: example.com reachable"; exit 1; fi
+
+      - name: Diagnostics (on failure)
+        if: failure()
+        run: |
+          c=$(docker ps -q | head -1)
+          docker exec -u 0 "$c" sh -c 'cat /run/firewall/init.log; cat /run/firewall/status /run/firewall/proxy-status; tail -30 /var/log/egress-proxy/error.log' || true
+          docker logs "$c" 2>&1 | tail -50 || true

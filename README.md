@@ -25,8 +25,8 @@ Clicking **Create codespace** directly (without "New with options") uses the def
 > **L3Rseq Pipeline** (default)
 > Run the pipeline and explore results. Uses a pre-built image — fastest to start.
 
-> **L3Rseq Pipeline (Claude Code Sandbox)**
-> AI-assisted analysis and development with [Claude Code](docs/development.md#claude-code-ai-assisted-development). Useful if you are less familiar with command-line tools — Claude can run the pipeline, explain results, and help you adapt the code. Also useful for development: Claude can edit, test, commit, and push changes. Based on Anthropic's [official Claude Code DevContainer](https://github.com/anthropics/claude-code/tree/main/.devcontainer), with a network firewall for safe autonomous use.
+> **L3Rseq Pipeline (AI Agent Sandbox)**
+> AI-assisted analysis and development with [Claude Code](docs/development.md#claude-code-ai-assisted-development). Useful if you are less familiar with command-line tools — Claude can run the pipeline, explain results, and help you adapt the code. Also useful for development: Claude can edit, test, commit, and push changes. Based on Anthropic's [official Claude Code DevContainer](https://github.com/anthropics/claude-code/tree/main/.devcontainer), with a network firewall that limits where an agent can connect (it lowers the risk of autonomous use, it does not remove it). OpenAI's Codex (CLI and VS Code extension) and Google's Antigravity (VS Code extension) run in the same container behind the same firewall; see [authentication](docs/auth.md#codex-and-antigravity).
 
 > **L3Rseq Pipeline (build)**
 > Build the Docker image from source for development and testing local changes to the Dockerfile or conda environments.

@@ -24,6 +24,25 @@ _fail_closed() {
 }
 trap _fail_closed EXIT
 
+# IPv6: the rules below filter IPv4 only, so IPv6 is closed except loopback.
+# Docker networks have no IPv6 unless the daemon enables it; this keeps a
+# change there from silently opening an unfiltered path. Fatal only if IPv6
+# could not be closed AND has a default route (i.e. would actually be open).
+close_ipv6() {
+    ip6tables -P INPUT DROP && ip6tables -P FORWARD DROP && ip6tables -P OUTPUT DROP \
+        && ip6tables -F && ip6tables -X \
+        && ip6tables -A INPUT -i lo -j ACCEPT && ip6tables -A OUTPUT -o lo -j ACCEPT \
+        && ip6tables -A OUTPUT -j REJECT --reject-with icmp6-adm-prohibited
+}
+if close_ipv6; then
+    echo "IPv6 closed (loopback only)"
+elif ip -6 route show default 2>/dev/null | grep -q .; then
+    echo "ERROR: IPv6 has a default route but could not be closed"
+    exit 1
+else
+    echo "WARNING: ip6tables not usable; IPv6 has no default route, so nothing is exposed"
+fi
+
 # 1. Extract Docker DNS info BEFORE any flushing
 DOCKER_DNS_RULES=$(iptables-save -t nat | grep "127\.0\.0\.11" || true)
 
@@ -53,14 +72,26 @@ else
 fi
 
 # First allow DNS and localhost before any restrictions
-# Allow outbound DNS
-iptables -A OUTPUT -p udp --dport 53 -j ACCEPT
-# Allow inbound DNS responses
-iptables -A INPUT -p udp --sport 53 -j ACCEPT
-# Allow outbound SSH
-iptables -A OUTPUT -p tcp --dport 22 -j ACCEPT
-# Allow inbound SSH responses
-iptables -A INPUT -p tcp --sport 22 -m state --state ESTABLISHED -j ACCEPT
+# DNS only to the resolvers in /etc/resolv.conf (before: UDP 53 to ANY server,
+# which let any process send data straight to a DNS server of its choosing).
+# A loopback resolver (Docker's embedded DNS, 127.0.0.11) is covered by the lo
+# rules below. Data hidden in queries that the resolver forwards (DNS
+# tunnelling) is not stopped by this.
+NAMESERVERS=$(awk '$1 == "nameserver" && $2 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ { print $2 }' /etc/resolv.conf)
+if [ -z "$NAMESERVERS" ]; then
+    echo "ERROR: no IPv4 nameserver in /etc/resolv.conf"
+    exit 1
+fi
+while read -r ns; do
+    case "$ns" in 127.*) continue ;; esac
+    echo "Allowing DNS to $ns"
+    iptables -A OUTPUT -p udp -d "$ns" --dport 53 -j ACCEPT
+    iptables -A INPUT -p udp -s "$ns" --sport 53 -j ACCEPT
+done <<< "$NAMESERVERS"
+# Outbound SSH: no general rule any more (it allowed port 22 to ANY server).
+# SSH to GitHub still works through the address allowlist below (GitHub's
+# published ranges); everything else is refused just before the host-network
+# rule, see there.
 # Allow localhost
 iptables -A INPUT -i lo -j ACCEPT
 iptables -A OUTPUT -o lo -j ACCEPT
@@ -170,6 +201,12 @@ fi
 HOST_NETWORK=$(echo "$HOST_IP" | sed "s/\.[0-9]*$/.0\/24/")
 echo "Host network detected as: $HOST_NETWORK"
 
+# SSH only to the address allowlist (in practice GitHub), never to the Docker
+# host or anything else. VS Code forwards the user's SSH agent into the
+# container, so with port 22 open any process here could log in to the host
+# with the user's key, and on the host control Docker, i.e. leave the sandbox.
+iptables -A OUTPUT -p tcp --dport 22 -m set ! --match-set allowed-domains dst -j REJECT --reject-with icmp-admin-prohibited
+
 # Set up remaining iptables rules
 iptables -A INPUT -s "$HOST_NETWORK" -j ACCEPT
 iptables -A OUTPUT -d "$HOST_NETWORK" -j ACCEPT
@@ -189,6 +226,19 @@ iptables -A OUTPUT -m set --match-set allowed-domains dst -j ACCEPT
 # Explicitly REJECT all other outbound traffic for immediate feedback
 iptables -A OUTPUT -j REJECT --reject-with icmp-admin-prohibited
 
+# Egress proxy (egress-proxy-start): HTTPS by HOSTNAME for services whose
+# addresses change constantly (OpenAI behind Cloudflare, Google's front ends),
+# which the address list above cannot hold. Started only now, with the DROP
+# policy in place, so it adds nothing to the open window at the top of this
+# script. Non-fatal: if it fails, the rules above stay exactly as they are
+# (only the hosts in egress-allow.txt are unreachable) and
+# /run/firewall/proxy-status makes the shell banner say so.
+if /usr/local/sbin/egress-proxy-start; then
+    echo "Egress proxy active"
+else
+    echo "WARNING: egress proxy not working: the hosts in egress-allow.txt (Codex, Antigravity) are unreachable"
+fi
+
 echo "Firewall configuration complete"
 echo "Verifying firewall rules..."
 if curl --connect-timeout 5 https://example.com >/dev/null 2>&1; then
@@ -205,6 +255,12 @@ if ! curl --connect-timeout 5 https://api.github.com/zen >/dev/null 2>&1; then
 else
     echo "Firewall verification passed - able to reach https://api.github.com as expected"
 fi
+
+# Marker for start-firewall.sh: the firewall is complete in this network
+# namespace, so a further `sudo start-firewall.sh` refuses to run (re-running
+# this script opens egress while it rebuilds the rules). Only root can create
+# or remove it; a container restart starts with empty rules and no marker.
+iptables -N FW_READY
 
 # All rules applied and both reachability checks passed — mark success so the
 # EXIT trap (installed near the top) leaves the real ruleset in place instead

@@ -160,7 +160,7 @@ select the `claude-code/` config instead.
 2. Click the **⋯ kebab menu** (three dots, top-right of the Codespaces panel)
 3. Select **"New with options..."**
 4. On the options page, open the **Dev container configuration** dropdown
-5. Select **"L3Rseq Pipeline (Claude Code Sandbox)"**
+5. Select **"L3Rseq Pipeline (AI Agent Sandbox)"**
 6. Choose machine type and click **Create codespace**
 
 You repeat this selection each time you create a new Codespace. There is no
@@ -284,27 +284,46 @@ rebuild once more.
 
 **3. Firewall initialized successfully:**
 ```bash
-cat /run/firewall/status
-# → ok
+sh /usr/local/bin/firewall-warning.sh
+# → (no output)
 ```
-If `failed`: init-firewall.sh failed *closed*, so egress is BLOCKED (not open) —
-the network may not work until you retry. A red banner also appears at the top
-of every new shell. Retry: `sudo /usr/local/bin/start-firewall.sh` and read
-`/run/firewall/init.log`.
+No output means the firewall was set up in this start of the container.
+`cat /run/firewall/status` alone is not enough: `/run` is not cleared when the
+container restarts, but the firewall rules are. After a start that skipped
+`postStartCommand` (`docker start`, or a tool that does not run the lifecycle
+commands) the file can still say `ok` from the earlier start while nothing is
+filtered. It counts only together with `/run/firewall/start-id`, which records
+the start of the container it was written in.
 
-**4. Firewall warning banner is wired up** (only visible when the firewall
-fails). The status file `/run/firewall/status` is root-owned under `/run`, and
-the restricted sudo no longer permits `sudo tee`, so the unprivileged `vscode`
-user can neither forge nor suppress it — a misbehaving agent cannot silence its
-own firewall-failure banner. The banner appears automatically in every new
-shell whenever a real init failure writes `failed`:
+If it reports that the firewall has not run since the container started, egress
+is NOT restricted: run `sudo /usr/local/bin/start-firewall.sh` (opening the
+folder in the container from VS Code also runs it for a new start).
+If it reports `failed`: init-firewall.sh failed *closed*, so egress is BLOCKED
+(not open) — the network may not work until you retry. Retry:
+`sudo /usr/local/bin/start-firewall.sh` and read `/run/firewall/init.log`.
+
+**4. Firewall warning banner is wired up** (only visible when the firewall is
+not up). The status files under `/run/firewall` are root-owned, and the
+restricted sudo no longer permits `sudo tee`, so the unprivileged `vscode` user
+cannot forge them. (It could still delete the banner line from its own
+`~/.zshrc`: the banner reports failures honestly, it is not a lock against a
+misbehaving agent; the firewall rules are.) The banner appears in every new
+shell when the firewall has not run in this start of the container:
+```
+#   ⚠  WARNING: Network firewall has not run since this container started.
+#      Egress is NOT restricted.
+#      Start: sudo /usr/local/bin/start-firewall.sh
+```
+or when it failed in this start:
 ```
 #   ⚠  WARNING: Network firewall failed to initialize.
 #      Egress is BLOCKED (firewall failed closed) — network may not work.
 #      Retry: sudo /usr/local/bin/start-firewall.sh
 ```
-To exercise it deliberately you must write the status as root, e.g. from the
-host: `docker exec -u 0 <ctr> sh -c 'echo failed > /run/firewall/status'`.
+To exercise the second deliberately you must write the status as root, e.g.
+from the host: `docker exec -u 0 <ctr> sh -c 'echo failed > /run/firewall/status'`;
+the first appears after `docker restart <ctr>` (until the firewall is started
+again).
 
 **5. `postCreateCommand` uses `&&` throughout** (no silent failures between
 steps):
@@ -322,6 +341,32 @@ echo $ANTHROPIC_API_KEY
 
 ---
 
+## Codex and Antigravity
+
+The AI Agent Sandbox containers (`claude-code/`, `claude-code-bayes/`) also run
+OpenAI's Codex and Google's Antigravity. Their logins are separate from
+Claude's and are kept on their own Docker volumes:
+
+| Agent | Sign in | Stored in (volume) |
+|---|---|---|
+| Codex CLI + VS Code extension (`openai.chatgpt`) | `codex login --device-auth` in the container terminal, then open the printed URL and enter the code. ChatGPT plan; device-code login must first be enabled in your ChatGPT security settings. `codex login status` checks it. | `~/.codex` (`codex-config-*`) |
+| Antigravity VS Code extension (`Google.google-antigravity`) | Sign-in button in the Antigravity panel; the browser opens on the host and the extension receives the result. | `~/.gemini` (`antigravity-config-*`) |
+
+Both reach their services through the container's egress proxy (see
+[troubleshooting](troubleshooting.md#network-restrictions-in-the-devcontainer)).
+If a sign-in hangs, `egress-denied` shows any hostname that was refused, and
+`cat /run/firewall/proxy-status` should print `ok`.
+
+Codex runs without its own sandbox (it cannot work in this unprivileged
+container). It then runs commands without asking, except the ones it flags as
+dangerous (forced `rm`), so give it tasks you would also let it do unattended.
+Antigravity asks before running commands if you choose "Request Review" in its
+Agent Settings. Both agents can read everything the `vscode` user can, including
+each other's logins and the `gh` token; the firewall limits where data can go,
+it does not stop an agent from reading.
+
+---
+
 ## Key files
 
 | File | Method | Purpose | Edit when |
@@ -331,4 +376,6 @@ echo $ANTHROPIC_API_KEY
 | `~/.zshenv` (host Mac) | 2 | Sources env.sh for VS Code + all shells | Never |
 | `.devcontainer/claude-code/devcontainer.json` | both | `remoteEnv` wiring + base devcontainer config | devcontainer changes |
 | `.devcontainer/claude-code/Dockerfile` | — | Docker image build | Adding tools |
+| `~/.codex/auth.json`, `~/.codex/config.toml` (in container) | Codex | Codex login and settings | Written by `codex login`; settings seeded from `.devcontainer/claude-code/codex-config.toml` |
+| `.devcontainer/claude-code/egress-allow.txt` | — | Hostnames the egress proxy lets through (OpenAI, Google) | A Codex/Antigravity host is refused (`egress-denied`) |
 | `.devcontainer/devcontainer.json` (root) | — | Codespaces default — no Claude Code CLI | Avoid |
