@@ -74,3 +74,17 @@ jobs:
           docker exec -u vscode sb claude --version
           docker exec -u vscode sb codex --version
           docker exec -u vscode sb sh -c 'ls -ld ~/.codex ~/.gemini'
+
+      - name: Diagnostics (on failure)
+        if: failure()
+        run: |
+          d() { echo "::group::$*"; docker exec -u 0 sb sh -c "$*" 2>&1 || true; echo "::endgroup::"; }
+          d 'cat /run/firewall/init.log'
+          d 'cat /etc/resolv.conf; cat /run/egress-proxy/resolver.conf; head -8 /run/egress-proxy/allow-map.conf'
+          d 'ps -eo user,pid,args | grep [n]ginx; ss -ltnp 2>/dev/null || netstat -ltnp'
+          d 'cat /var/log/egress-proxy/error.log; echo ---; cat /var/log/egress-proxy/access.log'
+          d 'iptables-save'
+          d 'curl -v -o /dev/null --max-time 15 https://oauth2.googleapis.com/'
+          d 'su -s /bin/sh vscode -c "curl -v -o /dev/null --max-time 15 https://chatgpt.com/"'
+          d 'cat /var/log/egress-proxy/error.log; echo ---; cat /var/log/egress-proxy/access.log'
+          d 'nginx -T -c /etc/egress-proxy/egress-proxy.conf | head -60'
