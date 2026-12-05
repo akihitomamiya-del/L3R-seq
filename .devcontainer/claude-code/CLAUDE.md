@@ -66,10 +66,10 @@ coding agents. Both run inside the container, behind the same firewall:
   `.devcontainer/claude-code/codex-config.toml` if missing:
   `sandbox_mode = "danger-full-access"` because Codex's bubblewrap sandbox
   cannot create namespaces in this unprivileged container (the container and
-  firewall are the boundary, as for Claude), `approval_policy = "untrusted"`
-  (asks before any command that is not known to be read-only), no update
-  check, no analytics. In the VS Code extension the chat box's mode picker
-  decides per conversation.
+  firewall are the boundary, as for Claude), no update check, no analytics.
+  Without a sandbox Codex runs commands without asking except forced `rm`
+  (default approval policy; Codex 0.174 rejects `approval_policy =
+  "untrusted"` in config.toml and then refuses to start).
 - **Antigravity** (Google): the VS Code extension `Google.google-antigravity`;
   its agent (`agy`) runs in the container. Sign in from its panel. Tokens and
   the agent binary live in `~/.gemini` (named volume). The Antigravity IDE's

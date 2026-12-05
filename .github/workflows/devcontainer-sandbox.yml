@@ -240,7 +240,7 @@ jobs:
           echo "firewall=$(x cat /run/firewall/status) proxy=$(x cat /run/firewall/proxy-status)"
           test "$(x cat /run/firewall/status)" = ok
           test "$(x cat /run/firewall/proxy-status)" = ok
-          x sh -c 'grep -q "^approval_policy = \"untrusted\"" ~/.codex/config.toml'   # seeded by postCreateCommand
+          x sh -c 'grep -q "^sandbox_mode = \"danger-full-access\"" ~/.codex/config.toml'   # seeded by postCreateCommand
           x test -s /home/vscode/.claude/CLAUDE.md
           x test -L /workspace/runs
           x sh -c 'test -O ~/.codex && test -O ~/.gemini'

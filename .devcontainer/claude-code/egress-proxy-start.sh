@@ -100,7 +100,8 @@ map_tmp="$RUN_DIR/allow-map.conf.new"
 mv -f "$map_tmp" "$RUN_DIR/allow-map.conf"
 log "$n hostnames allowed"
 
-nginx -t -q -c "$CONF" || die "nginx rejected $CONF"
+# 9>&- : nginx must not inherit the lock (it would hold it for its lifetime).
+nginx -t -q -c "$CONF" 9>&- || die "nginx rejected $CONF"
 
 # --- start nginx, or reload it with the new allowlist -------------------------
 # /run survives a container restart, so the pid file may be stale and its PID
@@ -118,10 +119,11 @@ master_pid() {
 pid=$(master_pid)
 if [ -n "$pid" ]; then
     kill -HUP "$pid"   # graceful reload: new workers get the new allowlist
+    sleep 1            # let the old workers stop accepting connections
     log "reloaded nginx (pid $pid)"
 else
     rm -f "$RUN_DIR/nginx.pid"
-    nginx -c "$CONF"
+    nginx -c "$CONF" 9>&-
     log "started nginx"
 fi
 

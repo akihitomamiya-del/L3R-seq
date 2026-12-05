@@ -9,11 +9,11 @@
 # boundary, as for Claude Code.
 sandbox_mode = "danger-full-access"
 
-# Because there is no sandbox, Codex asks before running a command unless it
-# is a known read-only one ("untrusted"). To let the model decide when to ask,
-# use "on-request"; "never" runs everything without asking. In the VS Code
-# extension the mode picker in the chat box decides this per conversation.
-approval_policy = "untrusted"
+# approval_policy is left at Codex's default ("on-request"). Without a sandbox
+# that means: commands run without asking, except ones Codex flags as
+# dangerous (on Linux: forced rm), which it always asks about. Codex 0.174
+# rejects the stricter "untrusted" in config.toml. "never" would run
+# everything and refuse the flagged ones instead of asking.
 
 # No update check (rebuild the container to update Codex), no analytics and no
 # feedback uploads (their hosts are not in egress-allow.txt).
