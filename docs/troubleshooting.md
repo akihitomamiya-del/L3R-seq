@@ -108,7 +108,7 @@ are built locally.
 **Solution** (no conda environment is needed; `makeblastdb` is on the PATH):
 
 ```bash
-# Arabidopsis TAIR10 (downloads; not possible behind the Claude Code Sandbox firewall)
+# Arabidopsis TAIR10 (downloads; not possible behind the AI Agent Sandbox firewall)
 bash scripts/setup_blast_db.sh
 
 # Your own sequences

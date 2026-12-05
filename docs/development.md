@@ -8,13 +8,13 @@
 
 For running and customizing the pipeline with [Claude Code](https://docs.anthropic.com/en/docs/claude-code). Claude can execute the pipeline for you, explain results, and help you adapt the code to your own gene and organism — useful if you're less comfortable with shell scripting. If you want to modify the pipeline itself, fork the repo first so Claude can commit and push changes to your copy.
 
-A dedicated devcontainer configuration (**L3Rseq Pipeline (Claude Code Sandbox)**) is provided for sandboxed use. It extends the pre-built L3Rseq image with the Claude CLI, a network firewall that limits outbound connections (it lowers, but does not remove, the risk of running Claude with `--dangerously-skip-permissions`: the workspace stays writable and GitHub stays reachable with your credentials), and developer tooling (zsh, git-delta). The firewall restricts outbound network access to GitHub, Anthropic API, npm, and VS Code services only. The devcontainer setup is based on Anthropic's [Claude Code DevContainer reference](https://github.com/anthropics/claude-code/tree/main/.devcontainer).
+A dedicated devcontainer configuration (**L3Rseq Pipeline (AI Agent Sandbox)**) is provided for sandboxed use. It extends the pre-built L3Rseq image with the Claude CLI, a network firewall that limits outbound connections (it lowers, but does not remove, the risk of running Claude with `--dangerously-skip-permissions`: the workspace stays writable and GitHub stays reachable with your credentials), and developer tooling (zsh, git-delta). The firewall restricts outbound network access to GitHub, Anthropic API, npm, VS Code services and the OpenAI and Google services that Codex and Antigravity need (see below). The devcontainer setup is based on Anthropic's [Claude Code DevContainer reference](https://github.com/anthropics/claude-code/tree/main/.devcontainer).
 
 **Getting started:**
 
 1. Fork this repo (if you plan to make changes), then clone your fork
 2. Open the repo in VS Code
-3. Select **Reopen in Container** > **L3Rseq Pipeline (Claude Code Sandbox)**
+3. Select **Reopen in Container** > **L3Rseq Pipeline (AI Agent Sandbox)**
 4. Run `claude` in the terminal — authenticate interactively on first launch (no API key required)
 
 The same container also runs **Codex** (OpenAI: the `codex` CLI and the Codex VS Code extension) and **Antigravity** (Google: the Antigravity VS Code extension), behind the same firewall. Sign in once each: `codex login --device-auth` in the terminal (ChatGPT plan; turn on device-code login in your ChatGPT security settings first), and the sign-in button in the Antigravity panel. Their logins are kept on Docker volumes across rebuilds. OpenAI and Google change their server addresses often, so the firewall reaches them through a small proxy inside the container that allows only the hostnames in `.devcontainer/claude-code/egress-allow.txt`; see [authentication](auth.md#codex-and-antigravity).
@@ -41,7 +41,7 @@ Several tools are available for inspecting and verifying the viewer during devel
 - **Stress tests** — `npm run test:stress` exercises scale-dependent behaviors with real data (track caps, barcode toggling, cross-page navigation).
 - **API smoke tests** — curl-based checks that all endpoints return valid JSON and correct HTTP status codes.
 
-In the L3Rseq Pipeline (Claude Code Sandbox), Claude can use these tools directly — taking screenshots, running tests, and inspecting DOM state to verify its own changes without manual checking.
+In the L3Rseq Pipeline (AI Agent Sandbox), Claude can use these tools directly — taking screenshots, running tests, and inspecting DOM state to verify its own changes without manual checking.
 
 ## Running the pipeline with Snakemake
 

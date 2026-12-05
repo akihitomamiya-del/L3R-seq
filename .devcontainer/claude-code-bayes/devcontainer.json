@@ -1,12 +1,12 @@
-// Claude Code Sandbox + Bayesian modelling env.
+// AI Agent Sandbox + Bayesian modelling env.
 // Same image, firewall, mounts and commands as ../claude-code/devcontainer.json
 // (it builds that Dockerfile unchanged); the only additions are the local
 // `bayes-env` Feature, optional GPU pass-through, one JAX env var and the
 // CLAUDE.bayes.md addendum and a fixed pipeline image tag. Keep the rest in
 // sync with ../claude-code/. See README.md in this folder, in particular
-// before switching to this container from the Claude Code Sandbox one.
+// before switching to this container from the AI Agent Sandbox one.
 {
-  "name": "L3Rseq Pipeline (Claude Code + Bayes)",
+  "name": "L3Rseq Pipeline (AI Agent Sandbox + Bayes)",
   "build": {
     "dockerfile": "../claude-code/Dockerfile",
     "context": "../..",

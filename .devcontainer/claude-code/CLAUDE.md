@@ -178,6 +178,14 @@ docker run --rm -v l3rseq-runs:/data -v "$PWD:/out" alpine \
 | `claude-code-bayes/` | Same as `claude-code/`, plus a `bayes` conda env (NumPyro/JAX, PyMC, CmdStan) installed from an exact package list, optional GPU pass-through, and a fixed pipeline image tag. Analysis only; see its README. |
 | `build/` | Builds Dockerfile. For testing local image changes. |
 
+The two `claude-code*` configs are shown in VS Code as "L3Rseq Pipeline (AI
+Agent Sandbox)" and "L3Rseq Pipeline (AI Agent Sandbox + Bayes)". Keep the
+folder names: the volumes (`~/.claude` with login and memory, `~/.codex`,
+`~/.gemini`, shell history) are named with `${devcontainerId}`, a hash of the
+workspace path and the config file path, so a renamed folder starts with
+empty volumes (the old ones stay on the host). The shown `name` is not in
+the hash.
+
 ## Docker image publishing
 
 Base: `ghcr.io/akihitomamiya-del/l3rseq`. CI publishes on version tags:

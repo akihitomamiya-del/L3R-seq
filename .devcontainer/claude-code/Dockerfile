@@ -7,7 +7,7 @@
 # VS Code extensions are listed in devcontainer.json.
 # ============================================================
 # L3RSEQ_IMAGE_TAG chooses the release of the pipeline image. "latest" here;
-# the Claude Code + Bayes config (../claude-code-bayes/) passes a fixed tag.
+# the Bayes config (../claude-code-bayes/) passes a fixed tag.
 ARG L3RSEQ_IMAGE_TAG=latest
 FROM ghcr.io/akihitomamiya-del/l3rseq:${L3RSEQ_IMAGE_TAG}
 

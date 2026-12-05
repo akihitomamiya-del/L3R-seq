@@ -1,5 +1,5 @@
 {
-  "name": "L3Rseq Pipeline (Claude Code Sandbox)",
+  "name": "L3Rseq Pipeline (AI Agent Sandbox)",
   "build": {
     "dockerfile": "Dockerfile",
     "context": "../..",

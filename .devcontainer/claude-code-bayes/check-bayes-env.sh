@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check the `bayes` conda env of the "Claude Code + Bayes" dev container.
+# Check the `bayes` conda env of the "AI Agent Sandbox + Bayes" dev container.
 #
 #   bash .devcontainer/claude-code-bayes/check-bayes-env.sh
 #

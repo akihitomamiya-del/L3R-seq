@@ -1,6 +1,6 @@
-# Claude Code + Bayes dev container
+# AI Agent Sandbox + Bayes dev container
 
-`L3Rseq Pipeline (Claude Code + Bayes)` is the Claude Code Sandbox container
+`L3Rseq Pipeline (AI Agent Sandbox + Bayes)` is the AI Agent Sandbox container
 (`../claude-code/`) plus a `bayes` conda env for Bayesian modelling
 (NumPyro/JAX, BlackJAX, PyMC + nutpie, CmdStanPy + CmdStan, ArviZ). It is analysis
 tooling: the L3Rseq pipeline does not use it, and it is not in the published
@@ -59,7 +59,7 @@ Notes for the GPU (RTX 5090, October 2026): enable float64
 (`jax.config.update("jax_enable_x64", True)`), and set
 `XLA_FLAGS=--xla_gpu_enable_triton_gemm=false` if NUTS aborts while compiling.
 
-## Switching from the Claude Code Sandbox container
+## Switching from the AI Agent Sandbox container
 
 The Claude folder (`~/.claude`: login, memory, session history) and the shell
 history live in Docker volumes named after the dev container's id, and a
@@ -71,8 +71,8 @@ on the host:
 # 1. Note the current volume(s) before switching.
 docker volume ls --filter name=claude-code-config
 # 2. In VS Code: "Dev Containers: Switch Container" (or "Reopen in Container")
-#    and choose "L3Rseq Pipeline (Claude Code + Bayes)". Let it build, then
-#    close the VS Code window so that the container stops.
+#    and choose "L3Rseq Pipeline (AI Agent Sandbox + Bayes)". Let it build,
+#    then close the VS Code window so that the container stops.
 # 3. List again; the new volume is the one that was not there in step 1.
 docker volume ls --filter name=claude-code-config
 # 4. Copy old -> new (both containers stopped).

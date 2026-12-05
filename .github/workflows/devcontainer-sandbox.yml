@@ -1,5 +1,5 @@
 name: Dev container sandbox
-# Builds the Claude Code sandbox image (.devcontainer/claude-code/Dockerfile,
+# Builds the AI agent sandbox image (.devcontainer/claude-code/Dockerfile,
 # also used by claude-code-bayes/) and checks its firewall and egress proxy in
 # a running container with the same capabilities as devcontainer.json. Nothing
 # else builds this image in CI, and it cannot be built inside the container.

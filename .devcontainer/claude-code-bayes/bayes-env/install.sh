@@ -2,9 +2,9 @@
 # bayes — Bayesian modelling env (analysis tooling, not used by the pipeline).
 #
 # Runs as root at image build time, as a local devcontainer Feature of the
-# "Claude Code + Bayes" config. It is layered on top of the image built from
-# ../claude-code/Dockerfile, so neither that image nor the published pipeline
-# image (build/Dockerfile -> ghcr) changes.
+# "AI Agent Sandbox + Bayes" config. It is layered on top of the image built
+# from ../claude-code/Dockerfile, so neither that image nor the published
+# pipeline image (build/Dockerfile -> ghcr) changes.
 #
 # NumPyro/JAX for vectorised NUTS (CPU, or GPU when the container has one:
 # see hostRequirements in devcontainer.json), PyMC + nutpie, CmdStanPy +

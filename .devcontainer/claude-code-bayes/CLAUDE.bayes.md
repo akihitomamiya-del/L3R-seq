@@ -1,5 +1,5 @@
 
-## Bayes env (Claude Code + Bayes container only)
+## Bayes env (AI Agent Sandbox + Bayes container only)
 
 This container was built from `.devcontainer/claude-code-bayes/`, which adds
 one more read-only conda env to the table under "Container environment":

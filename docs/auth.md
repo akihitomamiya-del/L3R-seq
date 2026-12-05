@@ -160,7 +160,7 @@ select the `claude-code/` config instead.
 2. Click the **⋯ kebab menu** (three dots, top-right of the Codespaces panel)
 3. Select **"New with options..."**
 4. On the options page, open the **Dev container configuration** dropdown
-5. Select **"L3Rseq Pipeline (Claude Code Sandbox)"**
+5. Select **"L3Rseq Pipeline (AI Agent Sandbox)"**
 6. Choose machine type and click **Create codespace**
 
 You repeat this selection each time you create a new Codespace. There is no
@@ -343,7 +343,7 @@ echo $ANTHROPIC_API_KEY
 
 ## Codex and Antigravity
 
-The Claude Code containers (`claude-code/`, `claude-code-bayes/`) also run
+The AI Agent Sandbox containers (`claude-code/`, `claude-code-bayes/`) also run
 OpenAI's Codex and Google's Antigravity. Their logins are separate from
 Claude's and are kept on their own Docker volumes:
 
