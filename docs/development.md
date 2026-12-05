@@ -17,6 +17,8 @@ A dedicated devcontainer configuration (**L3Rseq Pipeline (Claude Code Sandbox)*
 3. Select **Reopen in Container** > **L3Rseq Pipeline (Claude Code Sandbox)**
 4. Run `claude` in the terminal — authenticate interactively on first launch (no API key required)
 
+The same container also runs **Codex** (OpenAI: the `codex` CLI and the Codex VS Code extension) and **Antigravity** (Google: the Antigravity VS Code extension), behind the same firewall. Sign in once each: `codex login --device-auth` in the terminal (ChatGPT plan; turn on device-code login in your ChatGPT security settings first), and the sign-in button in the Antigravity panel. Their logins are kept on Docker volumes across rebuilds. OpenAI and Google change their server addresses often, so the firewall reaches them through a small proxy inside the container that allows only the hostnames in `.devcontainer/claude-code/egress-allow.txt`; see [authentication](auth.md#codex-and-antigravity).
+
 ## Viewer development
 
 The IGV viewer (`igv_viewer/`) is a Node.js web app serving three pages that share a common dataset selector and navigation bar:

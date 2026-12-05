@@ -1,0 +1,76 @@
+name: Dev container sandbox
+# Builds the Claude Code sandbox image (.devcontainer/claude-code/Dockerfile,
+# also used by claude-code-bayes/) and checks its firewall and egress proxy in
+# a running container with the same capabilities as devcontainer.json. Nothing
+# else builds this image in CI, and it cannot be built inside the container.
+on:
+  pull_request:
+    paths:
+      - '.devcontainer/claude-code/**'
+      - '.github/workflows/devcontainer-sandbox.yml'
+  workflow_dispatch:
+
+jobs:
+  firewall:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Log in to ghcr.io
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Build image (pipeline image tag as in claude-code-bayes/)
+        run: |
+          tag=$(grep -o '"L3RSEQ_IMAGE_TAG": "[^"]*"' .devcontainer/claude-code-bayes/devcontainer.json | cut -d'"' -f4)
+          echo "L3RSEQ_IMAGE_TAG=$tag"
+          docker build -f .devcontainer/claude-code/Dockerfile \
+            --build-arg L3RSEQ_IMAGE_TAG="$tag" --build-arg TZ=UTC -t sandbox:test .
+
+      - name: Start container and firewall
+        run: |
+          docker run -d --name sb --cap-add=NET_ADMIN --cap-add=NET_RAW sandbox:test sleep infinity
+          docker exec -u vscode sb sudo /usr/local/bin/start-firewall.sh
+          docker exec -u 0 sb cat /run/firewall/init.log
+          echo "firewall: $(docker exec sb cat /run/firewall/status)  proxy: $(docker exec sb cat /run/firewall/proxy-status)"
+          test "$(docker exec sb cat /run/firewall/status)" = ok
+          test "$(docker exec sb cat /run/firewall/proxy-status)" = ok
+
+      - name: Allowed and refused hosts (as the vscode user)
+        run: |
+          set -x
+          ok()   { docker exec -u vscode sb curl -sS -o /dev/null --connect-timeout 5 --max-time 20 "$1"; }
+          deny() { ! docker exec -u vscode sb curl -sS -o /dev/null --connect-timeout 5 --max-time 10 "$1"; }
+          ok https://api.github.com/zen                 # address allowlist (GitHub ranges)
+          ok https://registry.npmjs.org/                # address allowlist
+          ok https://api.anthropic.com/                 # address allowlist
+          ok https://chatgpt.com/                       # proxy: Cloudflare
+          ok https://auth.openai.com/                   # proxy: Cloudflare
+          ok https://api.openai.com/v1/models           # proxy: Cloudflare (401 without key)
+          ok https://oauth2.googleapis.com/             # proxy: Google front end
+          ok https://cloudcode-pa.googleapis.com/       # proxy: Google front end
+          deny https://example.com/
+          deny https://www.wikipedia.org/
+          deny https://pypi.org/
+          docker exec -u vscode sb egress-denied
+
+      - name: The vscode user cannot change the firewall or the proxy
+        run: |
+          set -x
+          # (a bare `! cmd` would not stop a bash -e step; a function's status does)
+          mustfail() { ! docker exec -u vscode sb "$@"; }
+          mustfail sudo -n iptables -F
+          mustfail sudo -n nginx -s stop
+          mustfail kill "$(docker exec sb cat /run/egress-proxy/nginx.pid)"
+          mustfail sh -c 'echo evil.example >> /etc/egress-proxy/egress-allow.txt'
+          test "$(docker exec sb cat /run/firewall/proxy-status)" = ok
+          docker exec -u vscode sb curl -sS -o /dev/null --max-time 20 https://chatgpt.com/   # proxy still up
+
+      - name: Agent CLIs present
+        run: |
+          docker exec -u vscode sb claude --version
+          docker exec -u vscode sb codex --version
+          docker exec -u vscode sb sh -c 'ls -ld ~/.codex ~/.gemini'

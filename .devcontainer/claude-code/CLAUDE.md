@@ -27,9 +27,10 @@ container restarts.
 
 ## Container environment
 
-Sandboxed devcontainer with a network firewall: only GitHub, npm, and
-Anthropic APIs are reachable — `apt-get install`, `pip install`, and
-arbitrary `curl` will fail.
+Sandboxed devcontainer with a network firewall: only GitHub, npm,
+Anthropic APIs and the hosts in `.devcontainer/claude-code/egress-allow.txt`
+(OpenAI and Google for Codex and Antigravity, see below) are reachable —
+`apt-get install`, `pip install`, and arbitrary `curl` will fail.
 
 **Conda envs are pre-built and read-only** — activate before use:
 
@@ -51,6 +52,35 @@ is available (use `--no-sandbox`).
 **Auth**: browser login (`claude /login`) or host-injected
 `CLAUDE_CODE_OAUTH_TOKEN` (precedence: env var > credentials file >
 prompt). Verify with `claude -p "say pong"`. Setup: `docs/auth.md`.
+
+## Codex and Antigravity (same container)
+
+The `claude-code/` and `claude-code-bayes/` containers also carry two other
+coding agents. Both run inside the container, behind the same firewall:
+
+- **Codex** (OpenAI): CLI `codex` (npm `@openai/codex`, installed at build)
+  and the VS Code extension `openai.chatgpt`. Log in once with
+  `codex login --device-auth` (ChatGPT plan; enable device-code login in the
+  ChatGPT security settings first). Login + settings live in `~/.codex` (named
+  volume). `config.toml` is seeded from
+  `.devcontainer/claude-code/codex-config.toml` if missing:
+  `sandbox_mode = "danger-full-access"` because Codex's bubblewrap sandbox
+  cannot create namespaces in this unprivileged container (the container and
+  firewall are the boundary, as for Claude), no update check, no analytics.
+- **Antigravity** (Google): the VS Code extension `Google.google-antigravity`;
+  its agent (`agy`) runs in the container. Sign in from its panel. Tokens and
+  the agent binary live in `~/.gemini` (named volume). The Antigravity IDE's
+  own dev-container mode was NOT chosen: it reportedly skips
+  `postStartCommand`, so the firewall would never start.
+- **Egress proxy**: OpenAI is behind Cloudflare and Google's API hosts rotate
+  addresses, so the firewall's resolve-once address list cannot hold them.
+  Any HTTPS connection to an address outside that list is redirected to a
+  local nginx (user `egress-proxy`) that reads the requested hostname from
+  the TLS handshake (no decryption) and forwards only hostnames in
+  `.devcontainer/claude-code/egress-allow.txt`. `egress-denied` lists refused
+  hostnames; to allow one, add it to the file and rebuild. Status:
+  `/run/firewall/proxy-status` (a yellow shell banner when it failed; the rest
+  of the firewall is unaffected).
 
 ## Step 04 RPI parallelism
 
@@ -114,7 +144,7 @@ docker run --rm -v l3rseq-runs:/data -v "$PWD:/out" alpine \
 | Directory | Notes |
 |---|---|
 | `devcontainer.json` (root) | Default for Codespaces. Pre-built ghcr image. No Claude CLI. |
-| `claude-code/` | Builds Dockerfile. Adds Claude CLI, firewall, dev tooling. |
+| `claude-code/` | Builds Dockerfile. Adds Claude and Codex CLIs, the Codex and Antigravity extensions, firewall + egress proxy, dev tooling. |
 | `claude-code-bayes/` | Same as `claude-code/`, plus a `bayes` conda env (NumPyro/JAX, PyMC, CmdStan) installed from an exact package list, optional GPU pass-through, and a fixed pipeline image tag. Analysis only; see its README. |
 | `build/` | Builds Dockerfile. For testing local image changes. |
 

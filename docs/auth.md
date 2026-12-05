@@ -322,6 +322,24 @@ echo $ANTHROPIC_API_KEY
 
 ---
 
+## Codex and Antigravity
+
+The Claude Code containers (`claude-code/`, `claude-code-bayes/`) also run
+OpenAI's Codex and Google's Antigravity. Their logins are separate from
+Claude's and are kept on their own Docker volumes:
+
+| Agent | Sign in | Stored in (volume) |
+|---|---|---|
+| Codex CLI + VS Code extension (`openai.chatgpt`) | `codex login --device-auth` in the container terminal, then open the printed URL and enter the code. ChatGPT plan; device-code login must first be enabled in your ChatGPT security settings. `codex login status` checks it. | `~/.codex` (`codex-config-*`) |
+| Antigravity VS Code extension (`Google.google-antigravity`) | Sign-in button in the Antigravity panel; the browser opens on the host and the extension receives the result. | `~/.gemini` (`antigravity-config-*`) |
+
+Both reach their services through the container's egress proxy (see
+[troubleshooting](troubleshooting.md#network-restrictions-in-the-devcontainer)).
+If a sign-in hangs, `egress-denied` shows any hostname that was refused, and
+`cat /run/firewall/proxy-status` should print `ok`.
+
+---
+
 ## Key files
 
 | File | Method | Purpose | Edit when |
@@ -331,4 +349,6 @@ echo $ANTHROPIC_API_KEY
 | `~/.zshenv` (host Mac) | 2 | Sources env.sh for VS Code + all shells | Never |
 | `.devcontainer/claude-code/devcontainer.json` | both | `remoteEnv` wiring + base devcontainer config | devcontainer changes |
 | `.devcontainer/claude-code/Dockerfile` | — | Docker image build | Adding tools |
+| `~/.codex/auth.json`, `~/.codex/config.toml` (in container) | Codex | Codex login and settings | Written by `codex login`; settings seeded from `.devcontainer/claude-code/codex-config.toml` |
+| `.devcontainer/claude-code/egress-allow.txt` | — | Hostnames the egress proxy lets through (OpenAI, Google) | A Codex/Antigravity host is refused (`egress-denied`) |
 | `.devcontainer/devcontainer.json` (root) | — | Codespaces default — no Claude Code CLI | Avoid |

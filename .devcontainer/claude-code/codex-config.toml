@@ -1,0 +1,20 @@
+# Codex (CLI and VS Code extension) settings for the L3Rseq dev container.
+# postCreateCommand copies this to ~/.codex/config.toml only if that file does
+# not exist yet; ~/.codex is a named volume, so your own edits (and the login
+# in ~/.codex/auth.json) survive rebuilds.
+
+# Codex's own command sandbox (bubblewrap) cannot create namespaces in this
+# unprivileged container, so commands would fail under it. Codex runs them
+# without it; the container and its egress firewall are the boundary, as for
+# Claude Code.
+sandbox_mode = "danger-full-access"
+
+# No update check (rebuild the container to update Codex), no analytics and no
+# feedback uploads (their hosts are not in egress-allow.txt).
+check_for_update_on_startup = false
+
+[analytics]
+enabled = false
+
+[feedback]
+enabled = false

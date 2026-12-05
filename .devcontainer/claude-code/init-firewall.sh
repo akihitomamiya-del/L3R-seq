@@ -174,6 +174,108 @@ echo "Host network detected as: $HOST_NETWORK"
 iptables -A INPUT -s "$HOST_NETWORK" -j ACCEPT
 iptables -A OUTPUT -d "$HOST_NETWORK" -j ACCEPT
 
+# ---------------------------------------------------------------------------
+# Egress proxy: an allowlist of HOSTNAMES for services whose addresses change
+# ---------------------------------------------------------------------------
+# OpenAI (Codex) sits behind Cloudflare and Google's API hosts (Antigravity)
+# rotate over many front-end addresses, so resolving them once, as above,
+# would go stale. Instead, any HTTPS connection to an address NOT in
+# allowed-domains is redirected to a local nginx (egress-proxy.conf) that reads
+# the requested hostname from the TLS handshake (SNI; nothing is decrypted)
+# and forwards only hostnames listed in /etc/egress-proxy/egress-allow.txt.
+# Only nginx's worker user (egress-proxy) may open port-443 connections to
+# addresses outside allowed-domains.
+# Everything in this section is NON-FATAL: if the proxy cannot start, the rules
+# above stay exactly as they were (only the listed hosts are unreachable), and
+# /run/firewall/proxy-status makes the shell banner say so.
+EGRESS_DIR=/etc/egress-proxy
+EGRESS_RUN=/run/egress-proxy
+EGRESS_PORT=15443
+PROXY_STATUS_FILE=/run/firewall/proxy-status
+mkdir -p /run/firewall
+echo "failed" > "$PROXY_STATUS_FILE"
+chmod 644 "$PROXY_STATUS_FILE"
+
+start_egress_proxy() {
+    # Called as an `if` condition, where set -e is off: every step checks itself.
+    local conf="$EGRESS_DIR/egress-proxy.conf" allow="$EGRESS_DIR/egress-allow.txt"
+    id egress-proxy >/dev/null 2>&1 || { echo "WARNING: user egress-proxy missing (image older than the proxy?)"; return 1; }
+    command -v nginx >/dev/null 2>&1 || { echo "WARNING: nginx is not installed"; return 1; }
+    { [ -r "$conf" ] && [ -r "$allow" ]; } || { echo "WARNING: $EGRESS_DIR is incomplete"; return 1; }
+    mkdir -p "$EGRESS_RUN" /var/log/egress-proxy || return 1
+    chmod 0755 "$EGRESS_RUN" /var/log/egress-proxy || return 1
+
+    # nginx resolves the requested names itself, through the container's DNS.
+    local ns
+    ns=$(awk '$1 == "nameserver" && $2 ~ /^[0-9.]+$/ { print $2; exit }' /etc/resolv.conf)
+    [ -n "$ns" ] || { echo "WARNING: no IPv4 nameserver in /etc/resolv.conf"; return 1; }
+    printf 'resolver %s ipv6=off valid=30s;\nresolver_timeout 5s;\n' "$ns" > "$EGRESS_RUN/resolver.conf" || return 1
+
+    # egress-allow.txt -> nginx map: allowed name -> "<name>:443"; anything
+    # else (or no name) -> 127.0.0.1:1, a closed port, so the connection fails.
+    local line host n=0
+    local re='^\.?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
+    local -A seen=()
+    {
+        echo 'map $ssl_preread_server_name $egress_upstream {'
+        echo '    hostnames;'
+        echo '    default 127.0.0.1:1;'
+        while read -r line || [ -n "$line" ]; do
+            host=${line%%#*}
+            host=$(printf '%s' "$host" | tr -d ' \t\r' | tr 'A-Z' 'a-z')
+            [ -z "$host" ] && continue
+            if [[ ! "$host" =~ $re ]]; then
+                echo "WARNING: skipping invalid entry in egress-allow.txt: $host" >&2
+                continue
+            fi
+            [ -n "${seen[$host]:-}" ] && continue
+            seen[$host]=1
+            echo "    $host \$ssl_preread_server_name:443;"
+            n=$((n + 1))
+        done < "$allow"
+        echo '}'
+    } > "$EGRESS_RUN/allow-map.conf" || return 1
+    echo "Egress proxy: $n hostnames allowed"
+
+    # (Re)start nginx; stop the instance of an earlier run of this script first.
+    if [ -s "$EGRESS_RUN/nginx.pid" ] && kill -0 "$(cat "$EGRESS_RUN/nginx.pid")" 2>/dev/null; then
+        nginx -c "$conf" -s stop 2>/dev/null || true
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+            [ -s "$EGRESS_RUN/nginx.pid" ] || break
+            sleep 0.5
+        done
+    fi
+    nginx -t -q -c "$conf" || { echo "WARNING: nginx rejected $conf"; return 1; }
+    nginx -c "$conf" || { echo "WARNING: nginx did not start"; return 1; }
+    return 0
+}
+
+EGRESS_PROXY_UP=0
+if start_egress_proxy; then
+    # nat: port-443 traffic to addresses outside allowed-domains (and not from
+    # nginx itself, not local, not the host network) goes to the proxy.
+    # filter: nginx's workers may then connect out on 443.
+    if iptables -t nat -N EGRESS_PROXY \
+        && iptables -t nat -A EGRESS_PROXY -d 127.0.0.0/8 -j RETURN \
+        && iptables -t nat -A EGRESS_PROXY -d "$HOST_NETWORK" -j RETURN \
+        && iptables -t nat -A EGRESS_PROXY -m set --match-set allowed-domains dst -j RETURN \
+        && iptables -t nat -A EGRESS_PROXY -m owner --uid-owner egress-proxy -j RETURN \
+        && iptables -t nat -A EGRESS_PROXY -p tcp -j REDIRECT --to-ports "$EGRESS_PORT" \
+        && iptables -t nat -A OUTPUT -p tcp --dport 443 -j EGRESS_PROXY \
+        && iptables -A OUTPUT -p tcp --dport 443 -m owner --uid-owner egress-proxy -j ACCEPT; then
+        EGRESS_PROXY_UP=1
+        echo "Egress proxy active on 127.0.0.1:$EGRESS_PORT"
+    else
+        echo "WARNING: could not install the egress proxy rules (kernel without the owner or REDIRECT match?); removing them"
+        iptables -t nat -D OUTPUT -p tcp --dport 443 -j EGRESS_PROXY 2>/dev/null || true
+        iptables -t nat -F EGRESS_PROXY 2>/dev/null || true
+        iptables -t nat -X EGRESS_PROXY 2>/dev/null || true
+        iptables -D OUTPUT -p tcp --dport 443 -m owner --uid-owner egress-proxy -j ACCEPT 2>/dev/null || true
+    fi
+else
+    echo "WARNING: egress proxy not started: the hosts in egress-allow.txt (Codex, Antigravity) are unreachable"
+fi
+
 # Set default policies to DROP first
 iptables -P INPUT DROP
 iptables -P FORWARD DROP
@@ -204,6 +306,17 @@ if ! curl --connect-timeout 5 https://api.github.com/zen >/dev/null 2>&1; then
     exit 1
 else
     echo "Firewall verification passed - able to reach https://api.github.com as expected"
+fi
+
+# Egress proxy check (non-fatal, see the egress proxy section). example.com
+# above was refused by the proxy; a listed Google host must get through it.
+if [ "$EGRESS_PROXY_UP" -eq 1 ]; then
+    if curl -sS -o /dev/null --connect-timeout 5 --max-time 15 https://oauth2.googleapis.com/ 2>/dev/null; then
+        echo "Egress proxy verification passed - reached https://oauth2.googleapis.com through it"
+        echo "ok" > "$PROXY_STATUS_FILE"
+    else
+        echo "WARNING: egress proxy is running but https://oauth2.googleapis.com is unreachable (see /var/log/egress-proxy/error.log)"
+    fi
 fi
 
 # All rules applied and both reachability checks passed — mark success so the

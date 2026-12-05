@@ -29,12 +29,17 @@ conda activate NanoporeMap && samtools view file.bam
 with connection timeout or refused errors.
 
 **Cause**: The container runs behind a firewall that blocks most outbound
-traffic. Only GitHub (`github.com`, `ghcr.io`), npm (`registry.npmjs.org`), and
-Anthropic APIs are allowed.
+traffic. Only GitHub (`github.com`, `ghcr.io`), npm (`registry.npmjs.org`),
+Anthropic APIs and the hosts listed in
+`.devcontainer/claude-code/egress-allow.txt` (OpenAI and Google, for Codex and
+Antigravity) are allowed. `egress-denied` lists the hostnames the egress proxy
+refused since the container started.
 
 **Solution**: All required tools are pre-installed in the Docker image. If you
 need an additional package, add it to the Dockerfile and rebuild the image
-rather than installing at runtime.
+rather than installing at runtime. If Codex or Antigravity reports a
+connection error, run `egress-denied`: a hostname it needs may be missing from
+`egress-allow.txt` (add it and rebuild).
 
 ---
 

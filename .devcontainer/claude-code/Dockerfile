@@ -1,8 +1,10 @@
 # ============================================================
 # Claude Code development layer
 # Extends the published L3Rseq image (all bioinformatics tools
-# included) with dev tooling, Claude CLI, and a network firewall
-# for safe --dangerously-skip-permissions use.
+# included) with dev tooling, the Claude Code and Codex CLIs, and a
+# network firewall (address allowlist + hostname egress proxy) for
+# safer --dangerously-skip-permissions use. The Codex and Antigravity
+# VS Code extensions are listed in devcontainer.json.
 # ============================================================
 # L3RSEQ_IMAGE_TAG chooses the release of the pipeline image. "latest" here;
 # the Claude Code + Bayes config (../claude-code-bayes/) passes a fixed tag.
@@ -27,7 +29,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     vim \
     man-db \
     bsdmainutils \
+    nginx-core \
+    libnginx-mod-stream \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
+
+# Egress proxy (init-firewall.sh, egress-proxy.conf, egress-allow.txt): nginx
+# forwards HTTPS by hostname for services whose addresses change (OpenAI,
+# Google). Its workers run as this user, the only one the firewall lets out on
+# port 443 to addresses outside the address allowlist. nginx is never started
+# with the package's default configuration (policy-rc.d blocks the service).
+RUN useradd --system --user-group --no-create-home --home-dir /nonexistent \
+        --shell /usr/sbin/nologin egress-proxy
 
 # git-delta for better diffs
 ARG GIT_DELTA_VERSION=0.18.2
@@ -43,9 +55,11 @@ RUN mkdir -p /commandhistory \
 
 ENV DEVCONTAINER=true
 
-# Claude config directory + npm global directory
-RUN mkdir -p /home/vscode/.claude /usr/local/share/npm-global && \
-    chown -R vscode:vscode /home/vscode/.claude /usr/local/share/npm-global
+# Claude, Codex and Antigravity config directories (named volumes in
+# devcontainer.json; the Codex extension fails to start if ~/.codex is missing)
+# + npm global directory
+RUN mkdir -p /home/vscode/.claude /home/vscode/.codex /home/vscode/.gemini /usr/local/share/npm-global && \
+    chown -R vscode:vscode /home/vscode/.claude /home/vscode/.codex /home/vscode/.gemini /usr/local/share/npm-global
 
 # Privileged helper scripts + RESTRICTED sudo.
 # The base image (mcr.microsoft.com/devcontainers/base) ships the vscode user
@@ -61,7 +75,10 @@ RUN mkdir -p /home/vscode/.claude /usr/local/share/npm-global && \
 # exactly what this restriction prevents. Scripts are chmod 0755 (not
 # group-writable) so they can never be tampered with from the vscode side.
 COPY .devcontainer/claude-code/init-firewall.sh .devcontainer/claude-code/start-firewall.sh .devcontainer/claude-code/firewall-warning.sh .devcontainer/claude-code/fix-runs-perms.sh /usr/local/bin/
-RUN chmod 0755 /usr/local/bin/init-firewall.sh /usr/local/bin/start-firewall.sh /usr/local/bin/firewall-warning.sh /usr/local/bin/fix-runs-perms.sh && \
+COPY .devcontainer/claude-code/egress-denied.sh /usr/local/bin/egress-denied
+COPY .devcontainer/claude-code/egress-proxy.conf .devcontainer/claude-code/egress-allow.txt /etc/egress-proxy/
+RUN chmod 0755 /usr/local/bin/init-firewall.sh /usr/local/bin/start-firewall.sh /usr/local/bin/firewall-warning.sh /usr/local/bin/fix-runs-perms.sh /usr/local/bin/egress-denied && \
+    chmod 0755 /etc/egress-proxy && chmod 0644 /etc/egress-proxy/* && \
     rm -f /etc/sudoers.d/vscode && \
     echo "vscode ALL=(root) NOPASSWD: /usr/local/bin/start-firewall.sh, /usr/local/bin/fix-runs-perms.sh" > /etc/sudoers.d/vscode-firewall && \
     chmod 0440 /etc/sudoers.d/vscode-firewall
@@ -107,3 +124,9 @@ RUN /opt/miniforge/bin/conda init zsh \
 # Install Claude Code CLI
 ARG CLAUDE_CODE_VERSION=latest
 RUN npm install -g @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}
+
+# Install OpenAI Codex CLI (the npm package brings the native binary; the VS
+# Code extension openai.chatgpt has its own copy). Login and settings live in
+# ~/.codex; config.toml is seeded from codex-config.toml by postCreateCommand.
+ARG CODEX_VERSION=latest
+RUN npm install -g @openai/codex@${CODEX_VERSION}

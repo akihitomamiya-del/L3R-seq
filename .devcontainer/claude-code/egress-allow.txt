@@ -1,0 +1,46 @@
+# Hostnames reachable through the dev container's egress proxy (HTTPS only).
+#
+# How it works (init-firewall.sh): traffic to GitHub's published address
+# ranges and to the addresses the firewall's own host lists had at container
+# start goes straight out. Any other HTTPS connection is redirected to a local
+# nginx (user egress-proxy, egress-proxy.conf) that reads the hostname the
+# client asks for in the TLS handshake (SNI; nothing is decrypted) and connects
+# only if that hostname is listed here. This makes services behind Cloudflare
+# (OpenAI) and Google's front ends reachable, whose addresses change too often
+# for an allowlist of addresses, without opening whole address ranges.
+#
+# One hostname per line: "name" = exactly that host, ".name" = the host and
+# all its subdomains. "#" starts a comment. The file is copied into the image:
+# a change needs a container rebuild. Hostnames that were refused:
+# `egress-denied` (log: /var/log/egress-proxy/access.log).
+
+# --- OpenAI Codex (CLI and VS Code extension), ChatGPT-plan login ----------
+auth.openai.com             # sign-in (device code) and token refresh
+chatgpt.com                 # model calls with a ChatGPT plan (/backend-api/codex)
+api.openai.com              # model calls with an API key
+
+# --- Google Antigravity (VS Code extension; its agent runs in the container) -
+accounts.google.com         # sign-in
+oauth2.googleapis.com       # sign-in, token refresh
+www.googleapis.com          # sign-in (user info)
+lh3.googleusercontent.com   # profile picture (blocking it once broke start-up)
+antigravity.google
+antigravity-unleash.goog    # feature flags
+cloudcode-pa.googleapis.com         # agent and models
+daily-cloudcode-pa.googleapis.com   # agent and models
+aicode.googleapis.com
+aiplatform.googleapis.com
+antigravity-cli-auto-updater-974169037036.us-central1.run.app   # agent (agy) downloads
+edgedl.me.gvt1.com          # agent downloads
+storage.googleapis.com      # agent downloads (broad: any Cloud Storage bucket; in Google's list)
+
+# --- Already allowed by address in init-firewall.sh; listed here too so they
+#     keep working when their addresses change after container start --------
+registry.npmjs.org
+api.anthropic.com
+marketplace.visualstudio.com
+vscode.blob.core.windows.net
+update.code.visualstudio.com
+.gallerycdn.vsassets.io
+.gallery.vsassets.io
+.vscode-cdn.net

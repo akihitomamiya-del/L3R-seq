@@ -14,4 +14,14 @@ if [ -f "$_fw_status_file" ] && [ "$(cat "$_fw_status_file" 2>/dev/null)" = "fai
     printf '\033[1;31m   Logs:  /run/firewall/init.log\033[0m\n'
     printf '\033[1;31m═══════════════════════════════════════════════════════════════\033[0m\n\n'
 fi
-unset _fw_status_file
+# Egress proxy (init-firewall.sh): only the hosts in egress-allow.txt depend on
+# it, so a failure there is a yellow notice, shown when the firewall itself is up.
+_proxy_status_file="/run/firewall/proxy-status"
+if [ "$(cat "$_fw_status_file" 2>/dev/null)" = "ok" ] && [ -f "$_proxy_status_file" ] \
+    && [ "$(cat "$_proxy_status_file" 2>/dev/null)" = "failed" ]; then
+    printf '\n\033[1;33m⚠  Egress proxy is not working: Codex and Antigravity cannot reach\033[0m\n'
+    printf '\033[1;33m   OpenAI / Google. Everything else is unaffected.\033[0m\n'
+    printf '\033[1;33m   Retry: sudo /usr/local/bin/start-firewall.sh\033[0m\n'
+    printf '\033[1;33m   Logs:  /run/firewall/init.log, /var/log/egress-proxy/error.log\033[0m\n\n'
+fi
+unset _fw_status_file _proxy_status_file
