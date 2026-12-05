@@ -33,7 +33,11 @@ traffic. Only GitHub (`github.com`, `ghcr.io`), npm (`registry.npmjs.org`),
 Anthropic APIs and the hosts listed in
 `.devcontainer/claude-code/egress-allow.txt` (OpenAI and Google, for Codex and
 Antigravity) are allowed. `egress-denied` lists the hostnames the egress proxy
-refused since the container started.
+refused since the container started. SSH (`ssh`, `scp`, `rsync` over SSH)
+from inside the container reaches only GitHub: VS Code forwards your SSH agent
+into the container, so open SSH would let any process use your keys, including
+on the Docker host itself. Connecting to the container from your own computer
+is not affected (VS Code reaches it through Docker).
 
 **Solution**: All required tools are pre-installed in the Docker image. If you
 need an additional package, add it to the Dockerfile and rebuild the image

@@ -99,7 +99,10 @@ coding agents. Both run inside the container, behind the same firewall:
   missing status file gives a red "has not run" banner. Re-initialise
   deliberately only as root from the host:
   `docker exec -u 0 <ctr> /usr/local/bin/init-firewall.sh`. Outbound SSH
-  (port 22) is still open to any host.
+  only to the address allowlist (GitHub): VS Code forwards the user's SSH
+  agent into the container, and the Docker host's sshd is reachable on the
+  bridge, so open port 22 let any process log in to the host (user decision
+  2026-12-05: no ssh/scp from the container to other machines).
 
 ## Step 04 RPI parallelism
 

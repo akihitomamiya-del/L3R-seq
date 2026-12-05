@@ -108,6 +108,19 @@ jobs:
           grep -q 'example.com' denied.txt
           grep -q '(no name)' denied.txt
 
+      - name: SSH only to GitHub, never to the Docker host
+        run: |
+          source "$RUNNER_TEMP/h.sh"
+          # stand-in for the host's SSH server, on the Docker bridge address
+          gw=$(docker exec sb ip route | awk '$1=="default"{print $3; exit}')
+          sudo python3 -m http.server 22 --bind "$gw" > /dev/null 2>&1 &
+          sleep 2
+          timeout 5 bash -c "</dev/tcp/$gw/22" && echo "stand-in listening on $gw:22"
+          v timeout 8 bash -c '</dev/tcp/github.com/22'            # GitHub: allowed
+          mustfail v timeout 8 bash -c "</dev/tcp/$gw/22"          # Docker host: refused
+          mustfail v timeout 8 bash -c '</dev/tcp/gitlab.com/22'   # any other server: refused
+          sudo pkill -f 'http.server 22' || true
+
       - name: DNS only through the configured resolver; IPv6 closed
         run: |
           source "$RUNNER_TEMP/h.sh"

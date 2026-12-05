@@ -88,10 +88,10 @@ while read -r ns; do
     iptables -A OUTPUT -p udp -d "$ns" --dport 53 -j ACCEPT
     iptables -A INPUT -p udp -s "$ns" --sport 53 -j ACCEPT
 done <<< "$NAMESERVERS"
-# Allow outbound SSH
-iptables -A OUTPUT -p tcp --dport 22 -j ACCEPT
-# Allow inbound SSH responses
-iptables -A INPUT -p tcp --sport 22 -m state --state ESTABLISHED -j ACCEPT
+# Outbound SSH: no general rule any more (it allowed port 22 to ANY server).
+# SSH to GitHub still works through the address allowlist below (GitHub's
+# published ranges); everything else is refused just before the host-network
+# rule, see there.
 # Allow localhost
 iptables -A INPUT -i lo -j ACCEPT
 iptables -A OUTPUT -o lo -j ACCEPT
@@ -200,6 +200,12 @@ fi
 
 HOST_NETWORK=$(echo "$HOST_IP" | sed "s/\.[0-9]*$/.0\/24/")
 echo "Host network detected as: $HOST_NETWORK"
+
+# SSH only to the address allowlist (in practice GitHub), never to the Docker
+# host or anything else. VS Code forwards the user's SSH agent into the
+# container, so with port 22 open any process here could log in to the host
+# with the user's key, and on the host control Docker, i.e. leave the sandbox.
+iptables -A OUTPUT -p tcp --dport 22 -m set ! --match-set allowed-domains dst -j REJECT --reject-with icmp-admin-prohibited
 
 # Set up remaining iptables rules
 iptables -A INPUT -s "$HOST_NETWORK" -j ACCEPT
