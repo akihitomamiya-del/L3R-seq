@@ -24,3 +24,10 @@ enabled = false
 
 [feedback]
 enabled = false
+
+# Plugins installed in your ChatGPT account (GitHub, Gmail, Google Drive, ...)
+# are not downloaded into Codex here. Codex would fetch them from OpenAI's file
+# storage (sdmntpr*.oaiusercontent.com), a storage host that egress-allow.txt
+# leaves out (see its header), so every start only logged refused downloads.
+[features]
+remote_plugin = false

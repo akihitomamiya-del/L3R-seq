@@ -66,7 +66,11 @@ coding agents. Both run inside the container, behind the same firewall:
   `.devcontainer/claude-code/codex-config.toml` if missing:
   `sandbox_mode = "danger-full-access"` because Codex's bubblewrap sandbox
   cannot create namespaces in this unprivileged container (the container and
-  firewall are the boundary, as for Claude), no update check, no analytics.
+  firewall are the boundary, as for Claude), no update check, no analytics,
+  and `[features] remote_plugin = false`: the plugins installed in the
+  ChatGPT account are not downloaded (they come from OpenAI file storage,
+  which the proxy refuses; user decision 2026-12-05). A `config.toml` seeded
+  earlier keeps its old settings: add such a line there by hand.
   Without a sandbox Codex runs commands without asking except forced `rm`
   (default approval policy; Codex 0.174 rejects `approval_policy =
   "untrusted"` in config.toml and then refuses to start).

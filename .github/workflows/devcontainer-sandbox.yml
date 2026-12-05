@@ -227,6 +227,8 @@ jobs:
           out=$(v sh -c 'cp /tmp/codex-config.toml ~/.codex/config.toml && codex login status 2>&1' || true)
           echo "$out"
           echo "$out" | grep -qi 'not logged in'      # config.toml was read without errors
+          # No download of the plugins installed in the ChatGPT account.
+          test "$(v codex features list | awk '$1 == "remote_plugin" {print $NF}')" = false
           test -z "$(v sh /usr/local/bin/firewall-warning.sh)"   # no banner when all is well
 
       - name: Diagnostics (on failure)
