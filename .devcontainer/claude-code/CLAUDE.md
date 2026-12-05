@@ -66,7 +66,7 @@ coding agents. Both run inside the container, behind the same firewall:
   `.devcontainer/claude-code/codex-config.toml` if missing:
   `sandbox_mode = "danger-full-access"` because Codex's bubblewrap sandbox
   cannot create namespaces in this unprivileged container (the container and
-  firewall are the boundary, as for Claude), no update check, no analytics,
+  firewall are the boundary, as for Claude), no analytics,
   and `[features] remote_plugin = false`: the plugins installed in the
   ChatGPT account are not downloaded (they come from OpenAI file storage,
   which the proxy refuses; user decision 2026-12-05). A `config.toml` seeded
@@ -111,6 +111,22 @@ coding agents. Both run inside the container, behind the same firewall:
   agent into the container, and the Docker host's sshd is reachable on the
   bridge, so open port 22 let any process log in to the host (user decision
   2026-12-05: no ssh/scp from the container to other machines).
+
+## Updating the agents (no rebuild)
+
+- **Claude Code CLI** updates itself (or `claude update`). **Codex CLI**
+  offers an update when it starts, or run
+  `npm install -g @openai/codex@latest`. Both install into `~/.npm-global`
+  (`NPM_CONFIG_PREFIX`, and first on `PATH`; both set in `devcontainer.json`).
+- The copies the image was built with are in `/usr/local/share/npm-global`
+  and run until the first update. That folder keeps uid 1000 when
+  `updateRemoteUserUID` gives `vscode` the host user's uid, so nothing can be
+  updated in it; and a plain rebuild reuses the cached `npm install` layer, so
+  only a rebuild without cache (Bayes env included) brought new versions.
+- `~/.npm-global` is not a volume: a rebuild goes back to the image's copies.
+  `command -v claude codex` shows which copies run.
+- The VS Code extensions (Claude Code, Codex, Antigravity) update through the
+  Marketplace; Antigravity's agent (`agy`) updates itself in `~/.gemini`.
 
 ## Step 04 RPI parallelism
 

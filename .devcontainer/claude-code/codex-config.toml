@@ -15,9 +15,15 @@ sandbox_mode = "danger-full-access"
 # rejects the stricter "untrusted" in config.toml. "never" would run
 # everything and refuse the flagged ones instead of asking.
 
-# No update check (rebuild the container to update Codex), no analytics and no
-# feedback uploads (their hosts are not in egress-allow.txt).
-check_for_update_on_startup = false
+# Update check on (Codex's default, written out because it was off here until
+# 2026-12): Codex asks registry.npmjs.org / api.github.com for the latest
+# version, both reachable through the firewall, and offers the update when it
+# starts. The update (`npm install -g @openai/codex@latest`) goes into
+# ~/.npm-global (NPM_CONFIG_PREFIX in devcontainer.json): no rebuild.
+check_for_update_on_startup = true
+
+# No analytics and no feedback uploads (their hosts are not in
+# egress-allow.txt).
 
 [analytics]
 enabled = false

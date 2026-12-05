@@ -78,11 +78,20 @@
     "IGV_DATA_DIR": "/runs",
     "PUPPETEER_SKIP_DOWNLOAD": "true",
     // JAX would otherwise reserve 75% of GPU memory at first use
-    "XLA_PYTHON_CLIENT_PREALLOCATE": "false"
+    "XLA_PYTHON_CLIENT_PREALLOCATE": "false",
+    // Updates of the agent CLIs (Claude Code, Codex) are installed here, a
+    // folder the vscode user owns: `claude update`, Claude's auto-update and
+    // `npm install -g @openai/codex@latest` then work without a rebuild. The
+    // copies the image was built with stay in /usr/local/share/npm-global;
+    // that folder keeps uid 1000 when updateRemoteUserUID gives vscode the
+    // host user's uid, so on such a host nothing could be updated in it.
+    "NPM_CONFIG_PREFIX": "/home/vscode/.npm-global"
   },
   "remoteEnv": {
     "ANTHROPIC_API_KEY": "${localEnv:ANTHROPIC_API_KEY}",
     "CLAUDE_CODE_OAUTH_TOKEN": "${localEnv:CLAUDE_CODE_OAUTH_TOKEN}",
+    // An updated CLI is found before the image's copy
+    "PATH": "/home/vscode/.npm-global/bin:${containerEnv:PATH}",
     "TMPDIR": "/runs/.tmp"
   },
   "workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind,consistency=delegated",

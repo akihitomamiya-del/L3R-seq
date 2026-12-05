@@ -279,6 +279,30 @@ jobs:
           grep -q '^antigravity-config-' vols.txt
           test -z "$(x sh /usr/local/bin/firewall-warning.sh)"   # no banner
 
+      - name: Agent CLIs can be updated without a rebuild
+        run: |
+          set -euo pipefail
+          x() { npx --yes @devcontainers/cli@0 exec --workspace-folder . --config .devcontainer/claude-code/devcontainer.json "$@"; }
+          # The runner's uid is not 1000, so updateRemoteUserUID has changed the
+          # uid of vscode and the image's npm folder is no longer writable for
+          # it (the case this guards: updates must not need that folder).
+          x sh -c 'id -u; stat -c "%u %n" /usr/local/share/npm-global'
+          test "$(x npm config get prefix)" = /home/vscode/.npm-global
+          test "$(x sh -c 'command -v codex')" = /usr/local/share/npm-global/bin/codex
+          test "$(x sh -c 'command -v claude')" = /usr/local/share/npm-global/bin/claude
+          # Codex: the command its update notice gives. The new copy is found first.
+          x npm install -g @openai/codex@latest --no-fund --no-audit
+          test "$(x sh -c 'command -v codex')" = /home/vscode/.npm-global/bin/codex
+          x codex --version
+          # Claude Code: an older copy updates itself (what auto-update runs).
+          x npm install -g @anthropic-ai/claude-code@stable --no-fund --no-audit
+          test "$(x sh -c 'command -v claude')" = /home/vscode/.npm-global/bin/claude
+          x claude --version
+          x claude update 2>&1 | tee update.txt
+          if grep -qiE 'permission|EACCES|failed' update.txt; then echo "FAIL: claude update"; exit 1; fi
+          x claude --version
+          echo "npm latest: $(x npm view @anthropic-ai/claude-code version)"
+
       - name: A start without postStartCommand is shown; devcontainer up sets the firewall up again
         run: |
           set -euo pipefail
