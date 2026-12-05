@@ -116,9 +116,14 @@ jobs:
           sudo python3 -m http.server 22 --bind "$gw" > /dev/null 2>&1 &
           sleep 2
           timeout 5 bash -c "</dev/tcp/$gw/22" && echo "stand-in listening on $gw:22"
-          v timeout 8 bash -c '</dev/tcp/github.com/22'            # GitHub: allowed
+          # IPv4 addresses on purpose: bash tries only the first address, and
+          # IPv6 is closed anyway, so a name could pass for the wrong reason.
+          gh4=$(v dig +short github.com A | grep -E '^[0-9.]+$' | head -1)
+          gl4=$(v dig +short gitlab.com A | grep -E '^[0-9.]+$' | head -1)
+          echo "github.com=$gh4 gitlab.com=$gl4 host=$gw"
+          v timeout 8 bash -c "</dev/tcp/$gh4/22"                  # GitHub: allowed
           mustfail v timeout 8 bash -c "</dev/tcp/$gw/22"          # Docker host: refused
-          mustfail v timeout 8 bash -c '</dev/tcp/gitlab.com/22'   # any other server: refused
+          mustfail v timeout 8 bash -c "</dev/tcp/$gl4/22"         # any other server: refused
           sudo pkill -f 'http.server 22' || true
 
       - name: DNS only through the configured resolver; IPv6 closed

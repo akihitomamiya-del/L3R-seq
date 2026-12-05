@@ -143,7 +143,8 @@ iptables -t nat -A EGRESS_PROXY -d "$HOST_NETWORK" -j RETURN
 iptables -t nat -A EGRESS_PROXY -m set --match-set allowed-domains dst -j RETURN
 iptables -t nat -A EGRESS_PROXY -m owner --uid-owner egress-proxy -j RETURN
 iptables -t nat -A EGRESS_PROXY -p tcp -j REDIRECT --to-ports "$PORT"
-iptables -t nat -C OUTPUT -p tcp --dport 443 -j EGRESS_PROXY 2>/dev/null \
+# (-C output silenced: iptables-nft prints the rule it found)
+iptables -t nat -C OUTPUT -p tcp --dport 443 -j EGRESS_PROXY >/dev/null 2>&1 \
     || iptables -t nat -A OUTPUT -p tcp --dport 443 -j EGRESS_PROXY
 
 # filter (inserted at the top, ahead of the final REJECT):
@@ -152,7 +153,7 @@ iptables -t nat -C OUTPUT -p tcp --dport 443 -j EGRESS_PROXY 2>/dev/null \
 #     the "-o lo" rule does not match it. A direct connection to this port was
 #     already allowed by "-o lo"; nothing new is opened.
 #  2. nginx's workers connecting to the allowed hosts.
-add_top() { iptables -C OUTPUT "$@" 2>/dev/null || iptables -I OUTPUT 1 "$@"; }
+add_top() { iptables -C OUTPUT "$@" >/dev/null 2>&1 || iptables -I OUTPUT 1 "$@"; }
 add_top -p tcp -d 127.0.0.1 --dport "$PORT" -j ACCEPT
 add_top -p tcp --dport 443 -m owner --uid-owner egress-proxy -j ACCEPT
 
