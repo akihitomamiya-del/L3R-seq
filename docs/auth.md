@@ -338,6 +338,14 @@ Both reach their services through the container's egress proxy (see
 If a sign-in hangs, `egress-denied` shows any hostname that was refused, and
 `cat /run/firewall/proxy-status` should print `ok`.
 
+Codex runs without its own sandbox (it cannot work in this unprivileged
+container) and is set to ask before any command that is not known to be
+read-only (`approval_policy = "untrusted"` in `~/.codex/config.toml`). In the
+VS Code extension, the mode picker in the chat box decides this per
+conversation. Both agents can read everything the `vscode` user can, including
+each other's logins and the `gh` token; the firewall limits where data can go,
+it does not stop an agent from reading.
+
 ---
 
 ## Key files

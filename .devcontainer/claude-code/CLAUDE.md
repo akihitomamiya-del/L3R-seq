@@ -66,21 +66,40 @@ coding agents. Both run inside the container, behind the same firewall:
   `.devcontainer/claude-code/codex-config.toml` if missing:
   `sandbox_mode = "danger-full-access"` because Codex's bubblewrap sandbox
   cannot create namespaces in this unprivileged container (the container and
-  firewall are the boundary, as for Claude), no update check, no analytics.
+  firewall are the boundary, as for Claude), `approval_policy = "untrusted"`
+  (asks before any command that is not known to be read-only), no update
+  check, no analytics. In the VS Code extension the chat box's mode picker
+  decides per conversation.
 - **Antigravity** (Google): the VS Code extension `Google.google-antigravity`;
   its agent (`agy`) runs in the container. Sign in from its panel. Tokens and
   the agent binary live in `~/.gemini` (named volume). The Antigravity IDE's
   own dev-container mode was NOT chosen: it reportedly skips
   `postStartCommand`, so the firewall would never start.
-- **Egress proxy**: OpenAI is behind Cloudflare and Google's API hosts rotate
-  addresses, so the firewall's resolve-once address list cannot hold them.
-  Any HTTPS connection to an address outside that list is redirected to a
-  local nginx (user `egress-proxy`) that reads the requested hostname from
-  the TLS handshake (no decryption) and forwards only hostnames in
-  `.devcontainer/claude-code/egress-allow.txt`. `egress-denied` lists refused
-  hostnames; to allow one, add it to the file and rebuild. Status:
-  `/run/firewall/proxy-status` (a yellow shell banner when it failed; the rest
-  of the firewall is unaffected).
+- **Egress proxy** (`egress-proxy-start.sh`, run by `init-firewall.sh`):
+  OpenAI is behind Cloudflare and Google's API hosts rotate addresses, so the
+  firewall's resolve-once address list cannot hold them. Any HTTPS connection
+  to an address outside that list is redirected to a local nginx (user
+  `egress-proxy`) that reads the requested hostname from the TLS handshake
+  (no decryption), resolves it itself and connects only to hostnames in
+  `.devcontainer/claude-code/egress-allow.txt`. Keep that list short: hosts
+  through which anyone can store data are left out unless a tool cannot work
+  without them (`api.openai.com` is out; `storage.googleapis.com` is in only
+  because the Antigravity extension downloads its agent from it).
+  `egress-denied` lists refused hostnames. To allow one: add
+  it to the file and rebuild, or without a rebuild as root from the Docker
+  host (`docker exec -u 0 <ctr> ...`, steps in the script's header; an agent
+  in the container cannot do this). Status: `/run/firewall/proxy-status`
+  (yellow banner when it failed; the rest of the firewall is unaffected).
+- **Firewall rules that also changed with this** (all checked by the CI job
+  `devcontainer-sandbox.yml`, which builds the image): `sudo
+  start-firewall.sh` refuses to run while the firewall is up (marker chain
+  `FW_READY`; a re-run used to open egress for seconds while the rules were
+  rebuilt); sudo allows both helper scripts only without arguments; DNS only
+  to the resolvers in `/etc/resolv.conf`; IPv6 closed except loopback; a
+  missing status file gives a red "has not run" banner. Re-initialise
+  deliberately only as root from the host:
+  `docker exec -u 0 <ctr> /usr/local/bin/init-firewall.sh`. Outbound SSH
+  (port 22) is still open to any host.
 
 ## Step 04 RPI parallelism
 

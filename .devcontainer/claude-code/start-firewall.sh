@@ -23,6 +23,20 @@ STATUS_FILE="$STATE_DIR/status"
 MAX_RETRIES=3
 RETRY_DELAY=5
 
+# Run only while the firewall is NOT yet complete in this container. vscode may
+# run this script with sudo, and init-firewall.sh opens egress for a few
+# seconds while it rebuilds the rules, so re-running it on demand would be a
+# way around the firewall. init-firewall.sh creates the empty chain FW_READY as
+# its last step; only root can create or remove it, and a container restart
+# starts with empty rules (no marker), so the firewall is then set up again.
+# The status file is NOT used for this: /run survives a container restart.
+# (A deliberate re-initialisation, as root from the Docker host:
+#  docker exec -u 0 <container> /usr/local/bin/init-firewall.sh)
+if iptables -n -L FW_READY >/dev/null 2>&1; then
+    echo "Firewall already active in this container; not re-running it."
+    exit 0
+fi
+
 mkdir -p "$STATE_DIR"
 chmod 0755 "$STATE_DIR"
 

@@ -4,10 +4,16 @@
 # in ~/.codex/auth.json) survive rebuilds.
 
 # Codex's own command sandbox (bubblewrap) cannot create namespaces in this
-# unprivileged container, so commands would fail under it. Codex runs them
-# without it; the container and its egress firewall are the boundary, as for
-# Claude Code.
+# unprivileged container, so commands would fail under it. Codex therefore
+# runs them without it; the container and its egress firewall are the
+# boundary, as for Claude Code.
 sandbox_mode = "danger-full-access"
+
+# Because there is no sandbox, Codex asks before running a command unless it
+# is a known read-only one ("untrusted"). To let the model decide when to ask,
+# use "on-request"; "never" runs everything without asking. In the VS Code
+# extension the mode picker in the chat box decides this per conversation.
+approval_policy = "untrusted"
 
 # No update check (rebuild the container to update Codex), no analytics and no
 # feedback uploads (their hosts are not in egress-allow.txt).

@@ -39,7 +39,19 @@ refused since the container started.
 need an additional package, add it to the Dockerfile and rebuild the image
 rather than installing at runtime. If Codex or Antigravity reports a
 connection error, run `egress-denied`: a hostname it needs may be missing from
-`egress-allow.txt` (add it and rebuild).
+`egress-allow.txt`. Add it to the file and rebuild, or, to try it first
+without a rebuild, as root from the Docker host (an agent inside the container
+cannot do this):
+
+```bash
+docker exec -u 0 <container> sh -c 'echo <hostname> >> /etc/egress-proxy/egress-allow.txt'
+docker exec -u 0 <container> /usr/local/sbin/egress-proxy-start
+```
+
+`sudo /usr/local/bin/start-firewall.sh` only works when the firewall is not
+up (a re-run would open egress while the rules are rebuilt). To re-initialise
+it on purpose: `docker exec -u 0 <container> /usr/local/bin/init-firewall.sh`,
+or restart the container.
 
 ---
 
