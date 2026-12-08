@@ -240,6 +240,29 @@ lengthens a C run); these do not change editing calls.
 
 ---
 
+## Fewer molecules in runs made with v1.2.6 or earlier (UMI reading in step 04, fixed in v1.2.7)
+
+**Symptom**: none in the output itself. In `04_umi/.../umi_ref/umi_trim.log`
+cutadapt reports about a quarter of the reads as "too short", and
+`umi_cluster_stats.tsv` shows the same number for `total_reads` and
+`umis_extracted`.
+
+**Cause**: step 04 (`longread-umi` method) cut the UMI out as the stretch
+between the long flank and the 5-base flank, and cutadapt took the first
+place where the 5-base flank fits with one error. About a fifth of all
+15-base UMIs contain such a place. For these the stretch was shorter than 15
+bases, the read was dropped, and with it every read of that molecule. The
+share depends on the base composition of the UMIs (21-25% in PacBio runs,
+about a third for UMIs with equal base frequencies, as in the test fixture).
+Which molecules were lost depends on the UMI sequence only: lost and kept
+molecules had the same 3' ends, editing and 4sU label.
+
+**Fix**: since v1.2.7 the UMI is read by position (the 15 bases after the
+long flank; the short flank is checked right behind them). Earlier outputs
+are valid. To recover the molecules, run again from step 04 (steps 04 and 05
+are most of a run's time). Do not compare molecule counts of runs made before
+and after the fix.
+
 ## The same molecule in several UMI bins, or in several samples
 
 **Symptom**: A few molecules have hundreds of reads (typically long products

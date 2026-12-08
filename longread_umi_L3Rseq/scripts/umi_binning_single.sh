@@ -101,17 +101,24 @@ echo "[umi_binning_single] Extracting UMIs with cutadapt --revcomp..."
 FLANK3_RC=$(echo "$FLANK3" | tr 'ACGTacgt' 'TGCAtgca' | rev)
 FLANK5_RC=$(echo "$FLANK5" | tr 'ACGTacgt' 'TGCAtgca' | rev)
 
+# The UMI is the $UMI_LENGTH bases that follow the long flank; the short flank must
+# then stand right behind them (at most one substitution). Until v1.2.6 cutadapt
+# searched the short flank as the second part of a linked adapter
+# (-g "${FLANK3_RC}...${FLANK5_RC}"): it took the FIRST place where the 5-base
+# flank fits with one error, also inside the UMI, and the read was then dropped
+# as "too short". About a fifth of all UMIs contain such a place, so a fifth of
+# the molecules were lost (all reads of a molecule have the same UMI).
+#
 # A read longer than cutadapt's 4 MB input buffer stops it ("record does not
 # fit into buffer") after part of the reads; then it is run again with a 64 MB
 # buffer and, if needed, on one core (no limit). Same output either way.
 for CUTADAPT_EXTRA in "" "--buffer-size=64000000" "--cores=1"; do
   CUTADAPT_RC=0
   $CUTADAPT -j $THREADS -e 0.2 -O 11 \
-    -m $UMI_LENGTH -M $UMI_LENGTH \
     --discard-untrimmed \
     --revcomp \
-    -g "${FLANK3_RC}...${FLANK5_RC}" \
-    -o $UMI_DIR/umi_extracted.fq $CUTADAPT_EXTRA \
+    -g "${FLANK3_RC}" \
+    -o $UMI_DIR/umi_flank_trimmed.fq $CUTADAPT_EXTRA \
     $TRIM_DIR/reads_tf.fq > $UMI_DIR/umi_trim.log 2>&1 || CUTADAPT_RC=$?
   [ "$CUTADAPT_RC" -ne 0 ] && [ "$CUTADAPT_EXTRA" != "--cores=1" ] \
     && grep -q 'does not fit into buffer' $UMI_DIR/umi_trim.log || break
@@ -121,6 +128,35 @@ if [ "$CUTADAPT_RC" -ne 0 ]; then
   tail -n 3 $UMI_DIR/umi_trim.log >&2
   tool_failed "cutadapt (UMI extraction)" "$CUTADAPT_RC"
 fi
+
+# Keep a read when the short flank stands right behind the UMI, with at most one
+# error (a substitution, or one base missing or added after the flank's first
+# base: the reads cutadapt kept before are all kept, with the same UMI).
+$GAWK -v n="$UMI_LENGTH" -v f="$FLANK5_RC" '
+  function flank_follows(s,    L, i, d, a, b) {
+    L = length(f)
+    if (length(s) < n + L - 1) return 0
+    a = substr(s, n + 1, L); d = 0
+    for (i = 1; i <= L; i++) if (substr(a, i, 1) != substr(f, i, 1)) d++
+    if (d <= 1) return 1
+    a = substr(s, n + 1, L - 1); b = substr(s, n + 1, L + 1)
+    for (i = 2; i <= L; i++) {
+      if (substr(f, 1, i - 1) substr(f, i + 1) == a) return 1                       # one base of the flank missing
+      if (length(b) == L + 1 && substr(b, 1, i - 1) substr(b, i + 1) == f) return 1 # one base added
+    }
+    return 0
+  }
+  NR%4==1 { h = $0 }
+  NR%4==2 { s = $0 }
+  NR%4==0 {
+    total++
+    if (flank_follows(s)) { print h "\n" substr(s, 1, n) "\n+\n" substr($0, 1, n); kept++ }
+  }
+  END { printf "reads with the long flank: %d; UMI followed by the short flank: %d\n", total, kept > "/dev/stderr" }
+' $UMI_DIR/umi_flank_trimmed.fq > $UMI_DIR/umi_extracted.fq 2>> $UMI_DIR/umi_trim.log \
+  || tool_failed "gawk (UMI extraction)" $?
+rm -f $UMI_DIR/umi_flank_trimmed.fq
+READS_IN=$($GAWK '/^Total reads processed:/ { gsub(",", "", $4); print $4; exit }' $UMI_DIR/umi_trim.log)
 
 # Check output
 if [ ! -s "$UMI_DIR/umi_extracted.fq" ]; then
@@ -168,11 +204,13 @@ $GAWK -v pre="umi" '
 rm -f $UMI_DIR/umi_u_unsorted.fa
 
 # Cluster at 90% identity (allows 1bp mismatch on 15bp UMIs).
+# -qmask none: by default vsearch masks low-complexity sequence (a run of
+# about eight T's is enough) and then joined UMIs that have nothing in common.
 # Kept as a safety net: on some datasets this merges near-identical UMIs
 # that deduplication missed. Consistent with the 1-mismatch tolerance
 # used in the BWA bin assignment stage.
 $USEARCH -cluster_fast $UMI_DIR/umi_u.fa \
-  -id 0.90 \
+  -id 0.90 -qmask none \
   -centroids $UMI_DIR/umi_c.fa \
   -uc $UMI_DIR/umi_c.txt \
   -sizein -sizeout -strand both $USEARCH_MINSIZE_FLAG $USEARCH_MINSEQLENGTH_FLAG 2>"$_TOOL_STDERR" \
@@ -216,7 +254,7 @@ $GAWK '
     match($0, /size=([0-9]+)/, a)
     if (a[1]+0 > max_s) max_s = a[1]+0
   }
-' TR="$UMI_COUNT" UE="$UMI_COUNT" BD="$BINNING_DIR" $UMI_DIR/umi_c.fa
+' TR="${READS_IN:-$UMI_COUNT}" UE="$UMI_COUNT" BD="$BINNING_DIR" $UMI_DIR/umi_c.fa
 
 # Build UMI references: remove singletons (size=1).
 # Singletons are UMIs seen in only 1 read — likely sequencing errors.
