@@ -87,6 +87,7 @@ RUN_SCOPED_KEYS: tuple[str, ...] = (
     "umi_method",
     "count_pattern",
     "repair_indel_pairs",
+    "keep_chimeric",
     "introns",
     "umi_probe",
     "blast_db",

@@ -458,6 +458,7 @@ rule correct:
         pattern=config["pattern"],
         count_pattern=config.get("count_pattern", ""),
         repair_indels=1 if _on("repair_indel_pairs") else 0,
+        keep_chimeric=1 if _on("keep_chimeric") else 0,
         introns=config.get("introns", ""),
         clip_thresh=config["clip_thresh"],
         blast_db=config.get("blast_db", ""),
@@ -468,6 +469,7 @@ rule correct:
         extra=""
         [ -n "{params.count_pattern}" ] && extra="$extra --count-pattern {params.count_pattern}"
         [ "{params.repair_indels}" = 1 ] && extra="$extra --repair-indel-pairs"
+        [ "{params.keep_chimeric}" = 1 ] && extra="$extra --keep-chimeric"
         [ -n "{params.introns}"       ] && extra="$extra --introns {params.introns}"
         [ -n "{params.blast_db}"      ] && extra="$extra --blast-db {params.blast_db}"
         [ -n "{params.blast_db2}"     ] && extra="$extra --blast-db2 {params.blast_db2}"

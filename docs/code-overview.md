@@ -271,7 +271,7 @@ marks annotated introns as spliced or retained.
 |---|---|
 | `3E` | 3' end position on the reference |
 | `RC`, `RS` | length and sequence of the remaining 3' tail |
-| `TL` | 1 if the clipped part has a BLAST hit in the organelle genome |
+| `TL` | 1 if the clipped part has a BLAST hit in the organelle genome; 2 if it has a hit in the cDNA database and the read was kept (`--keep-chimeric`); 0 otherwise |
 | `DS` | sort key: 3' end x 10000 + tail length |
 | `EC` | editing events (mismatches of the `--pattern`) |
 | `SC` | mismatches of `--count-pattern` (only if given, e.g. `TC` for 4sU labelling) |
@@ -283,9 +283,9 @@ marks annotated introns as spliced or retained.
 | | |
 |---|---|
 | **Input** | `07_map/{bc}/{s}/{s}_mapped_only.sam`, `08_variants/{bc}/{s}/observed_variants.txt`, reference FASTA |
-| **Output** | `09_correct/{bc}/{s}/{s}_corrected.sam`, `{s}_corrected.sort.bam`; with BLAST also `{s}_chimeric_rightclip.sam` / `.sort.bam` (reads set aside) and the BLAST queries and results; with `--repair-indel-pairs` also `{s}_indel_repair.tsv` (the repaired reads) |
+| **Output** | `09_correct/{bc}/{s}/{s}_corrected.sam`, `{s}_corrected.sort.bam`; with BLAST also `{s}_chimeric_rightclip.sam` / `.sort.bam` (reads set aside; none with `--keep-chimeric`) and the BLAST queries and results; with `--repair-indel-pairs` also `{s}_indel_repair.tsv` (the repaired reads) |
 | **Command** | `L3Rseq correct --input <dir> --outdir <dir> --ref <file> --pattern CT` |
-| **Options** | `--var`, `--count-pattern`, `--repair-indel-pairs` (4sU runs: re-read insertion + deletion pairs made by a conversion next to an editing site, see [troubleshooting](troubleshooting.md)), `--introns` (BED file or `start-end,...`), `--clip-thresh`, `--blast-db`, `--blast-db2` |
+| **Options** | `--var`, `--count-pattern`, `--repair-indel-pairs` (4sU runs: re-read insertion + deletion pairs made by a conversion next to an editing site, see [troubleshooting](troubleshooting.md)), `--keep-chimeric` (reads with a cDNA hit stay in the output, marked `TL:i:2`), `--introns` (BED file or `start-end,...`), `--clip-thresh`, `--blast-db`, `--blast-db2` |
 | **Tools** | pysam; blastn if databases are given |
 
 The algorithm is in modules without file access, each with its own tests:

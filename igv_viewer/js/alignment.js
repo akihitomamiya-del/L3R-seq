@@ -344,8 +344,8 @@
 
     const SJ_COLORS = { "S": "#2ecc71", "R": "#e74c3c", "-": "#95a5a6" };
     const SJ_LABELS = { "S": "spliced", "R": "retained", "-": "not spanned" };
-    const TL_COLORS = { "0": "#5dade2", "1": "#e74c3c" };
-    const TL_LABELS = { "0": "normal", "1": "translocation" };
+    const TL_COLORS = { "0": "#5dade2", "1": "#e74c3c", "2": "#f39c12" };
+    const TL_LABELS = { "0": "normal", "1": "translocation", "2": "chimera with another RNA (kept)" };
 
     function makeColorTable(map) {
       return { getColor(key) { return map[String(key)] || "#cccccc"; } };

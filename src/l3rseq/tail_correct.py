@@ -98,6 +98,9 @@ class SampleStats:
     chimeric_reads: int
     blast_queries: int
     repaired_reads: int = 0
+    #: Reads with a cDNA hit that were kept in the corrected output and
+    #: marked TL=2 (``--keep-chimeric``); 0 when the option is off.
+    kept_chimeric_reads: int = 0
 
 
 # ============================================================================
@@ -160,6 +163,7 @@ def compute_correction(
     blast_cdna_hit: bool = False,
     repair_indels: bool = False,
     repair_variants: frozenset[str] | None = None,
+    keep_chimeric: bool = False,
 ) -> CorrectionResult:
     """Compute the step-09 correction for a single read.
 
@@ -186,7 +190,8 @@ def compute_correction(
         blast_chrm_hit: True if this read's right-clip hit the ChrM
             BLAST DB (translocation → TL=1).
         blast_cdna_hit: True if this read's right-clip hit the cDNA
-            BLAST DB (PCR chimera → route to chimeric output).
+            BLAST DB (chimera with another RNA → route to chimeric
+            output, or with ``keep_chimeric`` keep the read and mark TL=2).
         repair_indels: Re-read insertion + deletion pairs made by a
             conversion next to an editing site before anything else is
             computed (:mod:`l3rseq.indel_pairs`). Off by default: the
@@ -194,13 +199,17 @@ def compute_correction(
         repair_variants: Editing sites the repair may use to explain a
             mismatch; ``None`` = ``known_variants``. The walk into the 3'
             clip always uses ``known_variants``.
+        keep_chimeric: Treat a read with a cDNA hit like any other read
+            (same CIGAR, 3' end, tail and tags as without BLAST) and mark it
+            with TL=2 instead of setting it aside. Off by default.
 
     Returns:
         :class:`CorrectionResult` with the new CIGAR and tag set.
     """
-    # cDNA hit → PCR chimera. Strip tags, return as-is. Matches
-    # legacy/09_tail_correct.sh@v1.2.1:172-177.
-    if blast_cdna_hit:
+    # cDNA hit → chimera with another RNA. Strip tags, return as-is. Matches
+    # legacy/09_tail_correct.sh@v1.2.1:172-177. With keep_chimeric the read
+    # goes on like any other and is only marked (TL=2, below).
+    if blast_cdna_hit and not keep_chimeric:
         return CorrectionResult(
             kind=ReadKind.CHIMERIC,
             new_cigar=cigar_str,
@@ -231,7 +240,10 @@ def compute_correction(
     # 3' end and the walk start would land upstream by the intron length.
     total_n = _sum_n_ops(cigar_str)
 
-    translocation = 1 if blast_chrm_hit else 0
+    # TL: 1 = right clip found in the organelle database, 2 = found in the
+    # cDNA database and kept (keep_chimeric). The organelle search comes
+    # first and a read with a hit there is not searched again (blast.py).
+    translocation = 1 if blast_chrm_hit else 2 if blast_cdna_hit else 0
 
     if rightclip_n == 0:
         result = _compute_no_clip(
@@ -520,6 +532,7 @@ def tail_correct_sample(
     introns: list[Intron],
     repair_indels: bool = False,
     repair_variants: frozenset[str] | None = None,
+    keep_chimeric: bool = False,
 ) -> SampleStats:
     """Process one sample's mapped_only SAM into corrected + chimeric BAMs.
 
@@ -532,6 +545,11 @@ def tail_correct_sample(
     repaired reads (one row per read; written also when it has no row, so
     its presence says the option was on). ``repair_variants`` are the editing
     sites the repair may use (default: ``known_variants``).
+
+    With ``keep_chimeric`` a read whose right clip hits the cDNA database is
+    not set aside: it is corrected like any other read, written to the
+    corrected output and marked TL=2. No chimeric BAM is written then, and
+    one left by an earlier run without the option is removed.
     """
     rpi_name = input_sam_path.parent.name
     prefix = f"{rpi_name}_"
@@ -559,6 +577,7 @@ def tail_correct_sample(
     # Main pass: iterate reads, process, write both output SAMs
     corrected_count = 0
     chimeric_count = 0
+    kept_chimeric_count = 0
     total = 0
     with pysam.AlignmentFile(str(input_sam_path), "r") as fin:
         with (
@@ -594,7 +613,10 @@ def tail_correct_sample(
                     blast_cdna_hit=idx in cdna_hits,
                     repair_indels=repair_indels,
                     repair_variants=repair_variants,
+                    keep_chimeric=keep_chimeric,
                 )
+                if keep_chimeric and idx in cdna_hits:
+                    kept_chimeric_count += 1
 
                 if result.kind == ReadKind.CHIMERIC:
                     read.set_tags([])
@@ -627,6 +649,11 @@ def tail_correct_sample(
     if chimeric_count > 0:
         pysam.sort("-o", str(chimeric_sort), str(chimeric_sam))
         pysam.index(str(chimeric_sort))
+    elif keep_chimeric:
+        # these reads are now in the corrected output: a chimeric BAM left by
+        # an earlier run without the option would list them a second time
+        chimeric_sort.unlink(missing_ok=True)
+        Path(f"{chimeric_sort}.bai").unlink(missing_ok=True)
 
     if repair_indels:
         with repair_table.open("w") as fh:
@@ -644,6 +671,7 @@ def tail_correct_sample(
         chimeric_reads=chimeric_count,
         blast_queries=len(blast_queries),
         repaired_reads=len(repair_rows),
+        kept_chimeric_reads=kept_chimeric_count,
     )
 
 
@@ -698,6 +726,7 @@ def tail_correct_directory(
     variants_dir: Path | None,
     introns_spec: str,
     repair_indels: bool = False,
+    keep_chimeric: bool = False,
 ) -> None:
     """Iterate all barcode/rpi samples in ``input_dir`` and correct each.
 
@@ -721,6 +750,17 @@ def tail_correct_directory(
         _LOG.info("    Intron annotations loaded: %d intron(s)", len(introns))
 
     _log_blast_status(chrm_db, cdna_db, clip_thresh)
+    if keep_chimeric:
+        if blast_db_exists(cdna_db):
+            _LOG.info(
+                "    Chimeric reads are KEPT: a read whose right clip is found "
+                "in the cDNA database stays in the corrected output, marked TL=2"
+            )
+        else:
+            _LOG.warning(
+                "    WARNING: --keep-chimeric without a cDNA database "
+                "(--blast-db2): no read can be marked TL=2."
+            )
     if repair_indels:
         _LOG.info(
             "    Indel-pair repair is ON: insertion + deletion pairs explained "
@@ -815,19 +855,30 @@ def tail_correct_directory(
                 introns=introns,
                 repair_indels=repair_indels,
                 repair_variants=known_variants | run_sites if repair_indels else None,
+                keep_chimeric=keep_chimeric,
             )
             if repair_indels:
                 _LOG.info(
                     "    indel-pair repair: %d read(s) repaired",
                     stats.repaired_reads,
                 )
-            _LOG.info(
-                "    %d reads → %d corrected, %d chimeric (BLAST queries: %d)",
-                stats.total_reads,
-                stats.corrected_reads,
-                stats.chimeric_reads,
-                stats.blast_queries,
-            )
+            if keep_chimeric:
+                _LOG.info(
+                    "    %d reads → %d corrected, of them %d chimeric kept "
+                    "(TL=2) (BLAST queries: %d)",
+                    stats.total_reads,
+                    stats.corrected_reads,
+                    stats.kept_chimeric_reads,
+                    stats.blast_queries,
+                )
+            else:
+                _LOG.info(
+                    "    %d reads → %d corrected, %d chimeric (BLAST queries: %d)",
+                    stats.total_reads,
+                    stats.corrected_reads,
+                    stats.chimeric_reads,
+                    stats.blast_queries,
+                )
 
     _LOG.info("[Step 09py] Done. Output in %s", correct_root)
 
@@ -912,6 +963,16 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--keep-chimeric",
+        action="store_true",
+        help=(
+            "Keep a read whose right clip is found in the cDNA database "
+            "(--blast-db2) in the corrected output, corrected like any other "
+            "read and marked TL=2, instead of setting it aside as chimeric. "
+            "Off by default."
+        ),
+    )
+    parser.add_argument(
         "--threads",
         type=int,
         default=1,
@@ -941,6 +1002,7 @@ def main(argv: list[str] | None = None) -> int:
         variants_dir=args.variants_dir,
         introns_spec=args.introns,
         repair_indels=args.repair_indel_pairs,
+        keep_chimeric=args.keep_chimeric,
     )
     return 0
 

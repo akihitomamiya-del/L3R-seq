@@ -560,6 +560,7 @@ cmd_correct() {
     local threads="$DEFAULT_CORRECT_THREADS"
     local count_pattern=""
     local repair_indel_pairs=0
+    local keep_chimeric=0
     local introns=""
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -570,12 +571,13 @@ cmd_correct() {
             --pattern)       require_arg "$1" "${2:-}"; pattern="$2"; shift 2 ;;
             --count-pattern) require_arg "$1" "${2:-}"; count_pattern="$2"; shift 2 ;;
             --repair-indel-pairs) repair_indel_pairs=1; shift ;;
+            --keep-chimeric) keep_chimeric=1; shift ;;
             --introns)       require_arg "$1" "${2:-}"; introns="$2"; shift 2 ;;
             --blast-db)      require_arg "$1" "${2:-}"; blast_db_path="$2"; shift 2 ;;
             --blast-db2)     require_arg "$1" "${2:-}"; blast_db2_path="$2"; shift 2 ;;
             --clip-thresh)   require_arg "$1" "${2:-}"; clip_thresh="$2"; shift 2 ;;
             --threads)       require_arg "$1" "${2:-}"; threads="$2"; shift 2 ;;
-            --help)          echo "Usage: L3Rseq correct --input <dir> --outdir <dir> --ref <file> [--var <file>] [--pattern <str>] [--count-pattern <str>] [--repair-indel-pairs] [--introns <spec>] [--threads <n>]"; return 0 ;;
+            --help)          echo "Usage: L3Rseq correct --input <dir> --outdir <dir> --ref <file> [--var <file>] [--pattern <str>] [--count-pattern <str>] [--repair-indel-pairs] [--keep-chimeric] [--introns <spec>] [--threads <n>]"; return 0 ;;
             *)               echo "Unknown option: $1" >&2; return 1 ;;
         esac
     done
@@ -601,6 +603,7 @@ cmd_correct() {
     [ -n "$var_file" ] && _py_args+=(--var "$var_file")
     [ -n "$count_pattern" ] && _py_args+=(--count-pattern "$count_pattern")
     [ "$repair_indel_pairs" = 1 ] && _py_args+=(--repair-indel-pairs)
+    [ "$keep_chimeric" = 1 ] && _py_args+=(--keep-chimeric)
     [ -n "$blast_db_path" ] && _py_args+=(--blast-db "$blast_db_path")
     [ -n "$blast_db2_path" ] && _py_args+=(--blast-db2 "$blast_db2_path")
     [ -n "$introns" ] && _py_args+=(--introns "$introns")
@@ -886,6 +889,7 @@ cmd_run() {
     local umi_flank3="$DEFAULT_UMI_FLANK3"
     local count_pattern="${YAML_COUNT_PATTERN:-}"
     local repair_indel_pairs="${YAML_REPAIR_INDEL_PAIRS:-0}"
+    local keep_chimeric="${YAML_KEEP_CHIMERIC:-0}"
     local keep_intermediates=0
     # Library-specific overrides (default to config.yaml values; for adapter/target
     # customization, edit config.yaml or use the individual subcommands directly)
@@ -908,6 +912,7 @@ cmd_run() {
             --pattern)            require_arg "$1" "${2:-}"; pattern="$2"; shift 2 ;;
             --count-pattern)      require_arg "$1" "${2:-}"; count_pattern="$2"; shift 2 ;;
             --repair-indel-pairs) repair_indel_pairs=1; shift ;;
+            --keep-chimeric)      keep_chimeric=1; shift ;;
             --prefix)             require_arg "$1" "${2:-}"; prefix="$2"; shift 2 ;;
             --start-at)           require_arg "$1" "${2:-}"; start_at="$2"; shift 2 ;;
             --stop-at)            require_arg "$1" "${2:-}"; stop_at="$2"; shift 2 ;;
@@ -952,6 +957,9 @@ UMI & editing:
   --count-pattern <str>   Secondary count-only pattern, e.g., TC for SLAM-seq
   --repair-indel-pairs    4sU runs: step 09 re-reads insertion + deletion pairs
                           that a conversion next to an editing site makes
+  --keep-chimeric         Step 09 keeps reads whose 3' clip is found in the cDNA
+                          database, marked TL=2 (translocation = 2 in the CSV),
+                          instead of setting them aside
   --umi-flank5 <seq>      5' UMI flanking sequence (longread-umi method)
   --umi-flank3 <seq>      3' UMI flanking sequence (longread-umi method)
   --target-fwd <seq>      Forward target sequence for extraction (step 06)
@@ -1235,6 +1243,7 @@ RUNHELP
         [ -n "$run_var_file" ] && _py_args+=(--var "$run_var_file")
         [ -n "$count_pattern" ] && _py_args+=(--count-pattern "$count_pattern")
         [ "$repair_indel_pairs" = 1 ] && _py_args+=(--repair-indel-pairs)
+        [ "$keep_chimeric" = 1 ] && _py_args+=(--keep-chimeric)
         [ -n "$blast_db_path" ] && _py_args+=(--blast-db "$blast_db_path")
         [ -n "$blast_db2_path" ] && _py_args+=(--blast-db2 "$blast_db2_path")
         [ -n "$introns" ] && _py_args+=(--introns "$introns")

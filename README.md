@@ -225,7 +225,7 @@ Step 09 annotates each read with custom SAM tags, visible in the viewer and expo
 | 3E | 3' end position on reference |
 | RC | Remaining right-clip length after correction |
 | RS | Remaining right-clip sequence (e.g., poly(A) tail) |
-| TL | Translocation flag (1 = the right clip hits the organelle BLAST database; 0 otherwise, also when no BLAST database is available) |
+| TL | Translocation flag (1 = the right clip hits the organelle BLAST database; 2 = it hits the cDNA database and the read was kept with `--keep-chimeric`; 0 otherwise, also when no BLAST database is available) |
 | SJ | Splice junction pattern (S/R/- per intron) |
 | SI | Splice index (count of spliced introns) |
 | IR | Intron retention count (count of retained introns) |
