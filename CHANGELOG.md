@@ -4,6 +4,8 @@ All notable changes are documented here.
 
 ## [Unreleased]
 
+## [1.2.7] - 2026-12-08
+
 ### Fixed
 - **Step 04 lost about a fifth of the molecules when it read the UMI**
   (`longread-umi` method). The UMI was cut out by cutadapt as the stretch

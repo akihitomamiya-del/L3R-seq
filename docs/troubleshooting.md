@@ -240,7 +240,7 @@ lengthens a C run); these do not change editing calls.
 
 ---
 
-## Fewer molecules in runs made with v1.2.6 or earlier (UMI reading in step 04)
+## Fewer molecules in runs made with v1.2.6 or earlier (UMI reading in step 04, fixed in v1.2.7)
 
 **Symptom**: none in the output itself. In `04_umi/.../umi_ref/umi_trim.log`
 cutadapt reports about a quarter of the reads as "too short", and
@@ -257,7 +257,7 @@ about a third for UMIs with equal base frequencies, as in the test fixture).
 Which molecules were lost depends on the UMI sequence only: lost and kept
 molecules had the same 3' ends, editing and 4sU label.
 
-**Fix**: later versions read the UMI by position (the 15 bases after the
+**Fix**: since v1.2.7 the UMI is read by position (the 15 bases after the
 long flank; the short flank is checked right behind them). Earlier outputs
 are valid. To recover the molecules, run again from step 04 (steps 04 and 05
 are most of a run's time). Do not compare molecule counts of runs made before

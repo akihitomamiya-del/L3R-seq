@@ -324,7 +324,7 @@ address the issue.
   (step 04, `longread-umi`): a UMI that itself contained something like the
   5-base flank was cut short by cutadapt's linked adapter and all reads of the
   molecule were dropped. The loss depends on the UMI sequence only (yield, not
-  bias). Since the fix the UMI is read by position (15 bases after the long
+  bias). Since v1.2.7 the UMI is read by position (15 bases after the long
   flank, short flank checked behind them), vsearch clusters with `-qmask none`
   and `total_reads` in `umi_cluster_stats.tsv` is the true input count. Do not
   compare molecule counts across the fix; to recover the molecules of an old
