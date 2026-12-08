@@ -4,6 +4,23 @@ All notable changes are documented here.
 
 ## [Unreleased]
 
+### Added
+- **Step 09 can keep chimeric reads and mark them** (`keep_chimeric: true`,
+  `--keep-chimeric` for `L3Rseq run` and `L3Rseq correct`; off by default). A
+  read whose 3' clip is found in the cDNA database (the reverse transcriptase
+  switched onto another RNA) is set aside by default and is in no later
+  table. With the option it stays in the corrected BAM and the CSV, corrected
+  like any other read, and carries `TL:i:2` (`translocation` column of the
+  CSV; 1 is still a clip found in the organelle database). No
+  `*_chimeric_rightclip` file is written then. An analysis that decides about
+  chimeras itself needed a second run of steps 09-10 without BLAST to get
+  these rows; with the option one run gives them. Checked on the two 4sU genes
+  of a PacBio run (128 libraries): without the marked rows every CSV equals
+  the table made with BLAST (2,726 rows marked), and with the mark set to 0
+  every CSV equals the table made without BLAST, row for row. Step 11 counts
+  the kept reads as molecules of the gene. The viewer shows them as a third
+  group when reads are coloured or grouped by `TL`.
+
 ## [1.2.7] - 2026-12-08
 
 ### Fixed

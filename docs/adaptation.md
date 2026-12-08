@@ -201,7 +201,7 @@ In L3R-seq, the reference sequence represents the genomic (DNA) sequence. Becaus
 
 The CIGAR-walk correction parses the right-clipped portion and performs a base-by-base comparison between the clipped sequence and the downstream reference, tolerating mismatches at positions known to undergo RNA editing (from step 08). The comparison proceeds until a non-editing mismatch or the end of the reference is encountered, at which point the CIGAR is rebuilt with updated match and soft-clip counts. The remaining soft-clipped sequence after correction represents the true non-templated 3' extension (e.g., poly(A) tail).
 
-Right-clipped sequences exceeding 50 bp are additionally searched by BLAST against the organellar genome to detect translocation events (e.g., trans-splicing or DNA recombination). Reads with an organellar hit are flagged (`TL:i:1`). Reads with no organellar hit are searched against a cDNA database; those matching elsewhere (e.g., ribosomal RNA) are classified as chimeric artifacts and separated for manual review. A user-supplied file of known editing positions (`--var`) can be used in addition to or instead of the positions detected in step 08.
+Right-clipped sequences exceeding 50 bp are additionally searched by BLAST against the organellar genome to detect translocation events (e.g., trans-splicing or DNA recombination). Reads with an organellar hit are flagged (`TL:i:1`). Reads with no organellar hit are searched against a cDNA database; those matching elsewhere (e.g., ribosomal RNA) are classified as chimeric artifacts and separated for manual review, or with `--keep-chimeric` kept and flagged (`TL:i:2`). A user-supplied file of known editing positions (`--var`) can be used in addition to or instead of the positions detected in step 08.
 
 ## BLAST databases
 
@@ -221,6 +221,18 @@ Two BLAST databases are searched in order:
    contamination) are classified as chimeric artifacts and written to a
    separate file (`09_correct/<barcode>/<sample>/<sample>_chimeric_rightclip.sam`)
    for manual review.
+
+**Keeping chimeric reads (`keep_chimeric: true`, `--keep-chimeric`).** A read
+of the second kind is a molecule of the target whose 3' part comes from
+another RNA: the reverse transcriptase switched templates. By default it
+leaves the analysis at step 09. With the option it stays in the corrected BAM
+and in the CSV of step 10, corrected exactly like a read without a hit (the
+same CIGAR, 3' end, tail and tags as in a run without BLAST), and is marked
+`TL:i:2`. An analysis that wants to decide about chimeras itself (for
+example, keep those whose 3' end is certain) then needs one run and one
+table, not a second run of steps 09-10 without BLAST. Step 11 counts the kept
+reads as molecules of the gene. The option is off by default and does nothing
+without a cDNA database.
 
 **No BLAST database is shipped.** Until you build them, step 09 runs without
 BLAST: it says so in a warning, `TL` is 0 for every read and chimeric reads

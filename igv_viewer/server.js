@@ -256,7 +256,7 @@ function handleRequest(req, res) {
       if (tags.includes("EC")) state.sorting_tips.push("Sort by EC tag: groups reads by editing count");
       if (tags.includes("SC")) state.sorting_tips.push("Sort by SC tag: separates SLAM labeling gradient (0→high)");
       if (tags.includes("SJ")) state.sorting_tips.push("Sort by SJ tag: groups spliced (S) vs retained (R) vs unspanned (-)");
-      if (tags.includes("TL")) state.sorting_tips.push("Sort by TL tag: separates translocations (TL:i:1) from normal");
+      if (tags.includes("TL")) state.sorting_tips.push("Sort by TL tag: separates translocations (TL:i:1) and kept chimeras (TL:i:2) from normal");
       if (tags.includes("NC")) state.sorting_tips.push("Sort by NC tag: groups by noise level");
     } catch (e) { console.warn("[warn] tag discovery: " + e.message); }
     const json = JSON.stringify(state, null, 2);

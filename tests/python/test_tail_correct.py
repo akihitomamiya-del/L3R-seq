@@ -11,16 +11,21 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+import pysam
 import pytest
 
+from l3rseq import tail_correct
+from l3rseq.blast import BatchBlastResult
 from l3rseq.splice import Intron
 from l3rseq.tail_correct import (
     CorrectionResult,
     ReadKind,
+    SampleStats,
     _extract_rightclip_seq,
     _log_blast_status,
     _sum_m_ops,
     compute_correction,
+    tail_correct_sample,
 )
 
 
@@ -445,3 +450,131 @@ class TestBlastStatusMessage:
         with caplog.at_level(logging.WARNING, logger="l3rseq.tail_correct"):
             _log_blast_status(chrm, cdna, 50)
         assert caplog.text == ""
+
+
+# ============================================================================
+# --keep-chimeric: reads with a cDNA hit stay in the corrected output (TL=2)
+# ============================================================================
+
+
+class TestKeepChimeric:
+    def test_cdna_hit_is_corrected_like_a_read_without_hit(self) -> None:
+        kw = _kwargs(cigar_str="5M4S", query_seq="ACGTACGTT")  # walk extends 3 of the 4
+        plain = compute_correction(**kw)
+        kept = compute_correction(**kw, blast_cdna_hit=True, keep_chimeric=True)
+        assert kept.kind == ReadKind.CORRECTED
+        assert kept.new_cigar == plain.new_cigar == "8M1S"
+        tags_plain = {name: value for name, value, _ in plain.tags}
+        tags_kept = {name: value for name, value, _ in kept.tags}
+        assert tags_plain["TL"] == 0
+        assert tags_kept["TL"] == 2
+        # nothing but the mark differs from the run without BLAST
+        assert {**tags_kept, "TL": 0} == tags_plain
+        assert [name for name, _, _ in kept.tags] == [name for name, _, _ in plain.tags]
+
+    def test_cdna_hit_without_clip_is_marked_too(self) -> None:
+        kept = compute_correction(**_kwargs(), blast_cdna_hit=True, keep_chimeric=True)
+        assert kept.kind == ReadKind.CORRECTED
+        assert {name: value for name, value, _ in kept.tags}["TL"] == 2
+
+    def test_option_alone_marks_nothing(self) -> None:
+        result = compute_correction(
+            **_kwargs(cigar_str="5M4S", query_seq="ACGTATCGA"), keep_chimeric=True
+        )
+        assert {name: value for name, value, _ in result.tags}["TL"] == 0
+
+    def test_organelle_hit_keeps_its_mark(self) -> None:
+        result = compute_correction(
+            **_kwargs(cigar_str="5M4S", query_seq="ACGTATCGA"),
+            blast_chrm_hit=True,
+            keep_chimeric=True,
+        )
+        assert {name: value for name, value, _ in result.tags}["TL"] == 1
+
+    def test_off_by_default_the_read_is_set_aside(self) -> None:
+        result = compute_correction(
+            **_kwargs(cigar_str="5M4S", query_seq="ACGTATCGA"), blast_cdna_hit=True
+        )
+        assert result.kind == ReadKind.CHIMERIC
+
+
+def _write_sample(tmp_path: Path) -> tuple[Path, dict[str, str]]:
+    """Two reads on a 200-nt reference; read 2 has a 60-nt right clip."""
+    ref = "".join("ACGT"[i % 4] for i in range(200))
+    clip = "TTGCA" * 12
+    sample = tmp_path / "07_map" / "barcode01" / "barcode01_RPI_1"
+    sample.mkdir(parents=True, exist_ok=True)
+    sam = sample / "barcode01_RPI_1_mapped_only.sam"
+    sam.write_text(
+        "@SQ\tSN:ref\tLN:200\n"
+        f"plain\t0\tref\t1\t60\t40M\t*\t0\t0\t{ref[:40]}\t*\n"
+        f"chim\t0\tref\t1\t60\t40M60S\t*\t0\t0\t{ref[:40]}{clip}\t*\n"
+    )
+    return sam, {"ref": ref}
+
+
+def _rows(bam_path: Path) -> dict[str, tuple[str | None, dict[str, object]]]:
+    with pysam.AlignmentFile(str(bam_path)) as bam:
+        return {r.query_name or "": (r.cigarstring, dict(r.get_tags())) for r in bam}
+
+
+class TestKeepChimericSample:
+    """Sample level, with the BLAST search replaced by a fixed answer."""
+
+    def _run(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        hits: frozenset[int],
+        keep: bool,
+        out: str = "out",
+    ) -> tuple[Path, SampleStats]:
+        sam, ref_seqs = _write_sample(tmp_path)
+        monkeypatch.setattr(
+            tail_correct,
+            "run_batch_blast",
+            lambda queries, chrm_db, cdna_db, tmp_dir: BatchBlastResult(
+                chrm_hits=frozenset(), cdna_hits=hits,
+                query_fasta_path=None, chrm_raw_path=None, cdna_raw_path=None,
+            ),
+        )
+        out_dir = tmp_path / out
+        stats = tail_correct_sample(
+            input_sam_path=sam, output_dir=out_dir, ref_seqs=ref_seqs,
+            known_variants=frozenset(), pattern="CT", count_pattern="",
+            clip_thresh=50, chrm_db=None, cdna_db=None, introns=[], keep_chimeric=keep,
+        )
+        return out_dir, stats
+
+    def test_default_sets_the_read_aside(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        out, stats = self._run(tmp_path, monkeypatch, hits=frozenset({2}), keep=False)
+        assert (stats.corrected_reads, stats.chimeric_reads, stats.kept_chimeric_reads) == (1, 1, 0)
+        assert list(_rows(out / "barcode01_RPI_1_corrected.sort.bam")) == ["plain"]
+        assert list(_rows(out / "barcode01_RPI_1_chimeric_rightclip.sort.bam")) == ["chim"]
+
+    def test_kept_read_equals_the_run_without_blast_except_the_mark(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        no_blast, _ = self._run(tmp_path, monkeypatch, hits=frozenset(), keep=False, out="noblast")
+        kept, stats = self._run(tmp_path, monkeypatch, hits=frozenset({2}), keep=True, out="kept")
+        assert (stats.corrected_reads, stats.chimeric_reads, stats.kept_chimeric_reads) == (2, 0, 1)
+        a = _rows(no_blast / "barcode01_RPI_1_corrected.sort.bam")
+        b = _rows(kept / "barcode01_RPI_1_corrected.sort.bam")
+        assert b["plain"] == a["plain"]
+        assert b["chim"][1]["TL"] == 2 and a["chim"][1]["TL"] == 0
+        assert b["chim"][0] == a["chim"][0]
+        assert {**b["chim"][1], "TL": 0} == a["chim"][1]
+        assert not (kept / "barcode01_RPI_1_chimeric_rightclip.sort.bam").exists()
+
+    def test_chimeric_bam_of_an_earlier_run_is_removed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        out, _ = self._run(tmp_path, monkeypatch, hits=frozenset({2}), keep=False)
+        old = out / "barcode01_RPI_1_chimeric_rightclip.sort.bam"
+        assert old.exists() and Path(f"{old}.bai").exists()
+        self._run(tmp_path, monkeypatch, hits=frozenset({2}), keep=True)
+        assert not old.exists() and not Path(f"{old}.bai").exists()
+        assert list(_rows(out / "barcode01_RPI_1_corrected.sort.bam")) == ["plain", "chim"]

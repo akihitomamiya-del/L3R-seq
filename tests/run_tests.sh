@@ -1419,6 +1419,29 @@ else
     fail "SLAM --repair-indel-pairs: reads differ from the run without the option"
 fi
 
+# --keep-chimeric reaches step 09 through the dispatcher. Step 09 says what the
+# option does with the databases at hand: reads are kept (cDNA database
+# present), or nothing can be marked (no cDNA database, as in CI). What it
+# does to a read is tested in tests/python/test_tail_correct.py.
+SLAM_KC_OUT="$OUTPUT_DIR/pipeline_SLAM_keepchim"
+mkdir -p "$SLAM_KC_OUT"
+"$PIPELINE_DIR/L3Rseq" run \
+    --input "$SLAM_DATA" \
+    --outdir "$SLAM_KC_OUT" \
+    --ref "$REF" \
+    --method longread-umi \
+    --pattern CT \
+    --count-pattern TC \
+    --keep-chimeric \
+    --start-at 9 --stop-at 10 \
+    --threads 4 > "$OUTPUT_DIR/test4d.log" 2>&1
+if grep -qE "Chimeric reads are KEPT|--keep-chimeric without a cDNA database" "$OUTPUT_DIR/test4d.log" \
+    && [ -s "$SLAM_KC_OUT/09_correct/slam/slam_RPI_5/slam_RPI_5_corrected.sam" ]; then
+    pass "SLAM --keep-chimeric: option reaches step 09"
+else
+    fail "SLAM --keep-chimeric: step 09 did not report the option"
+fi
+
 echo "  ⏱ Test 3: $(( SECONDS - T_START ))s"
 echo ""
 fi  # should_run 3

@@ -320,6 +320,14 @@ address the issue.
   every mismatch; `<sample>_indel_repair.tsv` lists the reads. Keep 4sU and
   other libraries in separate runs (the option is per run). Outputs of 4sU
   runs made without it: re-run steps 09-10. See `docs/troubleshooting.md`.
+- **Chimeras with another RNA: `keep_chimeric: true`** (step 09, off by
+  default; `--keep-chimeric`). A read whose 3' clip is found in the cDNA
+  database is normally set aside and is in no later table. With the option
+  it stays in the corrected BAM and the CSV, corrected like any other read,
+  marked `TL:i:2` (`translocation` column; 1 = organelle hit as before).
+  Use it when the analysis decides about chimeras itself (the 4sU analysis
+  used to need a second run of steps 09-10 without BLAST for these rows).
+  Step 11 then counts the kept reads too. Needs `blast_db2`.
 - **Outputs made with v1.2.6 or earlier hold about a fifth fewer molecules**
   (step 04, `longread-umi`): a UMI that itself contained something like the
   5-base flank was cut short by cutadapt's linked adapter and all reads of the
@@ -528,9 +536,9 @@ clustering, custom SAM-tag IGV visualization, BLAST for sequence ID.
 ## Running tests
 
 ```bash
-bash tests/run_tests.sh                    # Full suite (254 checks, ~85s)
+bash tests/run_tests.sh                    # Full suite (255 checks, ~85s)
 bash tests/run_tests.sh --skip-preprocess  # Steps 04-10 only (~30s)
-bash tests/run_tests.sh --quick            # Smoke test (~60s, 173 checks, CI)
+bash tests/run_tests.sh --quick            # Smoke test (~60s, 174 checks, CI)
 bash tests/run_tests.sh --no-viewer        # Skip viewer auto-start
 bash tests/test_shell_functions.sh         # CIGAR/splice/BLAST helpers
 bash tests/test_docker_image.sh            # Host only — NOT inside container

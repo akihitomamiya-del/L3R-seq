@@ -5,9 +5,9 @@ Internal reference for test suite structure, coverage gaps, and known issues.
 ## Running tests
 
 ```bash
-bash tests/run_tests.sh --quick            # Smoke test (~60s, 173 checks) — good for CI
+bash tests/run_tests.sh --quick            # Smoke test (~60s, 174 checks) — good for CI
 bash tests/run_tests.sh --skip-preprocess  # Skip steps 01-03 (~30s)
-bash tests/run_tests.sh                    # Full suite, 254 checks (~85s)
+bash tests/run_tests.sh                    # Full suite, 255 checks (~85s)
 bash tests/test_shell_functions.sh         # Unit tests only (~1s)
 ```
 

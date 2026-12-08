@@ -142,6 +142,17 @@ blast_db2:   ""   # cDNA DB (PCR chimera detection)
 # repaired reads. false = alignments as mapped. See docs/troubleshooting.md.
 repair_indel_pairs: false
 
+# Step 09 — reads whose 3' clip is found in the cDNA database (blast_db2): the
+# reverse transcriptase switched onto another RNA, so the molecule is a
+# chimera of the target and that RNA. false = such a read is set aside
+# (<sample>_chimeric_rightclip.sort.bam) and is in no later table. true = it
+# stays in the corrected BAM and the CSV, corrected like any other read (same
+# 3' end, tail and tags as in a run without BLAST) and marked TL=2
+# (translocation = 2 in the CSV; 1 = clip found in the organelle database, as
+# before). Use true when the analysis wants to decide about chimeras itself;
+# step 11 then counts these reads too. No effect without blast_db2.
+keep_chimeric: false
+
 # ---------------------------------------------------------------------------
 # After step 09 — marks for UMI bins that are probably not molecules of their
 # sample (optional; `L3Rseq flag-bins` does the same on a finished run)
