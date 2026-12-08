@@ -320,8 +320,8 @@ address the issue.
   every mismatch; `<sample>_indel_repair.tsv` lists the reads. Keep 4sU and
   other libraries in separate runs (the option is per run). Outputs of 4sU
   runs made without it: re-run steps 09-10. See `docs/troubleshooting.md`.
-- **Chimeras with another RNA: `keep_chimeric: true`** (step 09, off by
-  default; `--keep-chimeric`). A read whose 3' clip is found in the cDNA
+- **Chimeras with another RNA: `keep_chimeric: true`** (step 09, since
+  v1.2.8, off by default; `--keep-chimeric`). A read whose 3' clip is found in the cDNA
   database is normally set aside and is in no later table. With the option
   it stays in the corrected BAM and the CSV, corrected like any other read,
   marked `TL:i:2` (`translocation` column; 1 = organelle hit as before).

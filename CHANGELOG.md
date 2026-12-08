@@ -4,6 +4,8 @@ All notable changes are documented here.
 
 ## [Unreleased]
 
+## [1.2.8] - 2026-12-08
+
 ### Added
 - **Step 09 can keep chimeric reads and mark them** (`keep_chimeric: true`,
   `--keep-chimeric` for `L3Rseq run` and `L3Rseq correct`; off by default). A
