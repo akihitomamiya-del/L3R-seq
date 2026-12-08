@@ -4,6 +4,40 @@ All notable changes are documented here.
 
 ## [Unreleased]
 
+### Fixed
+- **Step 04 lost about a fifth of the molecules when it read the UMI**
+  (`longread-umi` method). The UMI was cut out by cutadapt as the stretch
+  between the long flank and the 5-base flank (`-g "LONG...SHORT" -e 0.2`,
+  kept only when 15 bases long). cutadapt takes the first place where the
+  short flank fits with one error. When the UMI itself contained such a
+  place, the stretch came out shorter than 15 bases and the read was dropped.
+  All reads of a molecule carry the same UMI, so the whole molecule was lost.
+  Which UMIs are affected depends on their sequence only, not on the RNA: the
+  loss lowered the yield and did not select molecules by 3' end, editing or
+  label. Now cutadapt removes the long flank only; the UMI is the 15 bases
+  that follow, and the short flank must stand right behind them (one
+  substitution, or one base missing or added, is allowed, so that every read
+  that got a UMI before gets the same one). Measured: in a PacBio run of 128
+  libraries 21% of the UMIs seen in two or more reads had been lost; with the
+  fix two genes of that run give 27% more molecules, and 99.8% of the earlier
+  molecules come back with the same position, 3' end, tail and mismatches.
+  In five Nanopore libraries 29-36% more reads get a UMI. Outputs of earlier
+  versions are valid but hold fewer molecules; to recover them, run again from
+  step 04. Molecule counts of runs made before and after this fix cannot be
+  compared directly. With noisy reads a bin can also gain a read whose UMI
+  had been dropped, which can change its consensus slightly (in the test
+  fixture 5-12 of about 110 molecules per sample).
+- **Step 04 joined unrelated UMIs that contain a run of one base.** vsearch
+  masks low-complexity sequence by default before it clusters (a run of about
+  eight T's is enough), and two masked UMIs could then count as identical.
+  The reads of such a UMI were mostly lost; a few went into a neighbouring
+  bin. Clustering now runs with `-qmask none`. In the run above this
+  concerned 219 UMIs of two or more reads out of about 388,000.
+- **Step 04 QC table: `total_reads` was the number of reads with a UMI**, the
+  same number as `umis_extracted`, so the loss above could not be seen and
+  the viewer's "Yield %" was too high. `total_reads` in
+  `umi_cluster_stats.tsv` is now the number of reads given to cutadapt.
+
 ## [1.2.6] - 2026-12-03
 
 ### Added

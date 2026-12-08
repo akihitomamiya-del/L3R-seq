@@ -18,7 +18,7 @@
 #                           splice=4, blast=5, viewer=6, plots=7, counting=8,
 #                           shell=9, dispatcher=dispatcher
 #
-# Timing reference (measured at 199 checks; 253 now, all steps 01-10):
+# Timing reference (measured at 199 checks; 254 now, all steps 01-10):
 #
 #   Codespaces 4-core (AMD EPYC 7763, 4 vCPU / 32 GB RAM):
 #     Full run:  ~90s
@@ -479,7 +479,13 @@ for _u_m in longread-umi umic-seq; do
     fi
 done
 check_exact "Step 04 (longread-umi): UMI bins for barcode01_RPI_1" \
-    "$(find "$_u_dir/longread-umi/04_umi/barcode01/barcode01_RPI_1/UMIclusterfull" -name '*bins.fastq' | wc -l | tr -d ' ')" "115"
+    "$(find "$_u_dir/longread-umi/04_umi/barcode01/barcode01_RPI_1/UMIclusterfull" -name '*bins.fastq' | wc -l | tr -d ' ')" "185"
+# The UMI is read by position: a UMI that contains something like the short
+# flank is kept (until v1.2.6 such reads were dropped: 962 of these 1,720 reads
+# got a UMI and there were 115 bins), and the QC table gives the reads that
+# went in as total_reads, not the reads with a UMI.
+check_exact "Step 04 (longread-umi): reads in, reads with a UMI (QC table)" \
+    "$(awk -F'\t' '$2 == "total_reads" || $2 == "umis_extracted" { printf "%s ", $3 }' "$_u_dir/longread-umi/04_umi/barcode01/barcode01_RPI_1/read_binning/umi_cluster_stats.tsv" 2>/dev/null)" "1720 1517 "
 check_exact "Step 04 (umic-seq): UMI bins for barcode01_RPI_1" \
     "$(find "$_u_dir/umic-seq/04_umi/barcode01/barcode01_RPI_1/UMIclusterfull" -name '*bins.fastq' | wc -l | tr -d ' ')" "186"
 echo "  ⏱ Test 1e: $(( SECONDS - T_START ))s"
@@ -546,7 +552,7 @@ check_exact "Step 03: reads in barcode01_RPI_1 (control + 1), the long one among
     "$(( $(wc -l < "$_lr/out/03_demux/barcode01/barcode01_RPI_1.fastq" 2>/dev/null || echo 0) / 4 )) $(grep -c '^@long_read_5Mb' "$_lr/out/03_demux/barcode01/barcode01_RPI_1.fastq" 2>/dev/null || true)" "$(( _lr_n03 + 1 )) 1"
 
 # Step 04 (longread-umi): the whole fixture sample with the long read in its
-# middle gives the same bins as without it (115, see Test 1e), and the long
+# middle gives the same bins as without it (185, see Test 1e), and the long
 # read is in one of them.
 { head -n 1600 "$_lr_fix"; cat "$_lr/long.fastq"; sed -n '1601,$p' "$_lr_fix"; } > "$_lr/demux/barcode01/barcode01_RPI_1.fastq"
 if "$PIPELINE_DIR/L3Rseq" umi --input "$_lr/demux" --outdir "$_lr/umi" --method longread-umi > "$_lr/umi.log" 2>&1; then
@@ -555,7 +561,7 @@ else
     fail "Step 04 stopped on a 5 Mb read (see $_lr/umi.log)"
 fi
 check_exact "Step 04: UMI bins with a 5 Mb read in the input" \
-    "$(find "$_lr/umi/04_umi/barcode01/barcode01_RPI_1/UMIclusterfull" -name '*bins.fastq' 2>/dev/null | wc -l | tr -d ' ')" "115"
+    "$(find "$_lr/umi/04_umi/barcode01/barcode01_RPI_1/UMIclusterfull" -name '*bins.fastq' 2>/dev/null | wc -l | tr -d ' ')" "185"
 check_exact "Step 04: the long read is in a UMI bin" \
     "$(grep -rl '^@long_read_5Mb' "$_lr/umi/04_umi/barcode01/barcode01_RPI_1/UMIclusterfull" 2>/dev/null | wc -l | tr -d ' ')" "1"
 

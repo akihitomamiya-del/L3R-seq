@@ -320,6 +320,15 @@ address the issue.
   every mismatch; `<sample>_indel_repair.tsv` lists the reads. Keep 4sU and
   other libraries in separate runs (the option is per run). Outputs of 4sU
   runs made without it: re-run steps 09-10. See `docs/troubleshooting.md`.
+- **Outputs made with v1.2.6 or earlier hold about a fifth fewer molecules**
+  (step 04, `longread-umi`): a UMI that itself contained something like the
+  5-base flank was cut short by cutadapt's linked adapter and all reads of the
+  molecule were dropped. The loss depends on the UMI sequence only (yield, not
+  bias). Since the fix the UMI is read by position (15 bases after the long
+  flank, short flank checked behind them), vsearch clusters with `-qmask none`
+  and `total_reads` in `umi_cluster_stats.tsv` is the true input count. Do not
+  compare molecule counts across the fix; to recover the molecules of an old
+  run, run again from step 04. See `docs/troubleshooting.md`.
 - **Copies and carry-over among UMI bins: `L3Rseq flag-bins`** (or
   `flag_bins: true`; tables in `12_flags/`, nothing is removed). In libraries
   where a few long molecules get hundreds of reads, such a molecule also
@@ -519,9 +528,9 @@ clustering, custom SAM-tag IGV visualization, BLAST for sequence ID.
 ## Running tests
 
 ```bash
-bash tests/run_tests.sh                    # Full suite (253 checks, ~85s)
+bash tests/run_tests.sh                    # Full suite (254 checks, ~85s)
 bash tests/run_tests.sh --skip-preprocess  # Steps 04-10 only (~30s)
-bash tests/run_tests.sh --quick            # Smoke test (~60s, 172 checks, CI)
+bash tests/run_tests.sh --quick            # Smoke test (~60s, 173 checks, CI)
 bash tests/run_tests.sh --no-viewer        # Skip viewer auto-start
 bash tests/test_shell_functions.sh         # CIGAR/splice/BLAST helpers
 bash tests/test_docker_image.sh            # Host only — NOT inside container
