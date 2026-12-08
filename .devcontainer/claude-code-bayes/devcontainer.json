@@ -14,7 +14,7 @@
       // Release of the pipeline image this container is built on. Fixed (not
       // "latest") so that a rebuild does not change the pipeline tools under
       // running analyses; the pipeline code itself comes from /workspace.
-      "L3RSEQ_IMAGE_TAG": "v1.2.7",
+      "L3RSEQ_IMAGE_TAG": "v1.2.8",
       "TZ": "${localEnv:TZ:UTC}",
       "CLAUDE_CODE_VERSION": "latest",
       "CODEX_VERSION": "latest",
