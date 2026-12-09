@@ -6,7 +6,8 @@
 #    within the adapter structure.
 #
 #    Uses cutadapt --revcomp for orientation-independent UMI extraction,
-#    usearch for clustering, and BWA for read-to-bin assignment.
+#    vsearch for clustering, and a whole-UMI comparison (identical or one
+#    substitution) for read-to-bin assignment.
 #
 # IMPLEMENTATION
 #    author   Based on umi_binning.sh by Søren Karst and Ryan Ziels
@@ -179,7 +180,7 @@ echo "[umi_binning_single] Clustering UMIs..."
 # Deduplicate (without -relabel; we sort and relabel deterministically below)
 $USEARCH -fastx_uniques $UMI_DIR/umi.fa \
   -fastaout $UMI_DIR/umi_u_unsorted.fa \
-  -sizeout -minuniquesize 1 -strand both 2>"$_TOOL_STDERR" \
+  -sizeout -minuniquesize 1 -strand plus 2>"$_TOOL_STDERR" \
   || tool_failed "vsearch fastx_uniques" $?
 
 # Sort deterministically: descending size (primary), lexicographic sequence
@@ -207,13 +208,16 @@ rm -f $UMI_DIR/umi_u_unsorted.fa
 # -qmask none: by default vsearch masks low-complexity sequence (a run of
 # about eight T's is enough) and then joined UMIs that have nothing in common.
 # Kept as a safety net: on some datasets this merges near-identical UMIs
-# that deduplication missed. Consistent with the 1-mismatch tolerance
-# used in the BWA bin assignment stage.
+# that deduplication missed. Consistent with the 1-substitution tolerance
+# of the bin assignment below.
+# -strand plus (here and in fastx_uniques; "both" until v1.2.8): cutadapt
+# --revcomp has turned every read the same way, so a UMI that is the reverse
+# complement of another belongs to another molecule.
 $USEARCH -cluster_fast $UMI_DIR/umi_u.fa \
   -id 0.90 -qmask none \
   -centroids $UMI_DIR/umi_c.fa \
   -uc $UMI_DIR/umi_c.txt \
-  -sizein -sizeout -strand both $USEARCH_MINSIZE_FLAG $USEARCH_MINSEQLENGTH_FLAG 2>"$_TOOL_STDERR" \
+  -sizein -sizeout -strand plus $USEARCH_MINSIZE_FLAG $USEARCH_MINSEQLENGTH_FLAG 2>"$_TOOL_STDERR" \
   || tool_failed "vsearch cluster_fast" $?
 
 CLUSTER_COUNT=$(grep -c '^>' $UMI_DIR/umi_c.fa)
@@ -259,7 +263,7 @@ $GAWK '
 # Build UMI references: remove singletons (size=1).
 # Singletons are UMIs seen in only 1 read — likely sequencing errors.
 # Removing them from the reference prevents them from acting as false
-# attractors during BWA mapping, allowing those reads to join real bins.
+# attractors during the assignment, allowing those reads to join real bins.
 $GAWK '
   /^>/ {
     match($0, /size=([0-9]+)/, a)
@@ -276,86 +280,70 @@ fi
 REF_COUNT=$(grep -c '^>' $UMI_DIR/umi_ref.fa)
 echo "[umi_binning_single] $REF_COUNT UMI references after singleton removal."
 
-### Bin reads by UMI mapping ---------------------------------------------------
-echo "[umi_binning_single] Mapping UMI references to extracted UMIs..."
+### Assign reads to UMI references -------------------------------------------
+# A read joins a UMI reference when its whole UMI (the 15 bases as extracted,
+# same strand) is that reference, or differs from it by one substitution.
+#   1. an identical reference wins;
+#   2. otherwise the read goes to the only reference one substitution away;
+#   3. with two or more such references the read is left out and listed in
+#      umi_ties.txt (read, UMI, number of references).
+# A read whose UMI was a singleton cluster can so still join a real bin.
+#
+# Until v1.2.8 the references were mapped with BWA onto all extracted UMIs
+# written one after the other. BWA reported hits that began in one read's UMI
+# and ended in the next read's, and the loop that read them did not check
+# that a hit lay inside one UMI: such reads were given to a molecule whose
+# UMI they do not carry. A reference whose best hit crossed such a border was
+# flagged unmapped and lost all its hits, so reads with exactly its UMI
+# stayed unassigned. Hits with a gap or on the other strand were accepted as
+# well; cutadapt --revcomp has already turned every read the same way, so a
+# UMI read on the other strand is another UMI. See docs/troubleshooting.md.
+echo "[umi_binning_single] Assigning reads to UMI references (whole UMI, max 1 substitution)..."
 
-# Index per-read extracted UMIs (one UMI per read, named by read)
-$BWA index $UMI_DIR/umi.fa 2>"$_TOOL_STDERR" || tool_failed "bwa index" $?
-
-# Map UMI references against extracted UMIs
-# -n 2: search radius of 2 mismatches (broad search, ensures reads whose
-#        singleton reference was removed can find the nearest real reference)
-# -N: report all hits (needed for best-match assignment in gawk)
-$BWA aln $UMI_DIR/umi.fa $UMI_DIR/umi_ref.fa \
-  -n 2 -t $THREADS -N 2>"$_TOOL_STDERR" > $BINNING_DIR/umi_map.sai \
-  || tool_failed "bwa aln" $?
-$BWA samse -n 10000000 $UMI_DIR/umi.fa \
-  $BINNING_DIR/umi_map.sai $UMI_DIR/umi_ref.fa 2>"$_TOOL_STDERR" | \
-  $SAMTOOLS view -F 4 - > $BINNING_DIR/umi_map.sam
-PIPE_RC=("${PIPESTATUS[@]}")
-[ "${PIPE_RC[0]}" -eq 0 ] || tool_failed "bwa samse" "${PIPE_RC[0]}"
-[ "${PIPE_RC[1]}" -eq 0 ] || tool_failed "samtools view" "${PIPE_RC[1]}"
-
-### Filter and assign reads to bins --------------------------------------------
-# NM <= 1: strict assignment (max 1 mismatch accepted).
-# BWA -n 2 casts a wide search net, but only high-quality matches are kept.
-echo "[umi_binning_single] Filtering UMI matches (max 1 mismatch, best-match)..."
-
-$GAWK \
-  -v BD="$BINNING_DIR" \
-  '
+: > $BINNING_DIR/umi_ties.txt
+LC_ALL=C $GAWK -v BD="$BINNING_DIR" '
+  BEGIN { split("A C G T", base, " ") }
+  # First file: the references (name line, then the UMI)
+  NR == FNR {
+    if ($0 ~ /^>/) { name = substr($1, 2); next }
+    s = toupper($0)
+    if (!(s in ref)) { ref[s] = name; ref_order[++nref] = name }
+    next
+  }
+  # Second file: the UMI of every read, in the order of the reads
+  /^>/ { read = substr($1, 2); next }
   {
-    # Reset per-record
-    perr = ""
-    delete shits
-
-    # Extract NM (edit distance) and XA (secondary hits) from SAM optional fields
-    for (i = 12; i <= NF; i++) {
-      if ($i ~ /^NM:i:/) { sub("NM:i:", "", $i); perr = $i }
-      if ($i ~ /^XA:Z:/) { sub("XA:Z:", "", $i); split($i, shits, ";") }
-    }
-
-    # Primary hit: $1=UMI ref name (query), $3=read name (target)
-    if (perr + 0 <= 1) {
-      if (!($3 in match_err) || match_err[$3] > perr + 0) {
-        match_umi[$3] = $1
-        match_err[$3] = perr + 0
+    t = toupper($0)
+    if (t in ref) { assign(read, ref[t], 0); next }
+    n = 0; delete hit
+    for (i = 1; i <= length(t); i++) {
+      cur = substr(t, i, 1)
+      for (b = 1; b <= 4; b++) {
+        if (base[b] == cur) continue
+        s = substr(t, 1, i - 1) base[b] substr(t, i + 1)
+        if ((s in ref) && !(ref[s] in hit)) { hit[ref[s]] = 1; n++; last = ref[s] }
       }
     }
-
-    # Secondary hits from XA tag (format: read_name,pos,CIGAR,NM;...)
-    for (i in shits) {
-      split(shits[i], tmp, ",")
-      if (tmp[1] != "" && tmp[4] + 0 <= 1) {
-        if (!(tmp[1] in match_err) || match_err[tmp[1]] > tmp[4] + 0) {
-          match_umi[tmp[1]] = $1
-          match_err[tmp[1]] = tmp[4] + 0
-        }
-      }
-    }
+    if (n == 1) assign(read, last, 1)
+    else if (n > 1) print read "\t" t "\t" n > (BD "/umi_ties.txt")
+  }
+  function assign(read, umi, err) {
+    umi_n[umi]++
+    # Read-to-bin assignments (3 columns: reference, read, substitutions)
+    print umi, read, err
   }
   END {
-    # Count reads per bin
-    for (read in match_umi) {
-      umi_n[match_umi[read]]++
-    }
-
-    # Print per-bin read counts
-    print "umi_name\tread_count" > BD "/umi_binning_stats.txt"
-    for (u in umi_n) {
-      print u "\t" umi_n[u] > BD "/umi_binning_stats.txt"
-    }
-
-    # Print read-to-bin assignments (3-column TSV)
-    for (read in match_umi) {
-      print match_umi[read], read, match_err[read]
-    }
+    # Reads per bin, in the order of the references
+    print "umi_name\tread_count" > (BD "/umi_binning_stats.txt")
+    for (i = 1; i <= nref; i++)
+      if (ref_order[i] in umi_n) print ref_order[i] "\t" umi_n[ref_order[i]] > (BD "/umi_binning_stats.txt")
   }
-' $BINNING_DIR/umi_map.sam > $BINNING_DIR/umi_bin_map.txt \
-  || tool_failed "gawk (UMI match filter)" $?
+' $UMI_DIR/umi_ref.fa $UMI_DIR/umi.fa > $BINNING_DIR/umi_bin_map.txt \
+  || tool_failed "gawk (UMI assignment)" $?
 
+TIES=$(wc -l < $BINNING_DIR/umi_ties.txt)
 ASSIGNED=$(wc -l < $BINNING_DIR/umi_bin_map.txt)
-echo "[umi_binning_single] $ASSIGNED reads assigned to bins."
+echo "[umi_binning_single] $ASSIGNED reads assigned to bins ($TIES left out: two or more references one substitution away)."
 
 ### Extract binned reads -------------------------------------------------------
 echo "[umi_binning_single] Extracting binned reads..."

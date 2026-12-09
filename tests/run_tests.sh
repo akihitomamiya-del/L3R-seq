@@ -12,13 +12,13 @@
 #                           runs Test 1c, Test 2 (1 sample only), Test 3, Test 4, Test 5
 #                           implies --skip-preprocess
 #   With --no-viewer:       skip IGV viewer after tests complete
-#   With --test N:          run only test block N (1, 1b, 1c, 1d, 1e, 1f, 2, 2b, 3, 4, 5, 6, 7, 8, 9)
-#                           aliases: preprocess=1, negative=1c, smallrpi=1e, longread=1f,
+#   With --test N:          run only test block N (1, 1b, 1c, 1d, 1e, 1f, 1g, 2, 2b, 3, 4, 5, 6, 7, 8, 9)
+#                           aliases: preprocess=1, negative=1c, smallrpi=1e, longread=1f, umiassign=1g,
 #                           pipeline=2, slam=3,
 #                           splice=4, blast=5, viewer=6, plots=7, counting=8,
 #                           shell=9, dispatcher=dispatcher
 #
-# Timing reference (measured at 199 checks; 254 now, all steps 01-10):
+# Timing reference (measured at 199 checks; 259 now, all steps 01-10):
 #
 #   Codespaces 4-core (AMD EPYC 7763, 4 vCPU / 32 GB RAM):
 #     Full run:  ~90s
@@ -122,6 +122,7 @@ while [ $# -gt 0 ]; do
                 negative)    RUN_TEST="1c" ;;
                 smallrpi)    RUN_TEST="1e" ;;
                 longread)    RUN_TEST="1f" ;;
+                umiassign)   RUN_TEST="1g" ;;
                 pipeline)    RUN_TEST="2" ;;
                 slam)        RUN_TEST="3" ;;
                 splice)      RUN_TEST="4" ;;
@@ -602,6 +603,84 @@ rm -rf "$_lr"
 echo "  ⏱ Test 1f: $(( SECONDS - T_START ))s"
 echo ""
 fi  # should_run 1f
+
+# ---------------------------------------------------------------------------
+# Test 1g: step 04 assigns a read by its whole UMI (longread-umi)
+# ---------------------------------------------------------------------------
+# A read joins a UMI bin when its 15-base UMI is the bin's UMI or differs from
+# it by one substitution. Until v1.2.8 the bin's UMI was mapped with BWA onto
+# all UMIs written one after the other, and a hit could begin in one read's UMI
+# and end in the next read's. Sixteen reads made here (in the order below;
+# reads 2, 8, 13 and 15 are written as their reverse complement, as half the
+# reads of a library are):
+#   famA (3 reads) + one read with one substitution  -> one bin of 4
+#   crossX, crossY: neighbours in the file; the end of X's UMI and the start
+#     of Y's UMI together read as famA's UMI with one substitution. Neither
+#     carries that UMI                                  -> not assigned (v1.2.8: X in famA)
+#   famC, famD (2 reads each, UMIs two substitutions apart) and tieCD, one
+#     substitution from both                            -> tieCD in umi_ties.txt (v1.2.8: in famC)
+#   famE and famErc (2 reads each): the UMI of one is the reverse complement
+#     of the other's; the reads are already turned the same way, so these
+#     are two molecules                                 -> two bins of 2 (v1.2.8: one bin of 4)
+#   shiftA: famA's UMI moved by one base (a base lost)  -> not assigned
+
+if should_run 1g; then
+T_START=$SECONDS
+echo "[TEST 1g] Step 04: reads are assigned by their whole UMI"
+echo ""
+
+_ua="$OUTPUT_DIR/umi_assign"
+rm -rf "$_ua"
+mkdir -p "$_ua/in/barcode01"
+awk '
+    function revcomp(s,    i, o, c) {
+        o = ""
+        for (i = length(s); i >= 1; i--) { c = substr(s, i, 1); o = o (c == "A" ? "T" : c == "C" ? "G" : c == "G" ? "C" : "A") }
+        return o
+    }
+    BEGIN { srand(7) }
+    {
+        body = ""; for (i = 0; i < 150; i++) body = body substr("ACGT", int(rand() * 4) + 1, 1)
+        s = "GCCTTGGCACCCGAGAATTCCA" $2 "GTCAG" body      # long flank, UMI, short flank, RNA
+        if ($3 == "rc") s = revcomp(s)
+        q = s; gsub(/./, "I", q)
+        print "@" $1 "\n" s "\n+\n" q
+    }' > "$_ua/in/barcode01/barcode01_RPI_1.fastq" <<'UMI_READS'
+famA_1 ACGTTGCAAGCTTAG fw
+famA_2 ACGTTGCAAGCTTAG rc
+famA_3 ACGTTGCAAGCTTAG fw
+famA_sub ACGTTGCCAGCTTAG fw
+crossX GGATCCACGATGCAA fw
+crossY GCTTAGTCCAGGTAA fw
+famC_1 TTGACCGGTATCAAC fw
+famC_2 TTGACCGGTATCAAC rc
+famD_1 TTTACCGGTAACAAC fw
+famD_2 TTTACCGGTAACAAC fw
+tieCD TTTACCGGTATCAAC fw
+famE_1 CATGGTCAAGTCCTA fw
+famE_2 CATGGTCAAGTCCTA rc
+famErc_1 TAGGACTTGACCATG fw
+famErc_2 TAGGACTTGACCATG rc
+shiftA CGTTGCAAGCTTAGC fw
+UMI_READS
+if "$PIPELINE_DIR/L3Rseq" umi --input "$_ua/in" --outdir "$_ua/out" --method longread-umi > "$_ua/umi.log" 2>&1; then
+    pass "Step 04 finishes on the UMI assignment reads"
+else
+    fail "Step 04 stopped on the UMI assignment reads (see $_ua/umi.log)"
+fi
+_ua_s="$_ua/out/04_umi/barcode01/barcode01_RPI_1"
+# read, UMI of its bin, substitutions
+check_exact "Step 04: each read is in the bin of its own UMI (identical or one substitution)" \
+    "$(awk 'NR == FNR { if (/^>/) n = substr($1, 2); else umi[n] = $0; next } { print $2 ":" umi[$1] ":" $3 }' \
+        "$_ua_s/umi_ref/umi_ref.fa" "$_ua_s/read_binning/umi_bin_map.txt" 2>/dev/null | sort | tr '\n' ' ')" \
+    "famA_1:ACGTTGCAAGCTTAG:0 famA_2:ACGTTGCAAGCTTAG:0 famA_3:ACGTTGCAAGCTTAG:0 famA_sub:ACGTTGCAAGCTTAG:1 famC_1:TTGACCGGTATCAAC:0 famC_2:TTGACCGGTATCAAC:0 famD_1:TTTACCGGTAACAAC:0 famD_2:TTTACCGGTAACAAC:0 famE_1:CATGGTCAAGTCCTA:0 famE_2:CATGGTCAAGTCCTA:0 famErc_1:TAGGACTTGACCATG:0 famErc_2:TAGGACTTGACCATG:0 "
+check_exact "Step 04: a read one substitution from two UMIs is left out and listed" \
+    "$(tr '\t' ' ' < "$_ua_s/read_binning/umi_ties.txt" 2>/dev/null)" "tieCD TTTACCGGTATCAAC 2"
+check_exact "Step 04: reads per bin (bin of 4, four bins of 2)" \
+    "$(awk 'NR > 1 { print $2 }' "$_ua_s/read_binning/umi_binning_stats.txt" 2>/dev/null | sort -n | tr '\n' ' ')" "2 2 2 2 4 "
+echo "  ⏱ Test 1g: $(( SECONDS - T_START ))s"
+echo ""
+fi  # should_run 1g
 
 # ---------------------------------------------------------------------------
 # Test 2: Steps 04-10 with CT pattern

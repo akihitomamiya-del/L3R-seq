@@ -23,7 +23,7 @@ The conda environments listed below are managed automatically — no manual acti
 
 | Environment | Tools | Used by |
 |---|---|---|
-| longread_umi | vsearch, racon, minimap2, bwa, samtools, cutadapt | Steps 04, 05 |
+| longread_umi | vsearch, racon, minimap2, samtools, cutadapt (bwa is installed but not used since v1.2.9) | Steps 04, 05 |
 | cutadaptenv | cutadapt | Steps 02, 03, 06 |
 | NanoporeMap | minimap2, samtools, BLAST+ | Steps 07, 09, filter |
 | LoFreq | lofreq, bcftools | Step 08 |

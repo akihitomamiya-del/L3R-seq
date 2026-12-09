@@ -184,7 +184,7 @@ min_mapq:     0
 # Per-step thread allocation (Snakemake will not run more jobs than --cores)
 # ---------------------------------------------------------------------------
 threads:
-  umi:       4    # step 04 — UMI binning (cutadapt, vsearch, bwa, GNU parallel)
+  umi:       4    # step 04 — UMI binning (cutadapt, vsearch, gawk, GNU parallel)
   consensus: 4    # step 05 — racon polishing, one bin per thread
   map:       4    # step 07 — minimap2 (scheduler reservation; the jobs take seconds)
   correct:   4    # step 09 — scheduler reservation only: step 09 runs on one core
