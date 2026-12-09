@@ -159,8 +159,10 @@ molecule. Two methods:
 
 - **`longread-umi`** (default): `longread_umi_L3Rseq/scripts/umi_binning_single.sh`
   finds the UMI between its flanking sequences with cutadapt, clusters the
-  UMIs with vsearch, and assigns reads to UMIs with bwa (at most one
-  mismatch).
+  UMIs with vsearch, and gives each read to the cluster whose UMI its own
+  UMI equals or differs from by one substitution (whole UMI, same strand; a
+  read one substitution from two clusters is left out and listed in
+  `read_binning/umi_ties.txt`).
 - **`umic-seq`**: the UMIC-seq scripts locate the UMI next to a probe
   sequence (`--probe`) and cluster by alignment score.
 
@@ -170,10 +172,10 @@ UMI group is skipped with a warning; a tool that fails is an error.
 | | |
 |---|---|
 | **Input** | `03_demux/{bc}/{bc}_{RPI}.fastq` |
-| **Output** | `04_umi/{bc}/{s}/UMIclusterfull/` (one FASTQ per UMI bin); with longread-umi also `read_binning/umi_cluster_stats.tsv`, `umi_cluster_size_dist.tsv`, `umi_bin_size_dist.tsv` |
+| **Output** | `04_umi/{bc}/{s}/UMIclusterfull/` (one FASTQ per UMI bin); with longread-umi also `read_binning/umi_cluster_stats.tsv`, `umi_cluster_size_dist.tsv`, `umi_bin_size_dist.tsv`, `umi_bin_map.txt` (bin, read, substitutions), `umi_ties.txt` |
 | **Command** | `L3Rseq umi --input <dir> --outdir <dir> [--method longread-umi\|umic-seq] [--probe <file>]` |
 | **Options** | minimum reads per UMI group `umi_size_thresh` (3), `umi_len` (15), `--umi-parallel-jobs N` (samples in parallel) |
-| **Tools** | cutadapt, vsearch, bwa, samtools, GNU parallel (longread-umi); UMIC-seq (Python) |
+| **Tools** | cutadapt, vsearch, gawk, GNU parallel (longread-umi); UMIC-seq (Python) |
 
 ### Step 05: consensus (`scripts/05_consensus.sh`)
 

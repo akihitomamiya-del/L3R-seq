@@ -337,6 +337,18 @@ address the issue.
   and `total_reads` in `umi_cluster_stats.tsv` is the true input count. Do not
   compare molecule counts across the fix; to recover the molecules of an old
   run, run again from step 04. See `docs/troubleshooting.md`.
+- **Outputs made with v1.2.8 or earlier hold reads in UMI bins whose UMI
+  they do not carry** (step 04, `longread-umi`): the bins' UMIs were mapped
+  with BWA onto all extracted UMIs written one after the other, and a hit
+  could begin in one read's UMI and end in the next read's (PacBio HiFi run:
+  0.45% of the reads, 3.4% of the bins hold one; mostly outvoted in the
+  consensus, but a small bin made of such reads is a molecule that does not
+  exist). Since v1.2.9 a read joins the bin whose UMI its 15 bases equal, else
+  the only bin one substitution away (same strand, no gap, also in vsearch:
+  `-strand plus`); ties go to `read_binning/umi_ties.txt`; BWA is not used.
+  To correct an old run, run again from step 04. Bin names (`umiN`) shift in
+  a few samples: match bins of two runs by UMI sequence (`umi_ref.fa`). See
+  `docs/troubleshooting.md`.
 - **Copies and carry-over among UMI bins: `L3Rseq flag-bins`** (or
   `flag_bins: true`; tables in `12_flags/`, nothing is removed). In libraries
   where a few long molecules get hundreds of reads, such a molecule also
@@ -536,9 +548,9 @@ clustering, custom SAM-tag IGV visualization, BLAST for sequence ID.
 ## Running tests
 
 ```bash
-bash tests/run_tests.sh                    # Full suite (255 checks, ~85s)
+bash tests/run_tests.sh                    # Full suite (259 checks, ~85s)
 bash tests/run_tests.sh --skip-preprocess  # Steps 04-10 only (~30s)
-bash tests/run_tests.sh --quick            # Smoke test (~60s, 174 checks, CI)
+bash tests/run_tests.sh --quick            # Smoke test (~60s, 178 checks, CI)
 bash tests/run_tests.sh --no-viewer        # Skip viewer auto-start
 bash tests/test_shell_functions.sh         # CIGAR/splice/BLAST helpers
 bash tests/test_docker_image.sh            # Host only — NOT inside container

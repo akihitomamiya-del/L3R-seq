@@ -4,6 +4,43 @@ All notable changes are documented here.
 
 ## [Unreleased]
 
+### Fixed
+- **Step 04 put some reads into a UMI bin whose UMI they do not carry**
+  (`longread-umi` method). Reads were given to bins by mapping the UMI of
+  every bin with BWA onto all extracted UMIs, written one after the other.
+  BWA also reported places that begin in one read's UMI and end in the next
+  read's, and the pipeline did not check that a hit lay inside one UMI: the
+  read in which such a hit began joined a molecule it does not belong to.
+  When the best hit of a bin's UMI lay across such a border, the UMI was
+  flagged unmapped and lost all its hits, and the reads with exactly that UMI
+  got no bin. Hits with a gap and hits on the other strand were accepted too.
+  Now a read joins the bin whose UMI its own 15 bases equal, or else the only
+  bin one substitution away; a read one substitution from two or more bins is
+  left out and listed in `read_binning/umi_ties.txt`. Only the same strand
+  counts, in the clustering as well (vsearch `-strand plus`): cutadapt has
+  already turned every read the same way, so a UMI read backwards on the
+  other strand belongs to another molecule. One base missing or added inside
+  the UMI is not accepted. BWA is no longer used; `umi_map.sai` and
+  `umi_map.sam` are no longer written.
+  Measured on two genes of a PacBio HiFi run (128 libraries, 4.1 million
+  reads in 494,207 bins of two or more reads): with v1.2.8, 18,551 reads
+  (0.45%) sat in a bin whose UMI differs from theirs by more than one
+  substitution; 16,913 bins held at least one such read and 207 bins
+  consisted of them by half or more; 362 bin UMIs had lost their hits (1,714
+  reads without a bin). With the fix 17,580 reads leave their bin, 1,149 move
+  to another and 1,728 get one; 413 bins of two or more reads are new and 2
+  are gone. In most bins the other reads outvote a foreign read: 3,146
+  consensus sequences and 838 rows of the step-10 tables change (of 491,157),
+  409 rows are new and 11 are gone. The rows that matter are small bins made
+  of unrelated reads, which had been reported as molecules that do not exist.
+  In 60 Nanopore libraries of four earlier runs (step 04 only) 0.5% fewer
+  reads are in a bin and there are 0.6% fewer bins of three or more reads
+  (329,094 instead of 331,120).
+  To correct an earlier run, run again from step 04. Bin names
+  (`umi123bins`) shift in a few samples, because clusters are numbered by
+  size: match the bins of two runs by UMI sequence (`umi_ref/umi_ref.fa`).
+  See `docs/troubleshooting.md`.
+
 ## [1.2.8] - 2026-12-08
 
 ### Added
