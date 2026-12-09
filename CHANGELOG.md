@@ -4,6 +4,8 @@ All notable changes are documented here.
 
 ## [Unreleased]
 
+## [1.2.9] - 2026-12-09
+
 ### Fixed
 - **Step 04 put some reads into a UMI bin whose UMI they do not carry**
   (`longread-umi` method). Reads were given to bins by mapping the UMI of
