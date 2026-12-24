@@ -66,6 +66,7 @@ umi_len:             15
 umi_flank5:          CTGAC
 umi_flank3:          TGGAATTCTCGGGTGCCAAGGC
 umi_size_thresh:     3
+umi_join_ratio:      5
 umi_cluster_steps:   "15 29 1"
 umi_sample_size:     50
 umi_loc:             down

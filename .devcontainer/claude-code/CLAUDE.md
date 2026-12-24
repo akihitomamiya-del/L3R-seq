@@ -360,6 +360,26 @@ address the issue.
   To correct an old run, run again from step 04. Bin names (`umiN`) shift in
   a few samples: match bins of two runs by UMI sequence (`umi_ref.fa`). See
   `docs/troubleshooting.md`.
+- **UMIs one substitution apart: `umi_join_ratio: 5`** (step 04,
+  `longread-umi`; the default; `--umi-join-ratio`; 0 = off = the bins of
+  v1.2.9). A UMI changed in some reads of a molecule (most often the base
+  next to the long flank) was a bin of its own when read twice or more: the
+  molecule counted twice (0.2-5.6% of the UMIs in four genes of a PacBio
+  run, most in the deepest library). Now a UMI one substitution from a UMI
+  with >= 5x its reads joins that bin (`read_binning/umi_joined.tsv`). The
+  vsearch clustering does NOT do this (it joins a few UMIs with a run of
+  one base or a repeat), and must not be made tolerant: UMIs one
+  substitution apart with similar read numbers are mostly two molecules
+  (chance pairs are 10x more frequent than an even base mix gives; UMIs are
+  45-47% A). Outputs made
+  with v1.2.9 or earlier: run again from step 04; bin names do not shift;
+  do not compare molecule counts across the change. **Snakemake started
+  with this version in the working folder of a run made with v1.2.9 or
+  earlier plans steps 04-10 again for every sample** (the step-04 rule has
+  a new parameter) and would replace the old output: for a run that must
+  stay as it is, do not start Snakemake, or give `--rerun-triggers mtime`
+  and look at `--dry-run` first; `umi_join_ratio: 0` in its config keeps a
+  re-run identical. See `docs/troubleshooting.md`.
 - **Copies and carry-over among UMI bins: `L3Rseq flag-bins`** (or
   `flag_bins: true`; tables in `12_flags/`, nothing is removed). In libraries
   where a few long molecules get hundreds of reads, such a molecule also

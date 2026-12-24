@@ -73,6 +73,16 @@ umi_len:             15
 umi_flank5:          CTGAC
 umi_flank3:          TGGAATTCTCGGGTGCCAAGGC
 umi_size_thresh:     3     # minimum reads per UMI group (both UMI methods)
+# longread-umi method: UMIs one substitution apart. A UMI that differs by one
+# substitution from a UMI with at least umi_join_ratio times its reads gets no
+# bin of its own: its reads go to the bin of that UMI (a UMI is changed now
+# and then when it is copied or read; such a variant has far fewer reads than
+# its original). Without this a variant that was read twice or more is counted
+# as a second molecule. The joined UMIs are listed in
+# 04_umi/<barcode>/<sample>/read_binning/umi_joined.tsv. 0 = no join, as until
+# v1.2.9. Keep the ratio at 5 or above: two UMIs one substitution apart with
+# similar read numbers are mostly two molecules (docs/troubleshooting.md).
+umi_join_ratio:      5
 umi_cluster_steps:   "15 29 1"
 umi_sample_size:     50
 # UMIC-seq-only params (used when umi_method == umic-seq)

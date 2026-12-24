@@ -162,7 +162,13 @@ molecule. Two methods:
   UMIs with vsearch, and gives each read to the cluster whose UMI its own
   UMI equals or differs from by one substitution (whole UMI, same strand; a
   read one substitution from two clusters is left out and listed in
-  `read_binning/umi_ties.txt`).
+  `read_binning/umi_ties.txt`). The vsearch step names the UMIs that were
+  read twice or more; it joins almost none of them. A UMI that is one
+  substitution from a UMI with at least `umi_join_ratio` (5) times its reads
+  gets no bin of its own: its reads go to the bin of the larger UMI
+  (`read_binning/umi_joined.tsv` lists these UMIs; 0 = no join, the bins of
+  v1.2.9). See [troubleshooting](troubleshooting.md) for why the read
+  numbers decide.
 - **`umic-seq`**: the UMIC-seq scripts locate the UMI next to a probe
   sequence (`--probe`) and cluster by alignment score.
 
@@ -172,9 +178,9 @@ UMI group is skipped with a warning; a tool that fails is an error.
 | | |
 |---|---|
 | **Input** | `03_demux/{bc}/{bc}_{RPI}.fastq` |
-| **Output** | `04_umi/{bc}/{s}/UMIclusterfull/` (one FASTQ per UMI bin); with longread-umi also `read_binning/umi_cluster_stats.tsv`, `umi_cluster_size_dist.tsv`, `umi_bin_size_dist.tsv`, `umi_bin_map.txt` (bin, read, substitutions), `umi_ties.txt` |
+| **Output** | `04_umi/{bc}/{s}/UMIclusterfull/` (one FASTQ per UMI bin); with longread-umi also `read_binning/umi_cluster_stats.tsv`, `umi_cluster_size_dist.tsv`, `umi_bin_size_dist.tsv`, `umi_bin_map.txt` (bin, read, substitutions), `umi_ties.txt`, `umi_joined.tsv` (UMIs joined to the bin of a larger UMI) |
 | **Command** | `L3Rseq umi --input <dir> --outdir <dir> [--method longread-umi\|umic-seq] [--probe <file>]` |
-| **Options** | minimum reads per UMI group `umi_size_thresh` (3), `umi_len` (15), `--umi-parallel-jobs N` (samples in parallel) |
+| **Options** | minimum reads per UMI group `umi_size_thresh` (3), `umi_len` (15), `umi_join_ratio` (5; `--umi-join-ratio`), `--umi-parallel-jobs N` (samples in parallel) |
 | **Tools** | cutadapt, vsearch, gawk, GNU parallel (longread-umi); UMIC-seq (Python) |
 
 ### Step 05: consensus (`scripts/05_consensus.sh`)

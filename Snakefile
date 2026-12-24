@@ -323,6 +323,9 @@ rule umi:
         min_probe=config["umi_min_probe_score"],
         aln_thresh=config["umi_aln_thresh"],
         probe=config.get("umi_probe", ""),
+        # 5 when the configfile was written for v1.2.9 or earlier and has no
+        # such key (the join is the default; 0 = no join).
+        join_ratio=config.get("umi_join_ratio", 5),
     threads: config["threads"]["umi"]
     shell:
         # env selected at runtime based on method
@@ -345,7 +348,7 @@ rule umi:
             "{params.probe}" "{params.umi_len}" "{params.umi_loc}" \
             "{params.min_probe}" "{params.aln_thresh}" "{params.size_thresh}" \
             "{params.cluster_steps}" "{params.sample_size}" "{params.method}" \
-            "{params.flank5}" "{params.flank3}"
+            "{params.flank5}" "{params.flank3}" "{params.join_ratio}"
         mkdir -p "{OUTPUT_DIR}/04_umi/{wildcards.barcode}"
         rm -rf "{OUTPUT_DIR}/04_umi/{wildcards.barcode}/{wildcards.rpi}"
         mv "$tmp_out/04_umi/{wildcards.barcode}/{wildcards.rpi}" "{OUTPUT_DIR}/04_umi/{wildcards.barcode}/{wildcards.rpi}"

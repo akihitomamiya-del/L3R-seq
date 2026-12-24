@@ -57,6 +57,7 @@ YAML_TO_BASH: dict[str, str] = {
     "umi_sample_size": "DEFAULT_SAMPLE_SIZE",
     "umi_flank5": "DEFAULT_UMI_FLANK5",
     "umi_flank3": "DEFAULT_UMI_FLANK3",
+    "umi_join_ratio": "DEFAULT_UMI_JOIN_RATIO",
     # Step 05 — consensus
     "consensus_rounds": "DEFAULT_CONSENSUS_ROUNDS",
     "consensus_preset": "DEFAULT_CONSENSUS_PRESET",

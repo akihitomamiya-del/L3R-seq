@@ -7,7 +7,8 @@
 #
 #    Uses cutadapt --revcomp for orientation-independent UMI extraction,
 #    vsearch for clustering, and a whole-UMI comparison (identical or one
-#    substitution) for read-to-bin assignment.
+#    substitution) for read-to-bin assignment. A UMI one substitution from a
+#    UMI with many more reads is joined to it (-j).
 #
 # IMPLEMENTATION
 #    author   Based on umi_binning.sh by Søren Karst and Ryan Ziels
@@ -21,7 +22,7 @@ USAGE="
    Uses cutadapt --revcomp for orientation-independent UMI extraction.
 
 usage: $(basename "$0" .sh) [-h] (-d file -o dir -f string -r string)
-(-l value -n value -t value)
+(-l value -n value -t value -j value)
 
 where:
     -h  Show this help text.
@@ -33,12 +34,17 @@ where:
     -n  Minimum bin size [Default: 4]. Bins below this are moved
         to bins_small/ for inspection.
     -t  Number of threads [Default: all available].
+    -j  Join ratio [Default: 5]. A UMI that differs by one substitution
+        from a UMI with at least this many times its reads gets no bin of
+        its own: its reads go to the bin of that UMI. The joined UMIs are
+        listed in read_binning/umi_joined.tsv. 0 = no join (as until
+        v1.2.9); otherwise a number above 1.
 "
 
 ### Terminal Arguments ---------------------------------------------------------
 
 # Import user arguments
-while getopts ':hd:o:f:r:l:n:t:' OPTION; do
+while getopts ':hd:o:f:r:l:n:t:j:' OPTION; do
   case $OPTION in
     h) echo "$USAGE"; exit 1;;
     d) READ_IN=$OPTARG;;
@@ -48,6 +54,7 @@ while getopts ':hd:o:f:r:l:n:t:' OPTION; do
     l) UMI_LENGTH=$OPTARG;;
     n) MIN_BIN_SIZE=$OPTARG;;
     t) THREADS=$OPTARG;;
+    j) JOIN_RATIO=$OPTARG;;
     :) printf "missing argument for -%s\n" "$OPTARG" >&2; exit 1;;
     \?) printf "invalid option for -%s\n" "$OPTARG" >&2; exit 1;;
   esac
@@ -64,9 +71,20 @@ if [ -z ${FLANK3+x} ]; then echo "-r $MISSING"; echo ""; echo "$USAGE"; exit 1; 
 if [ -z ${UMI_LENGTH+x} ]; then UMI_LENGTH=15; fi
 if [ -z ${MIN_BIN_SIZE+x} ]; then MIN_BIN_SIZE=4; fi
 if [ -z ${THREADS+x} ]; then THREADS=$(nproc 2>/dev/null || echo 1); fi
+if [ -z ${JOIN_RATIO+x} ]; then JOIN_RATIO=5; fi
 
 ### Source dependencies --------------------------------------------------------
 . $LONGREAD_UMI_PATH/scripts/dependencies.sh
+
+# The join ratio is 0 (no join) or a number above 1. At 1 or below two UMIs
+# with the same number of reads would each be joined to the other. Exit
+# status 2, not 1: status 1 means "no UMI in these reads" to the caller, and
+# the sample would be skipped with a warning.
+if ! [[ "$JOIN_RATIO" =~ ^[0-9]+([.][0-9]+)?$ ]] \
+   || ! $GAWK -v r="$JOIN_RATIO" 'BEGIN { exit !(r == 0 || r > 1) }'; then
+  echo "[umi_binning_single] ERROR: -j (join ratio) must be 0 (no join) or a number above 1, got '$JOIN_RATIO'." >&2
+  exit 2
+fi
 
 # Suppress tool diagnostic output unless --verbose
 _TOOL_STDERR=/dev/null
@@ -204,12 +222,24 @@ $GAWK -v pre="umi" '
 
 rm -f $UMI_DIR/umi_u_unsorted.fa
 
-# Cluster at 90% identity (allows 1bp mismatch on 15bp UMIs).
+# Cluster at 90% identity. This call names the references (centroids) and
+# their read numbers; it joins almost no UMIs. One difference in 15 bases is
+# above 90%, but vsearch looks for a centroid by the 8-base words of the UMI
+# and wants every one of them in the centroid (it asks for 12 shared words,
+# or for all words when a sequence has fewer; a 15-base UMI has 8), and a
+# substitution changes at least one word. So two UMIs one substitution apart
+# stay two clusters, unless the UMI repeats its words (runs of one base): 0
+# of 3,000 made-up pairs were joined, and 10 to 40 of 160,000 to 990,000 UMIs
+# per gene in a PacBio run, some of them UMIs shifted by one base. (Until
+# v1.2.9 this comment said that the call "allows 1bp mismatch on 15bp UMIs"
+# and called it a safety net; the options are unchanged.) UMIs one
+# substitution apart are handled further down: a UMI read once by the
+# assignment of the reads, a UMI read twice or more by the join.
+# Do not make this call tolerant instead (shorter words): it has no condition
+# on the read numbers, and two UMIs one substitution apart with similar read
+# numbers are mostly two molecules (docs/troubleshooting.md).
 # -qmask none: by default vsearch masks low-complexity sequence (a run of
 # about eight T's is enough) and then joined UMIs that have nothing in common.
-# Kept as a safety net: on some datasets this merges near-identical UMIs
-# that deduplication missed. Consistent with the 1-substitution tolerance
-# of the bin assignment below.
 # -strand plus (here and in fastx_uniques; "both" until v1.2.8): cutadapt
 # --revcomp has turned every read the same way, so a UMI that is the reverse
 # complement of another belongs to another molecule.
@@ -280,7 +310,7 @@ fi
 REF_COUNT=$(grep -c '^>' $UMI_DIR/umi_ref.fa)
 echo "[umi_binning_single] $REF_COUNT UMI references after singleton removal."
 
-### Assign reads to UMI references -------------------------------------------
+### Join UMIs and assign reads to UMI references ------------------------------
 # A read joins a UMI reference when its whole UMI (the 15 bases as extracted,
 # same strand) is that reference, or differs from it by one substitution.
 #   1. an identical reference wins;
@@ -298,33 +328,145 @@ echo "[umi_binning_single] $REF_COUNT UMI references after singleton removal."
 # stayed unassigned. Hits with a gap or on the other strand were accepted as
 # well; cutadapt --revcomp has already turned every read the same way, so a
 # UMI read on the other strand is another UMI. See docs/troubleshooting.md.
-echo "[umi_binning_single] Assigning reads to UMI references (whole UMI, max 1 substitution)..."
+#
+# The join (-j, JOIN_RATIO; not done when it is 0). The rules above give a
+# UMI that was read once to the molecule it came from. A UMI variant that was
+# read twice or more is a reference of its own, so until v1.2.9 it became a
+# bin of its own: the molecule was counted twice (1,200 to 15,300 such UMIs
+# per gene in a PacBio run, 0.2% to 5.6% of the UMIs read twice or more; most
+# in the library that was read deepest).
+# Now a reference that is one substitution from a reference with at least
+# JOIN_RATIO times its reads gets no bin; its UMI stands for the bin of the
+# larger one, for its own reads and for reads one substitution from it.
+#   - "Reads" of a reference: the number in its name (size=), the reads that
+#     carry exactly this UMI (and, for the few UMIs that vsearch clustered,
+#     those of the UMIs clustered with it).
+#   - The larger reference may itself be joined to a still larger one; the
+#     reads then go to the bin at the end of the chain.
+#   - If the larger neighbours lead to two or more bins, the UMI gets no bin
+#     and its reads are left out and listed in umi_ties.txt, as for a read.
+#     The same holds for a read one substitution from such a UMI: the bins
+#     the UMI could belong to count as bins the read could belong to.
+#   - So a bin that is neither joined nor the target of a join keeps exactly
+#     the reads it had without the join: reads only move into targets or
+#     into umi_ties.txt.
+#   - umi_joined.tsv lists every joined or left-out UMI.
+# The condition on the read numbers is what makes this safe. Two UMIs one
+# substitution apart also arise from two molecules (about ten times as often
+# as an even base mix would give, because the UMIs are A-rich), and such
+# pairs have similar read numbers; a copy made by an error has far fewer
+# reads than its original. With a ratio below 5 real molecules are merged in
+# libraries with many molecules and few reads each.
+if [ "$JOIN_RATIO" != "0" ] && $GAWK -v r="$JOIN_RATIO" 'BEGIN { exit !(r > 0) }'; then
+  echo "[umi_binning_single] Joining UMIs one substitution from a UMI with >= $JOIN_RATIO times their reads, then assigning reads (whole UMI, max 1 substitution)..."
+else
+  JOIN_RATIO=0
+  echo "[umi_binning_single] Assigning reads to UMI references (whole UMI, max 1 substitution)..."
+fi
+rm -f $BINNING_DIR/umi_joined.tsv
 
 : > $BINNING_DIR/umi_ties.txt
-LC_ALL=C $GAWK -v BD="$BINNING_DIR" '
+LC_ALL=C $GAWK -v BD="$BINNING_DIR" -v ratio="$JOIN_RATIO" '
   BEGIN { split("A C G T", base, " ") }
+  # Number of positions at which two UMIs of the same length differ
+  function differ(x, y,    k, d) {
+    d = 0
+    for (k = 1; k <= length(x); k++) if (substr(x, k, 1) != substr(y, k, 1)) d++
+    return d
+  }
+  # The bins at the end of the chains of larger neighbours of reference i:
+  # i itself when it has no larger neighbour. Larger neighbours have more
+  # reads (ratio > 1), so this ends.
+  function chain_ends(i,    c, j, e, x) {
+    if (i in n_end) return
+    if (n_larger[i] == 0) { n_end[i] = 1; end[i, 1] = i; return }
+    n_end[i] = 0
+    for (c = 1; c <= n_larger[i]; c++) {
+      j = larger[i, c]
+      chain_ends(j)
+      for (e = 1; e <= n_end[j]; e++) {
+        x = end[j, e]
+        if (!((i, x) in has_end)) { has_end[i, x] = 1; end[i, ++n_end[i]] = x }
+      }
+    }
+  }
+  # Join the references (see the comment above). Afterwards ref[] maps the
+  # UMI of a joined reference to the name of the bin that takes its reads.
+  function join_umis(    i, k, b, cur, u, t, x, out) {
+    out = BD "/umi_joined.tsv"
+    print "umi\tsequence\treads\tstatus\tjoined_to\tjoined_to_sequence\tjoined_to_reads\tsubstitutions\tlarger_neighbours\tcandidate_bins" > out
+    for (i = 1; i <= nref; i++) {
+      u = ref_seq[i]; n_larger[i] = 0
+      for (k = 1; k <= length(u); k++) {
+        cur = substr(u, k, 1)
+        for (b = 1; b <= 4; b++) {
+          if (base[b] == cur) continue
+          t = substr(u, 1, k - 1) base[b] substr(u, k + 1)
+          if (!(t in ref_index)) continue
+          x = ref_index[t]
+          # ">" as well, so that the chains always end (a name without size=)
+          if (ref_size[x] >= ratio * ref_size[i] && ref_size[x] > ref_size[i]) larger[i, ++n_larger[i]] = x
+        }
+      }
+    }
+    for (i = 1; i <= nref; i++) chain_ends(i)
+    for (i = 1; i <= nref; i++) {
+      if (n_larger[i] == 0) continue
+      u = ref_seq[i]
+      if (n_end[i] == 1) {
+        x = end[i, 1]
+        ref[u] = ref_order[x]; alias_err[u] = differ(u, ref_seq[x]); n_joined++
+        print ref_short[i], u, ref_size[i], "joined", ref_short[x], ref_seq[x], ref_size[x], alias_err[u], n_larger[i], 1 > out
+      } else {
+        # No bin of its own and no single bin to go to. The UMI stays known
+        # with its candidate bins: a read one substitution from it is as
+        # undecided as the UMI itself (see the reads below).
+        delete ref[u]; left_out[u] = n_end[i]; n_left_out++
+        for (k = 1; k <= n_end[i]; k++) left_bin[u, k] = ref_order[end[i, k]]
+        print ref_short[i], u, ref_size[i], "left_out", "", "", "", "", n_larger[i], n_end[i] > out
+      }
+    }
+    close(out)
+  }
   # First file: the references (name line, then the UMI)
   NR == FNR {
     if ($0 ~ /^>/) { name = substr($1, 2); next }
     s = toupper($0)
-    if (!(s in ref)) { ref[s] = name; ref_order[++nref] = name }
+    if (!(s in ref)) {
+      ref[s] = name; ref_order[++nref] = name
+      ref_seq[nref] = s; ref_index[s] = nref; bin_seq[name] = s
+      ref_short[nref] = name; sub(/;.*/, "", ref_short[nref])
+      ref_size[nref] = (match(name, /size=([0-9]+)/, m) ? m[1] + 0 : 0)
+    }
     next
   }
   # Second file: the UMI of every read, in the order of the reads
+  FNR == 1 && ratio > 0 { OFS = "\t"; join_umis(); OFS = " " }
   /^>/ { read = substr($1, 2); next }
   {
     t = toupper($0)
-    if (t in ref) { assign(read, ref[t], 0); next }
+    if (t in ref) { assign(read, ref[t], (t in alias_err) ? alias_err[t] : 0); next }
+    if (t in left_out) { print read "\t" t "\t" left_out[t] > (BD "/umi_ties.txt"); next }
     n = 0; delete hit
     for (i = 1; i <= length(t); i++) {
       cur = substr(t, i, 1)
       for (b = 1; b <= 4; b++) {
         if (base[b] == cur) continue
         s = substr(t, 1, i - 1) base[b] substr(t, i + 1)
-        if ((s in ref) && !(ref[s] in hit)) { hit[ref[s]] = 1; n++; last = ref[s] }
+        if (s in ref) {
+          if (!(ref[s] in hit)) { hit[ref[s]] = 1; n++; last = ref[s] }
+        } else if (s in left_out) {
+          # A left-out UMI one substitution away: its candidate bins (two or
+          # more) are candidates of this read too, so the read is left out
+          # and listed. (Without this a read next to such a UMI only would
+          # vanish without a record, and a read next to it and to one bin
+          # would be given to that bin although it was a tie before.)
+          for (k = 1; k <= left_out[s]; k++)
+            if (!(left_bin[s, k] in hit)) { hit[left_bin[s, k]] = 1; n++ }
+        }
       }
     }
-    if (n == 1) assign(read, last, 1)
+    if (n == 1) assign(read, last, differ(t, bin_seq[last]))
     else if (n > 1) print read "\t" t "\t" n > (BD "/umi_ties.txt")
   }
   function assign(read, umi, err) {
@@ -337,12 +479,19 @@ LC_ALL=C $GAWK -v BD="$BINNING_DIR" '
     print "umi_name\tread_count" > (BD "/umi_binning_stats.txt")
     for (i = 1; i <= nref; i++)
       if (ref_order[i] in umi_n) print ref_order[i] "\t" umi_n[ref_order[i]] > (BD "/umi_binning_stats.txt")
+    if (ratio > 0) printf "%d %d\n", n_joined, n_left_out > (BD "/.join_counts")
   }
 ' $UMI_DIR/umi_ref.fa $UMI_DIR/umi.fa > $BINNING_DIR/umi_bin_map.txt \
   || tool_failed "gawk (UMI assignment)" $?
 
 TIES=$(wc -l < $BINNING_DIR/umi_ties.txt)
 ASSIGNED=$(wc -l < $BINNING_DIR/umi_bin_map.txt)
+UMIS_JOINED=0; UMIS_LEFT_OUT=0
+if [ "$JOIN_RATIO" != "0" ]; then
+  read -r UMIS_JOINED UMIS_LEFT_OUT < $BINNING_DIR/.join_counts
+  rm -f $BINNING_DIR/.join_counts
+  echo "[umi_binning_single] UMIs joined to the bin of a UMI with >= $JOIN_RATIO times their reads: $UMIS_JOINED (left out, because their larger neighbours lead to two or more bins: $UMIS_LEFT_OUT). List: $BINNING_DIR/umi_joined.tsv"
+fi
 echo "[umi_binning_single] $ASSIGNED reads assigned to bins ($TIES left out: two or more references one substitution away)."
 
 ### Extract binned reads -------------------------------------------------------
@@ -536,6 +685,12 @@ printf "bins\tsmall_bins\t%d\n" "$SMALL_BINS" >> $BINNING_DIR/umi_cluster_stats.
 printf "bins\treads_in_kept_bins\t%d\n" "$TOTAL_KEPT_READS" >> $BINNING_DIR/umi_cluster_stats.tsv
 printf "bins\treads_assigned\t%d\n" "$ASSIGNED" >> $BINNING_DIR/umi_cluster_stats.tsv
 printf "bins\tmin_bin_size\t%d\n" "$MIN_BIN_SIZE" >> $BINNING_DIR/umi_cluster_stats.tsv
+# Only with the join, so that a run without it writes the table of v1.2.9.
+if [ "$JOIN_RATIO" != "0" ]; then
+  printf "join\tjoin_ratio\t%s\n" "$JOIN_RATIO" >> $BINNING_DIR/umi_cluster_stats.tsv
+  printf "join\tumis_joined\t%d\n" "$UMIS_JOINED" >> $BINNING_DIR/umi_cluster_stats.tsv
+  printf "join\tumis_left_out\t%d\n" "$UMIS_LEFT_OUT" >> $BINNING_DIR/umi_cluster_stats.tsv
+fi
 
 echo "[umi_binning_single] $KEPT_BINS bins kept (>= $MIN_BIN_SIZE reads), $SMALL_BINS bins moved to bins_small/."
 echo "[umi_binning_single] $TOTAL_KEPT_READS reads in kept bins."

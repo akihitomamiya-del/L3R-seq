@@ -4,6 +4,56 @@ All notable changes are documented here.
 
 ## [Unreleased]
 
+### Fixed
+- **Step 04 counted a molecule twice when its UMI had been changed by one
+  base in some of its reads** (`longread-umi` method). A changed UMI that was
+  read once was given to its original all along. A changed UMI that was read
+  twice or more became a UMI reference of its own and a bin of its own. The
+  clustering of step 04 (`vsearch -cluster_fast -id 0.90`) was meant to join
+  such UMIs and does not: vsearch wants all 8-base words of a 15-base UMI in
+  the other UMI, and a substitution changes at least one (it joined 10 to 40
+  of 160,000 to 990,000 UMIs per gene, UMIs with a run of one base or a
+  repeat; the comment in the script said "allows 1bp mismatch").
+  Now a UMI that is one substitution from a UMI of the same sample with at
+  least `umi_join_ratio` times its reads (default 5; `--umi-join-ratio` for
+  `L3Rseq run` and `L3Rseq umi`) gets no bin: its reads go to the bin of the
+  larger UMI, also through a chain of such UMIs. A UMI whose larger
+  neighbours lead to two or more bins is left out; its reads, and reads one
+  substitution from it, are listed in `read_binning/umi_ties.txt`. No read
+  leaves the record, and a bin that is neither joined nor the target of a
+  join keeps exactly its reads. `read_binning/umi_joined.tsv` lists the
+  joined UMIs, `umi_cluster_stats.tsv` their number. `umi_join_ratio: 0`
+  switches the join off.
+  The read numbers decide because two different molecules can carry UMIs one
+  substitution apart, about ten times as often as an even base mix would
+  give (the UMIs are 45-47% A; measured between the genes of one sample);
+  such pairs have similar read numbers. A tolerant clustering without that
+  condition would merge them.
+  Measured on four genes of a PacBio run (81 samples each): 1,321 / 1,417 /
+  1,185 / 15,320 UMIs are joined (1.5 / 0.7 / 0.2 / 5.6% of the UMIs read
+  twice or more), of which 14 / 49 / 167 / 93 are expected to be unrelated
+  molecules; 1 / 2 / 1 / 41 UMIs are left out. In 39 to 64% of the joined
+  UMIs the changed base is the one next to the long flank.
+  One gene run again from step 04 (85,690 bins before): with
+  `umi_join_ratio: 0` every file of steps 04 to 12 equals the v1.2.9 output.
+  With the join, 1,322 bins are gone; the 83,101 bins that are neither joined
+  nor the target of a join are the same files, with the same consensus and
+  the same rows in the step-10 tables; the 1,267 target bins hold their own
+  reads, the 6,688 reads of the joined UMIs and 45 reads that had been tied
+  between a UMI and its variant. Of the target molecules 1,252 of 1,262 have
+  the same row in the step-10 table (apart from the read number in the name);
+  10 differ by one or two bases (the length of a tail or of another run of
+  one base, in 2 the count of edited sites). The tables have 71,858 rows
+  instead of 73,172.
+  To correct an earlier run, run again from step 04. Bin names do not shift.
+  Note for run folders made with an earlier version: the Snakemake rule of
+  step 04 has a new parameter, so Snakemake started with this version in the
+  working folder of such a run plans steps 04 to 10 again for every sample
+  and would replace the old output. Do not start it there unless that is
+  wanted; give `--rerun-triggers mtime` to add a later step only, and write
+  `umi_join_ratio: 0` into the config of a run that must stay as it was
+  made. See `docs/troubleshooting.md`.
+
 ### Changed
 - **Step 05: the default minimap2 setting is `lr:hq -f 50`**
   (`consensus_preset`; was `lr:hq`). A UMI bin with hundreds or thousands of

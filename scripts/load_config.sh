@@ -57,6 +57,7 @@ _fallback_defaults() {
     # Step 04 — longread-umi method only (the default method)
     DEFAULT_UMI_FLANK5=CTGAC
     DEFAULT_UMI_FLANK3=TGGAATTCTCGGGTGCCAAGGC
+    DEFAULT_UMI_JOIN_RATIO=5       # 0 = UMIs one substitution apart are not joined
 
     # Step 05 — consensus (racon)
     DEFAULT_CONSENSUS_ROUNDS=4

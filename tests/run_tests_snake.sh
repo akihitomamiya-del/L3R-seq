@@ -257,8 +257,11 @@ fi
 # for this. (Until v1.2.9 it counted every line of every file each time the
 # job graph was built: minutes for a run of 100 GB.) Four files are staged:
 # no read, 9 reads, 10 reads, and a whole fixture file.
+# The same dry run shows that the Snakefile hands umi_join_ratio to step 04:
+# it is given a value that is no default anywhere (7) and must appear as the
+# last argument of the step-04 command of both samples.
 echo ""
-echo "[2/4] DAG contract: an RPI file with fewer than 10 reads is no sample ..."
+echo "[2/4] DAG contract: an RPI file with fewer than 10 reads is no sample; umi_join_ratio reaches step 04 ..."
 RPI_CHECK="$SCRIPT_DIR/output/_snake_rpi_check"
 rm -rf "$RPI_CHECK"
 mkdir -p "$RPI_CHECK/in/barcode01" "$RPI_CHECK/out/03_demux/barcode01"
@@ -269,8 +272,8 @@ awk 'NR <= 40' "$DEMUX_FIXTURE/barcode01/barcode01_RPI_1.fastq" > "$RPI_CHECK/ou
 RPI_LOG="$SCRIPT_DIR/output/_snake_rpi_check.log"
 "$PY_ENV_BIN/snakemake" \
     --configfile "$CONFIG" \
-    --cores 1 --dry-run \
-    --config input_dir="$RPI_CHECK/in" output_dir="$RPI_CHECK/out" \
+    --cores 1 --dry-run --printshellcmds \
+    --config input_dir="$RPI_CHECK/in" output_dir="$RPI_CHECK/out" umi_join_ratio=7 \
     > "$RPI_LOG" 2>&1 || {
         echo "ERROR: dry-run failed. Log tail:" >&2
         tail -40 "$RPI_LOG" >&2
@@ -281,6 +284,14 @@ if [ "$RPI_SAMPLES" = "rpi=barcode01_RPI_1 rpi=barcode01_RPI_6 " ]; then
     echo "  [OK]   samples of the dry run: the files with 10 reads and with all reads; not those with 0 and 9 reads."
 else
     echo "  [FAIL] samples of the dry run: '$RPI_SAMPLES' (expected RPI_1 and RPI_6 only; see $RPI_LOG)"
+    exit 1
+fi
+# the step-04 command ends with: ... "<5' flank>" "<3' flank>" "<join ratio>"
+RPI_RATIO=$(grep -c '"TGGAATTCTCGGGTGCCAAGGC" "7"$' "$RPI_LOG" || true)
+if [ "$RPI_RATIO" = "2" ]; then
+    echo "  [OK]   umi_join_ratio=7 is the last argument of the step-04 command of both samples."
+else
+    echo "  [FAIL] umi_join_ratio=7 was found in $RPI_RATIO step-04 command(s), expected 2 (see $RPI_LOG)"
     exit 1
 fi
 rm -rf "$RPI_CHECK"
@@ -368,6 +379,34 @@ if [ "$MODE" = "full" ]; then
 else
     echo ""
     echo "[3/4] Skipping step-09 BAM diff (skip-correct mode — no 09_correct/ output to diff)."
+fi
+
+# ---------------------------------------------------------------------------
+# Step 04, both modes: the two paths join the same UMIs (both run with the
+# default ratio; that the Snakefile hands the ratio of the config file to
+# step 04 is checked with the dry run above). The table of joined UMIs is
+# only written when the join is on.
+# ---------------------------------------------------------------------------
+echo ""
+echo "[3b] Diffing the step-04 tables of joined UMIs ..."
+_join_rows=0
+_join_bad=0
+for bc_rpi in "${SAMPLES[@]}"; do
+    bash_join="$BASH_OUT/04_umi/$bc_rpi/read_binning/umi_joined.tsv"
+    snake_join="$SNAKE_OUT/04_umi/$bc_rpi/read_binning/umi_joined.tsv"
+    if [ ! -f "$bash_join" ] || [ ! -f "$snake_join" ] || ! cmp -s "$bash_join" "$snake_join"; then
+        echo "  [FAIL] 04_umi/$bc_rpi/read_binning/umi_joined.tsv — missing on one side, or the two differ"
+        DRIFT_FILES+=("$snake_join")
+        _join_bad=1
+    else
+        _join_rows=$(( _join_rows + $(wc -l < "$snake_join") - 1 ))
+    fi
+done
+if [ "$_join_bad" -eq 0 ]; then
+    echo "  [OK]   04_umi/*/*/read_binning/umi_joined.tsv — ${#SAMPLES[@]} tables identical ($_join_rows joined UMI(s))"
+    OK+=1
+else
+    FAIL+=1
 fi
 
 # ---------------------------------------------------------------------------

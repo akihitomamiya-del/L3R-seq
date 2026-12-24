@@ -12,9 +12,9 @@
 #                           runs Test 1c, Test 2 (1 sample only), Test 3, Test 4, Test 5
 #                           implies --skip-preprocess
 #   With --no-viewer:       skip IGV viewer after tests complete
-#   With --test N:          run only test block N (1, 1b, 1c, 1d, 1e, 1f, 1g, 2, 2b, 3, 4, 5, 6, 7, 8, 9)
+#   With --test N:          run only test block N (1, 1b, 1c, 1d, 1e, 1f, 1g, 1h, 2, 2b, 3, 4, 5, 6, 7, 8, 9)
 #                           aliases: preprocess=1, negative=1c, smallrpi=1e, longread=1f, umiassign=1g,
-#                           pipeline=2, slam=3,
+#                           umijoin=1h, pipeline=2, slam=3,
 #                           splice=4, blast=5, viewer=6, plots=7, counting=8,
 #                           shell=9, dispatcher=dispatcher
 #
@@ -123,6 +123,7 @@ while [ $# -gt 0 ]; do
                 smallrpi)    RUN_TEST="1e" ;;
                 longread)    RUN_TEST="1f" ;;
                 umiassign)   RUN_TEST="1g" ;;
+                umijoin)     RUN_TEST="1h" ;;
                 pipeline)    RUN_TEST="2" ;;
                 slam)        RUN_TEST="3" ;;
                 splice)      RUN_TEST="4" ;;
@@ -681,6 +682,147 @@ check_exact "Step 04: reads per bin (bin of 4, four bins of 2)" \
 echo "  ⏱ Test 1g: $(( SECONDS - T_START ))s"
 echo ""
 fi  # should_run 1g
+
+# ---------------------------------------------------------------------------
+# Test 1h: step 04 joins a UMI to a much larger UMI one substitution away
+# ---------------------------------------------------------------------------
+# A UMI that is changed when it is copied or read gives a second UMI with far
+# fewer reads. Read once, it is given to the original by the assignment (test
+# 1g). Read twice or more, it is a UMI reference of its own and was a bin of
+# its own until v1.2.9: one molecule counted twice. Now a UMI that is one
+# substitution from a UMI with at least umi_join_ratio (5) times its reads
+# gets no bin; its reads go to the bin of the larger UMI. 139 reads made here
+# (UMI, reads; every third read is written as its reverse complement):
+#   A 12, varA 2 (first base changed)                -> varA joined to A
+#     sameposA 1: first base changed to a third base; one substitution from
+#       A and from varA                               -> in A's bin (no join: a tie)
+#     otherposA 1: one substitution from A only       -> in A's bin
+#     nearVarA 1: one substitution from varA, two from A -> in A's bin, 2 substitutions (no join: in varA's bin)
+#   B1 4, B2 3: one substitution apart, similar reads -> two bins (two molecules)
+#   C0 50, C1 10 (one substitution from C0), C2 2 (one from C1, two from C0)
+#                                                     -> both joined to C0 (a chain)
+#   P1 10, P2 10 (two substitutions apart), X 2 (one substitution from both)
+#                                                     -> X left out, its reads in umi_ties.txt
+#     nearX 1: one substitution from X only           -> in umi_ties.txt too (no join: in X's bin)
+#     Y 6 (two substitutions from X), nearXY 1: one substitution from X and
+#       from Y                                        -> a tie with or without the join; Y keeps its 6 reads
+#   D 10, d 2: exactly 5 times                        -> joined
+#   E 9, e 2: less than 5 times                       -> two bins
+
+if should_run 1h; then
+T_START=$SECONDS
+echo "[TEST 1h] Step 04: a UMI one substitution from a much larger UMI is joined to it"
+echo ""
+
+_uj="$OUTPUT_DIR/umi_join"
+rm -rf "$_uj"
+mkdir -p "$_uj/in/barcode01"
+awk '
+    function revcomp(s,    i, o, c) {
+        o = ""
+        for (i = length(s); i >= 1; i--) { c = substr(s, i, 1); o = o (c == "A" ? "T" : c == "C" ? "G" : c == "G" ? "C" : "A") }
+        return o
+    }
+    BEGIN { srand(11) }
+    {
+        for (k = 1; k <= $3; k++) {
+            body = ""; for (i = 0; i < 150; i++) body = body substr("ACGT", int(rand() * 4) + 1, 1)
+            s = "GCCTTGGCACCCGAGAATTCCA" $2 "GTCAG" body      # long flank, UMI, short flank, RNA
+            if (++n % 3 == 0) s = revcomp(s)
+            q = s; gsub(/./, "I", q)
+            print "@" $1 "_" k "\n" s "\n+\n" q
+        }
+    }' > "$_uj/in/barcode01/barcode01_RPI_1.fastq" <<'UMI_READS'
+A ACGTTGCAAGCTTAG 12
+varA GCGTTGCAAGCTTAG 2
+sameposA TCGTTGCAAGCTTAG 1
+otherposA ACGTTGCCAGCTTAG 1
+nearVarA GCGTTGCAAGCTTAC 1
+B1 TTGACCGGTATCAAC 4
+B2 TTGACCGGTATCAAG 3
+C0 GGATCCACGATGCAA 50
+C1 GGATCCACGATGCAT 10
+C2 GGATCCACGATCCAT 2
+P1 CATGGTCAAGTCCTA 10
+P2 CATGGTCAAGTGGTA 10
+X CATGGTCAAGTCGTA 2
+nearX AATGGTCAAGTCGTA 1
+Y CCGGGTCAAGTCGTA 6
+nearXY CCTGGTCAAGTCGTA 1
+D TACCAGTTCGGATAC 10
+d TACCAGTTCGGATAA 2
+E AGTCCGATTACGGTC 9
+e AGTCCGATTACGGTA 2
+UMI_READS
+# size threshold 2 so that the bins of 2 and 3 reads are kept as bins
+_uj_rc=0
+"$PIPELINE_DIR/L3Rseq" umi --input "$_uj/in" --outdir "$_uj/join" --method longread-umi --size-thresh 2 > "$_uj/join.log" 2>&1 || _uj_rc=$?
+"$PIPELINE_DIR/L3Rseq" umi --input "$_uj/in" --outdir "$_uj/nojoin" --method longread-umi --size-thresh 2 --umi-join-ratio 0 > "$_uj/nojoin.log" 2>&1 || _uj_rc=$?
+check_exact "Step 04 finishes on the UMI join reads (with and without the join)" "$_uj_rc" "0"
+_uj_j="$_uj/join/04_umi/barcode01/barcode01_RPI_1"
+_uj_n="$_uj/nojoin/04_umi/barcode01/barcode01_RPI_1"
+# reads per bin as "UMI of the bin:reads"
+_uj_bins() {
+    awk 'NR == FNR { if (/^>/) n = substr($1, 2); else umi[n] = $0; next } FNR > 1 { print umi[$1] ":" $2 }' \
+        "$1/umi_ref/umi_ref.fa" "$1/read_binning/umi_binning_stats.txt" 2>/dev/null | LC_ALL=C sort | tr '\n' ' '
+}
+check_exact "Step 04, join: reads per bin" "$(_uj_bins "$_uj_j")" \
+    "ACGTTGCAAGCTTAG:17 AGTCCGATTACGGTA:2 AGTCCGATTACGGTC:9 CATGGTCAAGTCCTA:10 CATGGTCAAGTGGTA:10 CCGGGTCAAGTCGTA:6 GGATCCACGATGCAA:62 TACCAGTTCGGATAC:12 TTGACCGGTATCAAC:4 TTGACCGGTATCAAG:3 "
+check_exact "Step 04, no join: reads per bin (as until v1.2.9)" "$(_uj_bins "$_uj_n")" \
+    "ACGTTGCAAGCTTAG:13 AGTCCGATTACGGTA:2 AGTCCGATTACGGTC:9 CATGGTCAAGTCCTA:10 CATGGTCAAGTCGTA:3 CATGGTCAAGTGGTA:10 CCGGGTCAAGTCGTA:6 GCGTTGCAAGCTTAG:3 GGATCCACGATCCAT:2 GGATCCACGATGCAA:50 GGATCCACGATGCAT:10 TACCAGTTCGGATAA:2 TACCAGTTCGGATAC:10 TTGACCGGTATCAAC:4 TTGACCGGTATCAAG:3 "
+# sequence:reads:status:bin it was joined to:substitutions:larger neighbours:candidate bins
+check_exact "Step 04, join: table of the joined UMIs (a chain of two, a tie, exactly 5 times)" \
+    "$(awk -F'\t' 'NR > 1 { print $2 ":" $3 ":" $4 ":" $6 ":" $8 ":" $9 ":" $10 }' "$_uj_j/read_binning/umi_joined.tsv" 2>/dev/null | LC_ALL=C sort | tr '\n' ' ')" \
+    "CATGGTCAAGTCGTA:2:left_out:::2:2 GCGTTGCAAGCTTAG:2:joined:ACGTTGCAAGCTTAG:1:1:1 GGATCCACGATCCAT:2:joined:GGATCCACGATGCAA:2:1:1 GGATCCACGATGCAT:10:joined:GGATCCACGATGCAA:1:1:1 TACCAGTTCGGATAA:2:joined:TACCAGTTCGGATAC:1:1:1 "
+check_exact "Step 04, join: header of the table" "$(awk 'NR == 1' "$_uj_j/read_binning/umi_joined.tsv" 2>/dev/null | tr '\t' ' ')" \
+    "umi sequence reads status joined_to joined_to_sequence joined_to_reads substitutions larger_neighbours candidate_bins"
+# read:substitutions from the UMI of its bin, for the reads that are not in a bin of their own UMI
+check_exact "Step 04, join: substitutions between a read's UMI and the UMI of its bin" \
+    "$(awk '$3 > 0 { print $2 ":" $3 }' "$_uj_j/read_binning/umi_bin_map.txt" 2>/dev/null | LC_ALL=C sort | tr '\n' ' ')" \
+    "C1_10:1 C1_1:1 C1_2:1 C1_3:1 C1_4:1 C1_5:1 C1_6:1 C1_7:1 C1_8:1 C1_9:1 C2_1:2 C2_2:2 d_1:1 d_2:1 nearVarA_1:2 otherposA_1:1 sameposA_1:1 varA_1:1 varA_2:1 "
+# read, its UMI, number of bins it could belong to
+check_exact "Step 04, join: reads of a UMI between two larger ones, and reads one substitution from it, are left out and listed" \
+    "$(LC_ALL=C sort "$_uj_j/read_binning/umi_ties.txt" 2>/dev/null | tr '\t\n' ' ;')" \
+    "X_1 CATGGTCAAGTCGTA 2;X_2 CATGGTCAAGTCGTA 2;nearXY_1 CCTGGTCAAGTCGTA 3;nearX_1 AATGGTCAAGTCGTA 2;"
+check_exact "Step 04, no join: reads one substitution from two UMIs are ties, no table is written" \
+    "$(LC_ALL=C sort "$_uj_n/read_binning/umi_ties.txt" 2>/dev/null | tr '\t\n' ' ;') $([ -e "$_uj_n/read_binning/umi_joined.tsv" ] && echo table || echo no-table)" \
+    "nearXY_1 CCTGGTCAAGTCGTA 2;sameposA_1 TCGTTGCAAGCTTAG 2; no-table"
+check_exact "Step 04: join lines of umi_cluster_stats.tsv (join / no join)" \
+    "$(awk -F'\t' '$1 == "join" { printf "%s=%s ", $2, $3 }' "$_uj_j/read_binning/umi_cluster_stats.tsv" 2>/dev/null)/ $(grep -c '^join' "$_uj_n/read_binning/umi_cluster_stats.tsv" 2>/dev/null)" \
+    "join_ratio=5 umis_joined=4 umis_left_out=1 / 0"
+# No read is lost from the record: a read that had a bin or was listed as a
+# tie without the join has a bin or is listed with it (here all 139 reads).
+check_exact "Step 04: reads in bins + reads listed as ties, without the join / with it" \
+    "$(wc -l < "$_uj_n/read_binning/umi_bin_map.txt" 2>/dev/null | tr -d ' ')+$(wc -l < "$_uj_n/read_binning/umi_ties.txt" 2>/dev/null | tr -d ' ') $(wc -l < "$_uj_j/read_binning/umi_bin_map.txt" 2>/dev/null | tr -d ' ')+$(wc -l < "$_uj_j/read_binning/umi_ties.txt" 2>/dev/null | tr -d ' ')" "137+2 135+4"
+# the ratio from a config file, and a ratio that is not allowed
+printf 'umi_join_ratio: 0\n' > "$_uj/nojoin.yaml"
+"$PIPELINE_DIR/L3Rseq" --config-file "$_uj/nojoin.yaml" umi --input "$_uj/in" --outdir "$_uj/yaml" --method longread-umi --size-thresh 2 > "$_uj/yaml.log" 2>&1 || true
+if [ -s "$_uj/yaml/04_umi/barcode01/barcode01_RPI_1/read_binning/umi_bin_map.txt" ] \
+   && diff -r "$_uj_n/read_binning" "$_uj/yaml/04_umi/barcode01/barcode01_RPI_1/read_binning" > "$_uj/yaml.diff" 2>&1; then
+    pass "Step 04: umi_join_ratio 0 in a config file gives the files of --umi-join-ratio 0"
+else
+    fail "Step 04: umi_join_ratio from a config file is not used (see $_uj/yaml.diff, $_uj/yaml.log)"
+fi
+# a key without a value must not become the default without a word
+printf 'umi_join_ratio:\n' > "$_uj/empty.yaml"
+_uj_empty=0
+"$PIPELINE_DIR/L3Rseq" --config-file "$_uj/empty.yaml" umi --input "$_uj/in" --outdir "$_uj/empty" --method longread-umi > "$_uj/empty.log" 2>&1 || _uj_empty=$?
+if [ "$_uj_empty" -ne 0 ] && grep -q 'umi_join_ratio has no value' "$_uj/empty.log" && [ ! -e "$_uj/empty/04_umi" ]; then
+    pass "Step 04: umi_join_ratio without a value in a config file is refused"
+else
+    fail "Step 04: umi_join_ratio without a value was accepted (exit status $_uj_empty; see $_uj/empty.log)"
+fi
+_uj_bad=0
+"$PIPELINE_DIR/L3Rseq" umi --input "$_uj/in" --outdir "$_uj/bad" --method longread-umi --umi-join-ratio 1 > "$_uj/bad.log" 2>&1 || _uj_bad=$?
+if [ "$_uj_bad" -ne 0 ] && grep -q 'umi_join_ratio must be 0 (no join) or a number above 1' "$_uj/bad.log" \
+   && [ ! -e "$_uj/bad/04_umi/barcode01/barcode01_RPI_1" ]; then
+    pass "Step 04: a join ratio of 1 is refused before any sample is processed"
+else
+    fail "Step 04: a join ratio of 1 was accepted (exit status $_uj_bad; see $_uj/bad.log)"
+fi
+echo "  ⏱ Test 1h: $(( SECONDS - T_START ))s"
+echo ""
+fi  # should_run 1h
 
 # ---------------------------------------------------------------------------
 # Test 2: Steps 04-10 with CT pattern

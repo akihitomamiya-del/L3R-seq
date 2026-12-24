@@ -33,6 +33,8 @@ Things worth asking for at the start: "check that my primers and adapters match 
 
 The default minimum of 3 reads per UMI group (`umi_size_thresh: 3` in the config, or `L3Rseq umi --size-thresh`) balances consensus quality and yield. On real data (*Arabidopsis* ccmC), quality plateaus at n>=3 (89% error-free, 0.22 noise/1000bp). Increase to n>=4 or n>=5 for lower noise at the cost of fewer consensus reads.
 
+A UMI that differs by one base from a UMI with at least 5 times its reads is taken as a changed copy of it and joined to its bin (`umi_join_ratio: 5`, `--umi-join-ratio`; 0 switches this off). The condition on the read numbers matters: two molecules can carry UMIs one base apart by chance, and those have similar read numbers. See [troubleshooting](troubleshooting.md) before lowering the ratio; for a library with very many molecules and few reads each, 10 is the more careful value.
+
 To evaluate your data, generate bin analysis plots or use the viewer's [UMI analysis page](#alignment-viewer) (`/umi`):
 
 ```bash

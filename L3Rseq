@@ -376,6 +376,7 @@ cmd_umi() {
     local sample_size="$DEFAULT_SAMPLE_SIZE"
     local umi_flank5="$DEFAULT_UMI_FLANK5"
     local umi_flank3="$DEFAULT_UMI_FLANK3"
+    local umi_join_ratio="$DEFAULT_UMI_JOIN_RATIO"
     local umi_parallel_jobs="${UMI_PARALLEL_JOBS:-1}"
 
     while [ $# -gt 0 ]; do
@@ -384,6 +385,7 @@ cmd_umi() {
             --outdir)          require_arg "$1" "${2:-}"; output_dir="$2"; shift 2 ;;
             --probe)           require_arg "$1" "${2:-}"; probe_file="$2"; shift 2 ;;
             --method)          require_arg "$1" "${2:-}"; method="$2"; shift 2 ;;
+            --umi-join-ratio)  require_arg "$1" "${2:-}"; umi_join_ratio="$2"; shift 2 ;;
             --umi-len)         require_arg "$1" "${2:-}"; umi_len="$2"; shift 2 ;;
             --umi-loc)         require_arg "$1" "${2:-}"; umi_loc="$2"; shift 2 ;;
             --umi-flank5)      require_arg "$1" "${2:-}"; umi_flank5="$2"; shift 2 ;;
@@ -394,7 +396,10 @@ cmd_umi() {
             --cluster-steps)   require_arg "$1" "${2:-}"; cluster_steps="$2"; shift 2 ;;
             --sample-size)     require_arg "$1" "${2:-}"; sample_size="$2"; shift 2 ;;
             --umi-parallel-jobs) require_arg "$1" "${2:-}"; umi_parallel_jobs="$2"; shift 2 ;;
-            --help)            echo "Usage: L3Rseq umi --input <dir> --outdir <dir> [--probe <file>] [--method umic-seq|longread-umi] [--umi-parallel-jobs <n>] [options]"; return 0 ;;
+            --help)            echo "Usage: L3Rseq umi --input <dir> --outdir <dir> [--probe <file>] [--method umic-seq|longread-umi] [--umi-parallel-jobs <n>] [--umi-join-ratio <n>] [options]"
+                               echo "  --umi-join-ratio <n>  longread-umi: a UMI one substitution from a UMI with at least n times its reads"
+                               echo "                        is joined to that UMI's bin (default: $DEFAULT_UMI_JOIN_RATIO; 0 = no join)"
+                               return 0 ;;
             *)                 echo "Unknown option: $1" >&2; return 1 ;;
         esac
     done
@@ -409,6 +414,11 @@ cmd_umi() {
     if [ "$method" = "umic-seq" ] && [ -z "$probe_file" ]; then
         echo "ERROR: --probe is required for --method umic-seq" >&2; return 1
     fi
+    # An empty value (a key without a value in the config file) must not
+    # turn into the default without a word.
+    if [ "$method" = "longread-umi" ] && [ -z "$umi_join_ratio" ]; then
+        echo "ERROR: umi_join_ratio has no value (config file); give a number, 0 = no join" >&2; return 1
+    fi
 
     # Activate appropriate conda environment based on method
     if [ "$method" = "longread-umi" ]; then
@@ -416,7 +426,7 @@ cmd_umi() {
             _conda_run "$ENV_LONGREAD_UMI" "04_umi.sh" run_step_04 "$input_dir" "$output_dir" "$probe_file" \
             "$umi_len" "$umi_loc" "$min_probe_score" "$aln_thresh" \
             "$size_thresh" "$cluster_steps" "$sample_size" "$method" \
-            "$umi_flank5" "$umi_flank3"
+            "$umi_flank5" "$umi_flank3" "$umi_join_ratio"
     else
         UMI_PARALLEL_JOBS="$umi_parallel_jobs" \
             _conda_run "$ENV_UMIC" "04_umi.sh" run_step_04 "$input_dir" "$output_dir" "$probe_file" \
@@ -887,6 +897,7 @@ cmd_run() {
     local method="${YAML_UMI_METHOD:-longread-umi}"
     local umi_flank5="$DEFAULT_UMI_FLANK5"
     local umi_flank3="$DEFAULT_UMI_FLANK3"
+    local umi_join_ratio="$DEFAULT_UMI_JOIN_RATIO"
     local count_pattern="${YAML_COUNT_PATTERN:-}"
     local repair_indel_pairs="${YAML_REPAIR_INDEL_PAIRS:-0}"
     local keep_chimeric="${YAML_KEEP_CHIMERIC:-0}"
@@ -921,6 +932,7 @@ cmd_run() {
             --method)             require_arg "$1" "${2:-}"; method="$2"; shift 2 ;;
             --umi-flank5)         require_arg "$1" "${2:-}"; umi_flank5="$2"; shift 2 ;;
             --umi-flank3)         require_arg "$1" "${2:-}"; umi_flank3="$2"; shift 2 ;;
+            --umi-join-ratio)     require_arg "$1" "${2:-}"; umi_join_ratio="$2"; shift 2 ;;
             --blast-db)           require_arg "$1" "${2:-}"; blast_db_path="$2"; shift 2 ;;
             --blast-db2)          require_arg "$1" "${2:-}"; blast_db2_path="$2"; shift 2 ;;
             --introns)            require_arg "$1" "${2:-}"; introns="$2"; shift 2 ;;
@@ -962,6 +974,10 @@ UMI & editing:
                           instead of setting them aside
   --umi-flank5 <seq>      5' UMI flanking sequence (longread-umi method)
   --umi-flank3 <seq>      3' UMI flanking sequence (longread-umi method)
+  --umi-join-ratio <n>    Step 04 (longread-umi method): a UMI that is one
+                          substitution from a UMI with at least n times its
+                          reads gets no bin of its own; its reads go to that
+                          UMI's bin (default: 5; 0 = no join, as until v1.2.9)
   --target-fwd <seq>      Forward target sequence for extraction (step 06)
   --target-rev <seq>      Reverse target sequence for extraction (step 06)
   --no-target-fwd         Skip forward primer in extraction; trim reverse only
@@ -1019,6 +1035,9 @@ RUNHELP
     if _run_has_step 4 && [ "$method" = "umic-seq" ]; then
         [ -z "$probe_file" ] && { echo "ERROR: --probe is required for step 4 with --method umic-seq" >&2; return 1; }
         [ ! -f "$probe_file" ] && { echo "ERROR: --probe file not found: $probe_file" >&2; return 1; }
+    fi
+    if _run_has_step 4 && [ "$method" = "longread-umi" ] && [ -z "$umi_join_ratio" ]; then
+        echo "ERROR: umi_join_ratio has no value (config file); give a number, 0 = no join" >&2; return 1
     fi
     local _need_ref
     for _need_ref in 7 8 9; do
@@ -1161,7 +1180,7 @@ RUNHELP
                 _conda_run "$ENV_LONGREAD_UMI" "04_umi.sh" run_step_04 "$umi_input" "$output_dir" "$probe_file" \
                 "$DEFAULT_UMI_LEN" "$DEFAULT_UMI_LOC" "$DEFAULT_MIN_PROBE_SCORE" \
                 "$DEFAULT_ALN_THRESH" "$run_size_thresh" "$DEFAULT_CLUSTER_STEPS" \
-                "$DEFAULT_SAMPLE_SIZE" "$method" "$umi_flank5" "$umi_flank3"
+                "$DEFAULT_SAMPLE_SIZE" "$method" "$umi_flank5" "$umi_flank3" "$umi_join_ratio"
         else
             THREADS="$threads" UMI_PARALLEL_JOBS="$umi_parallel_jobs" \
                 _conda_run "$ENV_UMIC" "04_umi.sh" run_step_04 "$umi_input" "$output_dir" "$probe_file" \
