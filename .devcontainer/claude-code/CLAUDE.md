@@ -169,6 +169,17 @@ faster without changing their output:
   reads cover it. A bin of one read gives no sequence. In a bin of two reads
   no error can be outvoted: the result is the seed read or a mix of the two
   decided by base quality. Keep `umi_size_thresh` at 3 for Nanopore.
+- **Long poly(A) tails: `consensus_preset: "lr:hq -f 50"`** (the default;
+  `lr:hq` until v1.2.9). The value is what minimap2 gets after `-x`: the
+  preset, then further options. Without `-f 50` a bin of hundreds of reads
+  with a tail of 300 A's or more takes minutes to hours per bin (every
+  position of the tail is paired with every other): 701 reads with 636 A's
+  584 s → 2.1 s. Same consensus in 203,480 HiFi bins; in 196,028 Nanopore
+  bins one tail came out 8 A's shorter (its reads disagree by 36). A bin
+  that gives no consensus with the options is polished again with the
+  preset alone (step 05 gives the number; none in the real runs, some in
+  made-up 4-read bins with 6% errors). A config file written for v1.2.9 or
+  earlier keeps `lr:hq`: add ` -f 50` there. See `docs/troubleshooting.md`.
 
 ## Fast output volume (`/runs`)
 
@@ -349,6 +360,26 @@ address the issue.
   To correct an old run, run again from step 04. Bin names (`umiN`) shift in
   a few samples: match bins of two runs by UMI sequence (`umi_ref.fa`). See
   `docs/troubleshooting.md`.
+- **UMIs one substitution apart: `umi_join_ratio: 5`** (step 04,
+  `longread-umi`; the default; `--umi-join-ratio`; 0 = off = the bins of
+  v1.2.9). A UMI changed in some reads of a molecule (most often the base
+  next to the long flank) was a bin of its own when read twice or more: the
+  molecule counted twice (0.2-5.6% of the UMIs in four genes of a PacBio
+  run, most in the deepest library). Now a UMI one substitution from a UMI
+  with >= 5x its reads joins that bin (`read_binning/umi_joined.tsv`). The
+  vsearch clustering does NOT do this (it joins a few UMIs with a run of
+  one base or a repeat), and must not be made tolerant: UMIs one
+  substitution apart with similar read numbers are mostly two molecules
+  (chance pairs are 10x more frequent than an even base mix gives; UMIs are
+  45-47% A). Outputs made
+  with v1.2.9 or earlier: run again from step 04; bin names do not shift;
+  do not compare molecule counts across the change. **Snakemake started
+  with this version in the working folder of a run made with v1.2.9 or
+  earlier plans steps 04-10 again for every sample** (the step-04 rule has
+  a new parameter) and would replace the old output: for a run that must
+  stay as it is, do not start Snakemake, or give `--rerun-triggers mtime`
+  and look at `--dry-run` first; `umi_join_ratio: 0` in its config keeps a
+  re-run identical. See `docs/troubleshooting.md`.
 - **Copies and carry-over among UMI bins: `L3Rseq flag-bins`** (or
   `flag_bins: true`; tables in `12_flags/`, nothing is removed). In libraries
   where a few long molecules get hundreds of reads, such a molecule also
@@ -358,6 +389,17 @@ address the issue.
   AND the parent has >= 3x the reads of all the others together (without the
   second condition, samples of another genotype in the same barcode get
   thousands of false marks). Check `carryover_check.tsv` on new library types.
+- **Copies that cannot be proven: `flag-bins --low-reads`** (or
+  `flag_low_reads: true` with `flag_bins: true`; off by default; mark
+  `low_reads`, nothing removed). A bin with < 1/8 of the reads typical for
+  a molecule of its length in its sample (length = consensus length, so the
+  same rule for every gene; typical = median of the unmarked bins nearest in
+  length, at least 61; independent of the order of the bins). Five genes of
+  a 4sU PacBio run: 61-86% of the testable marked bins are copies, 0.4-7% of
+  the unmarked ones. Cannot act where bins have about 16 reads or fewer
+  (*nad6*: 1% marked; *cob*: 69%). Read `low_reads_also_copy_or_carryover`
+  in `bin_flags_summary.tsv` on a new kind of library. The rule is
+  `typical_reads()` in `bin_flags.py`.
 - **RPI-filter rerun**: `rm -rf` previous OUTDIR before rerunning
   `examples/run_pipeline_with_rpi_filter.sh` — leftover `03_demux_all/`
   breaks RPI filtering on the second pass.
@@ -444,6 +486,11 @@ parallelism, resume-from-failure, and `skip_correct`.
   Repeating `--config` overwrites previous overrides — only the last wins
   (`tests/run_tests_snake.sh:222`). Build the override string once and
   reuse for both dry-run and real run.
+- **Which RPI files are samples**: those with 10 reads or more
+  (`rpis_for` in the Snakefile reads the first 40 lines of each file in
+  `03_demux/`; step 04 has the same rule, `STEP04_MIN_READS`). Until v1.2.9
+  every line of every file was counted each time the job graph was built:
+  10 s per dry run for 14 GB of demultiplexed reads, minutes for 119 GB.
 - **Skip step 01 (pre-concatenated FASTQs)**: pre-stage
   `<output_dir>/01_concat/{barcode}.fastq.gz`; mtime check skips
   `rule concat`. **Still need `input_dir` with one subdir per barcode**
@@ -548,9 +595,9 @@ clustering, custom SAM-tag IGV visualization, BLAST for sequence ID.
 ## Running tests
 
 ```bash
-bash tests/run_tests.sh                    # Full suite (259 checks, ~85s)
+bash tests/run_tests.sh                    # Full suite (283 checks, ~95s)
 bash tests/run_tests.sh --skip-preprocess  # Steps 04-10 only (~30s)
-bash tests/run_tests.sh --quick            # Smoke test (~60s, 178 checks, CI)
+bash tests/run_tests.sh --quick            # Smoke test (~75s, 202 checks, CI)
 bash tests/run_tests.sh --no-viewer        # Skip viewer auto-start
 bash tests/test_shell_functions.sh         # CIGAR/splice/BLAST helpers
 bash tests/test_docker_image.sh            # Host only — NOT inside container

@@ -66,6 +66,7 @@ umi_len:             15
 umi_flank5:          CTGAC
 umi_flank3:          TGGAATTCTCGGGTGCCAAGGC
 umi_size_thresh:     3
+umi_join_ratio:      5
 umi_cluster_steps:   "15 29 1"
 umi_sample_size:     50
 umi_loc:             down
@@ -77,7 +78,7 @@ umi_probe:           ""
 # Step 05 — consensus calling
 # ---------------------------------------------------------------------------
 consensus_rounds: 4
-consensus_preset: "lr:hq"
+consensus_preset: "lr:hq -f 50"
 consensus_racon_args: ""
 
 # ---------------------------------------------------------------------------

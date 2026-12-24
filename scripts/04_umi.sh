@@ -5,6 +5,9 @@
 # Requires: INPUT_DIR, OUTPUT_DIR, PROBE_FILE, UMI_LEN, UMI_LOC,
 #           MIN_PROBE_SCORE, ALN_THRESH, SIZE_THRESH, CLUSTER_STEPS,
 #           SAMPLE_SIZE, METHOD, UMI_FLANK5, UMI_FLANK3
+# Optional: UMI_JOIN_RATIO (longread-umi only; default 5, 0 = no join): a UMI
+#           one substitution from a UMI with at least this many times its
+#           reads is joined to that UMI's bin (see umi_binning_single.sh)
 
 set -euo pipefail
 
@@ -126,6 +129,15 @@ run_step_04() {
     local method="${11:-umic-seq}"
     local umi_flank5="${12:-CTGAC}"
     local umi_flank3="${13:-TGGAATTCTCGGGTGCCAAGGC}"
+    local umi_join_ratio="${14-5}"     # 5 when not given; an empty value is refused below
+
+    # Checked here, before any sample is started: 0 (no join) or a number
+    # above 1 (see umi_binning_single.sh, which checks it again).
+    if [ "$method" = "longread-umi" ] && { ! [[ "$umi_join_ratio" =~ ^[0-9]+([.][0-9]+)?$ ]] \
+         || ! awk -v r="$umi_join_ratio" 'BEGIN { exit !(r == 0 || r > 1) }'; }; then
+        echo "[Step 04] ERROR: umi_join_ratio must be 0 (no join) or a number above 1, got '$umi_join_ratio'." >&2
+        return 1
+    fi
 
     mkdir -p "$output_dir/04_umi"
 
@@ -136,6 +148,11 @@ run_step_04() {
     if [ "$method" = "longread-umi" ]; then
         # ---- longread-umi method ----
         echo "[Step 04] UMI extraction and clustering (method: longread-umi) ..."
+        if [ "$(awk -v r="$umi_join_ratio" 'BEGIN { print (r > 0) }')" = "1" ]; then
+            echo "  UMIs one substitution from a UMI with >= $umi_join_ratio times their reads are joined to it (umi_join_ratio)"
+        else
+            echo "  UMIs one substitution apart are not joined (umi_join_ratio 0)"
+        fi
 
         # Resolve umi_binning_single.sh path (workspace → conda fallback)
         local _script_dir _umi_script _longread_umi_path
@@ -186,6 +203,7 @@ run_step_04() {
                 -r "$_step04_UMI_FLANK3" \
                 -l "$_step04_UMI_LEN" \
                 -n "$_step04_SIZE_THRESH" \
+                -j "$_step04_UMI_JOIN_RATIO" \
                 -t "$_step04_THREADS_PER_JOB" || _rc=$?
             if [ "$_rc" -ne 0 ]; then
                 _step04_sample_failed "$bname" "$fname" "$odir" "$_rc"
@@ -215,6 +233,7 @@ run_step_04() {
         export _step04_UMI_FLANK3="$umi_flank3"
         export _step04_UMI_LEN="$umi_len"
         export _step04_SIZE_THRESH="$size_thresh"
+        export _step04_UMI_JOIN_RATIO="$umi_join_ratio"
         export _step04_THREADS_PER_JOB="$_threads_per_job"
         export _step04_FAILED_LIST="$_failed"
         export -f _step04_process_one _step04_sample_failed _step04_fresh_sample
@@ -239,13 +258,18 @@ run_step_04() {
             _rname=$(basename "$_rdir")
             _stats="$_rdir/read_binning/umi_cluster_stats.tsv"
             if [ -f "$_stats" ]; then
-                local _bins _reads _mean
+                local _bins _reads _mean _joined
                 _bins=$(awk -F'\t' '$2=="kept_bins"{print $3}' "$_stats")
                 _reads=$(awk -F'\t' '$2=="reads_in_kept_bins"{print $3}' "$_stats")
                 _mean=$(awk -F'\t' '$2=="mean_cluster_size"{print $3}' "$_stats")
-                echo "    $_bname/$_rname: $_bins bins, $_reads reads in bins (mean cluster size $_mean)"
+                # only in the table when the join is on (umi_join_ratio above 0)
+                _joined=$(awk -F'\t' '$2=="umis_joined"{print $3}' "$_stats")
+                echo "    $_bname/$_rname: $_bins bins, $_reads reads in bins (mean cluster size $_mean)${_joined:+, UMIs joined to a larger one: $_joined}"
                 _summary_append "$output_dir" "$_bname" "$_rname" "04" "bins_kept" "$_bins" || echo "  WARNING: Failed to write summary metric" >&2
                 _summary_append "$output_dir" "$_bname" "$_rname" "04" "reads_in_bins" "$_reads" || echo "  WARNING: Failed to write summary metric" >&2
+                if [ -n "$_joined" ]; then
+                    _summary_append "$output_dir" "$_bname" "$_rname" "04" "umis_joined" "$_joined" || echo "  WARNING: Failed to write summary metric" >&2
+                fi
             fi
         done
         echo "[Step 04] Done. Output in $output_dir/04_umi/"

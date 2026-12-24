@@ -12,13 +12,13 @@
 #                           runs Test 1c, Test 2 (1 sample only), Test 3, Test 4, Test 5
 #                           implies --skip-preprocess
 #   With --no-viewer:       skip IGV viewer after tests complete
-#   With --test N:          run only test block N (1, 1b, 1c, 1d, 1e, 1f, 1g, 2, 2b, 3, 4, 5, 6, 7, 8, 9)
+#   With --test N:          run only test block N (1, 1b, 1c, 1d, 1e, 1f, 1g, 1h, 2, 2b, 3, 4, 5, 6, 7, 8, 9)
 #                           aliases: preprocess=1, negative=1c, smallrpi=1e, longread=1f, umiassign=1g,
-#                           pipeline=2, slam=3,
+#                           umijoin=1h, pipeline=2, slam=3,
 #                           splice=4, blast=5, viewer=6, plots=7, counting=8,
 #                           shell=9, dispatcher=dispatcher
 #
-# Timing reference (measured at 199 checks; 259 now, all steps 01-10):
+# Timing reference (measured at 199 checks; 283 now, all steps 01-10):
 #
 #   Codespaces 4-core (AMD EPYC 7763, 4 vCPU / 32 GB RAM):
 #     Full run:  ~90s
@@ -123,6 +123,7 @@ while [ $# -gt 0 ]; do
                 smallrpi)    RUN_TEST="1e" ;;
                 longread)    RUN_TEST="1f" ;;
                 umiassign)   RUN_TEST="1g" ;;
+                umijoin)     RUN_TEST="1h" ;;
                 pipeline)    RUN_TEST="2" ;;
                 slam)        RUN_TEST="3" ;;
                 splice)      RUN_TEST="4" ;;
@@ -683,6 +684,147 @@ echo ""
 fi  # should_run 1g
 
 # ---------------------------------------------------------------------------
+# Test 1h: step 04 joins a UMI to a much larger UMI one substitution away
+# ---------------------------------------------------------------------------
+# A UMI that is changed when it is copied or read gives a second UMI with far
+# fewer reads. Read once, it is given to the original by the assignment (test
+# 1g). Read twice or more, it is a UMI reference of its own and was a bin of
+# its own until v1.2.9: one molecule counted twice. Now a UMI that is one
+# substitution from a UMI with at least umi_join_ratio (5) times its reads
+# gets no bin; its reads go to the bin of the larger UMI. 139 reads made here
+# (UMI, reads; every third read is written as its reverse complement):
+#   A 12, varA 2 (first base changed)                -> varA joined to A
+#     sameposA 1: first base changed to a third base; one substitution from
+#       A and from varA                               -> in A's bin (no join: a tie)
+#     otherposA 1: one substitution from A only       -> in A's bin
+#     nearVarA 1: one substitution from varA, two from A -> in A's bin, 2 substitutions (no join: in varA's bin)
+#   B1 4, B2 3: one substitution apart, similar reads -> two bins (two molecules)
+#   C0 50, C1 10 (one substitution from C0), C2 2 (one from C1, two from C0)
+#                                                     -> both joined to C0 (a chain)
+#   P1 10, P2 10 (two substitutions apart), X 2 (one substitution from both)
+#                                                     -> X left out, its reads in umi_ties.txt
+#     nearX 1: one substitution from X only           -> in umi_ties.txt too (no join: in X's bin)
+#     Y 6 (two substitutions from X), nearXY 1: one substitution from X and
+#       from Y                                        -> a tie with or without the join; Y keeps its 6 reads
+#   D 10, d 2: exactly 5 times                        -> joined
+#   E 9, e 2: less than 5 times                       -> two bins
+
+if should_run 1h; then
+T_START=$SECONDS
+echo "[TEST 1h] Step 04: a UMI one substitution from a much larger UMI is joined to it"
+echo ""
+
+_uj="$OUTPUT_DIR/umi_join"
+rm -rf "$_uj"
+mkdir -p "$_uj/in/barcode01"
+awk '
+    function revcomp(s,    i, o, c) {
+        o = ""
+        for (i = length(s); i >= 1; i--) { c = substr(s, i, 1); o = o (c == "A" ? "T" : c == "C" ? "G" : c == "G" ? "C" : "A") }
+        return o
+    }
+    BEGIN { srand(11) }
+    {
+        for (k = 1; k <= $3; k++) {
+            body = ""; for (i = 0; i < 150; i++) body = body substr("ACGT", int(rand() * 4) + 1, 1)
+            s = "GCCTTGGCACCCGAGAATTCCA" $2 "GTCAG" body      # long flank, UMI, short flank, RNA
+            if (++n % 3 == 0) s = revcomp(s)
+            q = s; gsub(/./, "I", q)
+            print "@" $1 "_" k "\n" s "\n+\n" q
+        }
+    }' > "$_uj/in/barcode01/barcode01_RPI_1.fastq" <<'UMI_READS'
+A ACGTTGCAAGCTTAG 12
+varA GCGTTGCAAGCTTAG 2
+sameposA TCGTTGCAAGCTTAG 1
+otherposA ACGTTGCCAGCTTAG 1
+nearVarA GCGTTGCAAGCTTAC 1
+B1 TTGACCGGTATCAAC 4
+B2 TTGACCGGTATCAAG 3
+C0 GGATCCACGATGCAA 50
+C1 GGATCCACGATGCAT 10
+C2 GGATCCACGATCCAT 2
+P1 CATGGTCAAGTCCTA 10
+P2 CATGGTCAAGTGGTA 10
+X CATGGTCAAGTCGTA 2
+nearX AATGGTCAAGTCGTA 1
+Y CCGGGTCAAGTCGTA 6
+nearXY CCTGGTCAAGTCGTA 1
+D TACCAGTTCGGATAC 10
+d TACCAGTTCGGATAA 2
+E AGTCCGATTACGGTC 9
+e AGTCCGATTACGGTA 2
+UMI_READS
+# size threshold 2 so that the bins of 2 and 3 reads are kept as bins
+_uj_rc=0
+"$PIPELINE_DIR/L3Rseq" umi --input "$_uj/in" --outdir "$_uj/join" --method longread-umi --size-thresh 2 > "$_uj/join.log" 2>&1 || _uj_rc=$?
+"$PIPELINE_DIR/L3Rseq" umi --input "$_uj/in" --outdir "$_uj/nojoin" --method longread-umi --size-thresh 2 --umi-join-ratio 0 > "$_uj/nojoin.log" 2>&1 || _uj_rc=$?
+check_exact "Step 04 finishes on the UMI join reads (with and without the join)" "$_uj_rc" "0"
+_uj_j="$_uj/join/04_umi/barcode01/barcode01_RPI_1"
+_uj_n="$_uj/nojoin/04_umi/barcode01/barcode01_RPI_1"
+# reads per bin as "UMI of the bin:reads"
+_uj_bins() {
+    awk 'NR == FNR { if (/^>/) n = substr($1, 2); else umi[n] = $0; next } FNR > 1 { print umi[$1] ":" $2 }' \
+        "$1/umi_ref/umi_ref.fa" "$1/read_binning/umi_binning_stats.txt" 2>/dev/null | LC_ALL=C sort | tr '\n' ' '
+}
+check_exact "Step 04, join: reads per bin" "$(_uj_bins "$_uj_j")" \
+    "ACGTTGCAAGCTTAG:17 AGTCCGATTACGGTA:2 AGTCCGATTACGGTC:9 CATGGTCAAGTCCTA:10 CATGGTCAAGTGGTA:10 CCGGGTCAAGTCGTA:6 GGATCCACGATGCAA:62 TACCAGTTCGGATAC:12 TTGACCGGTATCAAC:4 TTGACCGGTATCAAG:3 "
+check_exact "Step 04, no join: reads per bin (as until v1.2.9)" "$(_uj_bins "$_uj_n")" \
+    "ACGTTGCAAGCTTAG:13 AGTCCGATTACGGTA:2 AGTCCGATTACGGTC:9 CATGGTCAAGTCCTA:10 CATGGTCAAGTCGTA:3 CATGGTCAAGTGGTA:10 CCGGGTCAAGTCGTA:6 GCGTTGCAAGCTTAG:3 GGATCCACGATCCAT:2 GGATCCACGATGCAA:50 GGATCCACGATGCAT:10 TACCAGTTCGGATAA:2 TACCAGTTCGGATAC:10 TTGACCGGTATCAAC:4 TTGACCGGTATCAAG:3 "
+# sequence:reads:status:bin it was joined to:substitutions:larger neighbours:candidate bins
+check_exact "Step 04, join: table of the joined UMIs (a chain of two, a tie, exactly 5 times)" \
+    "$(awk -F'\t' 'NR > 1 { print $2 ":" $3 ":" $4 ":" $6 ":" $8 ":" $9 ":" $10 }' "$_uj_j/read_binning/umi_joined.tsv" 2>/dev/null | LC_ALL=C sort | tr '\n' ' ')" \
+    "CATGGTCAAGTCGTA:2:left_out:::2:2 GCGTTGCAAGCTTAG:2:joined:ACGTTGCAAGCTTAG:1:1:1 GGATCCACGATCCAT:2:joined:GGATCCACGATGCAA:2:1:1 GGATCCACGATGCAT:10:joined:GGATCCACGATGCAA:1:1:1 TACCAGTTCGGATAA:2:joined:TACCAGTTCGGATAC:1:1:1 "
+check_exact "Step 04, join: header of the table" "$(awk 'NR == 1' "$_uj_j/read_binning/umi_joined.tsv" 2>/dev/null | tr '\t' ' ')" \
+    "umi sequence reads status joined_to joined_to_sequence joined_to_reads substitutions larger_neighbours candidate_bins"
+# read:substitutions from the UMI of its bin, for the reads that are not in a bin of their own UMI
+check_exact "Step 04, join: substitutions between a read's UMI and the UMI of its bin" \
+    "$(awk '$3 > 0 { print $2 ":" $3 }' "$_uj_j/read_binning/umi_bin_map.txt" 2>/dev/null | LC_ALL=C sort | tr '\n' ' ')" \
+    "C1_10:1 C1_1:1 C1_2:1 C1_3:1 C1_4:1 C1_5:1 C1_6:1 C1_7:1 C1_8:1 C1_9:1 C2_1:2 C2_2:2 d_1:1 d_2:1 nearVarA_1:2 otherposA_1:1 sameposA_1:1 varA_1:1 varA_2:1 "
+# read, its UMI, number of bins it could belong to
+check_exact "Step 04, join: reads of a UMI between two larger ones, and reads one substitution from it, are left out and listed" \
+    "$(LC_ALL=C sort "$_uj_j/read_binning/umi_ties.txt" 2>/dev/null | tr '\t\n' ' ;')" \
+    "X_1 CATGGTCAAGTCGTA 2;X_2 CATGGTCAAGTCGTA 2;nearXY_1 CCTGGTCAAGTCGTA 3;nearX_1 AATGGTCAAGTCGTA 2;"
+check_exact "Step 04, no join: reads one substitution from two UMIs are ties, no table is written" \
+    "$(LC_ALL=C sort "$_uj_n/read_binning/umi_ties.txt" 2>/dev/null | tr '\t\n' ' ;') $([ -e "$_uj_n/read_binning/umi_joined.tsv" ] && echo table || echo no-table)" \
+    "nearXY_1 CCTGGTCAAGTCGTA 2;sameposA_1 TCGTTGCAAGCTTAG 2; no-table"
+check_exact "Step 04: join lines of umi_cluster_stats.tsv (join / no join)" \
+    "$(awk -F'\t' '$1 == "join" { printf "%s=%s ", $2, $3 }' "$_uj_j/read_binning/umi_cluster_stats.tsv" 2>/dev/null)/ $(grep -c '^join' "$_uj_n/read_binning/umi_cluster_stats.tsv" 2>/dev/null)" \
+    "join_ratio=5 umis_joined=4 umis_left_out=1 / 0"
+# No read is lost from the record: a read that had a bin or was listed as a
+# tie without the join has a bin or is listed with it (here all 139 reads).
+check_exact "Step 04: reads in bins + reads listed as ties, without the join / with it" \
+    "$(wc -l < "$_uj_n/read_binning/umi_bin_map.txt" 2>/dev/null | tr -d ' ')+$(wc -l < "$_uj_n/read_binning/umi_ties.txt" 2>/dev/null | tr -d ' ') $(wc -l < "$_uj_j/read_binning/umi_bin_map.txt" 2>/dev/null | tr -d ' ')+$(wc -l < "$_uj_j/read_binning/umi_ties.txt" 2>/dev/null | tr -d ' ')" "137+2 135+4"
+# the ratio from a config file, and a ratio that is not allowed
+printf 'umi_join_ratio: 0\n' > "$_uj/nojoin.yaml"
+"$PIPELINE_DIR/L3Rseq" --config-file "$_uj/nojoin.yaml" umi --input "$_uj/in" --outdir "$_uj/yaml" --method longread-umi --size-thresh 2 > "$_uj/yaml.log" 2>&1 || true
+if [ -s "$_uj/yaml/04_umi/barcode01/barcode01_RPI_1/read_binning/umi_bin_map.txt" ] \
+   && diff -r "$_uj_n/read_binning" "$_uj/yaml/04_umi/barcode01/barcode01_RPI_1/read_binning" > "$_uj/yaml.diff" 2>&1; then
+    pass "Step 04: umi_join_ratio 0 in a config file gives the files of --umi-join-ratio 0"
+else
+    fail "Step 04: umi_join_ratio from a config file is not used (see $_uj/yaml.diff, $_uj/yaml.log)"
+fi
+# a key without a value must not become the default without a word
+printf 'umi_join_ratio:\n' > "$_uj/empty.yaml"
+_uj_empty=0
+"$PIPELINE_DIR/L3Rseq" --config-file "$_uj/empty.yaml" umi --input "$_uj/in" --outdir "$_uj/empty" --method longread-umi > "$_uj/empty.log" 2>&1 || _uj_empty=$?
+if [ "$_uj_empty" -ne 0 ] && grep -q 'umi_join_ratio has no value' "$_uj/empty.log" && [ ! -e "$_uj/empty/04_umi" ]; then
+    pass "Step 04: umi_join_ratio without a value in a config file is refused"
+else
+    fail "Step 04: umi_join_ratio without a value was accepted (exit status $_uj_empty; see $_uj/empty.log)"
+fi
+_uj_bad=0
+"$PIPELINE_DIR/L3Rseq" umi --input "$_uj/in" --outdir "$_uj/bad" --method longread-umi --umi-join-ratio 1 > "$_uj/bad.log" 2>&1 || _uj_bad=$?
+if [ "$_uj_bad" -ne 0 ] && grep -q 'umi_join_ratio must be 0 (no join) or a number above 1' "$_uj/bad.log" \
+   && [ ! -e "$_uj/bad/04_umi/barcode01/barcode01_RPI_1" ]; then
+    pass "Step 04: a join ratio of 1 is refused before any sample is processed"
+else
+    fail "Step 04: a join ratio of 1 was accepted (exit status $_uj_bad; see $_uj/bad.log)"
+fi
+echo "  ⏱ Test 1h: $(( SECONDS - T_START ))s"
+echo ""
+fi  # should_run 1h
+
+# ---------------------------------------------------------------------------
 # Test 2: Steps 04-10 with CT pattern
 # ---------------------------------------------------------------------------
 
@@ -1192,6 +1334,99 @@ check_exact "Step 05: an output that repeats stops after the round that repeats 
 check_exact "Step 05: a racon that writes nothing: sequences / files in the result folder" \
     "$(grep -c '^>' "$_sp/shim_none_out/consensus_shim_none_out.fa" 2>/dev/null) $(find "$_sp/shim_none_out" -maxdepth 1 -type f | wc -l | tr -d ' ')" \
     "0 1"
+
+# Step 05: the minimap2 settings. The default is "lr:hq -f 50": the preset,
+# then an option that leaves out seeds occurring more than 50 times in the
+# seed sequence. That concerns a single-base run of about 69 bases or more
+# (a long poly(A) tail); without the option minimap2 pairs every position of
+# such a run with every other, and a bin of hundreds of reads with a tail of
+# several hundred A's takes minutes to hours. Until v1.2.9 the default was
+# "lr:hq". Checked here: the default reaches step 05; bins without such a run
+# give the same consensus with both settings; the words of the setting reach
+# minimap2 one by one; and a made-up bin of 30 reads with a tail of 150 A's
+# gives the same consensus with both settings, with the whole tail.
+check_exact "Step 05: the default minimap2 settings reach the step" \
+    "$(grep -c '^  minimap2 settings: -x lr:hq -f 50$' "$_sp/early.log" 2>/dev/null)" "1"
+"$PIPELINE_DIR/L3Rseq" consensus --input "$_sp/in05" --outdir "$_sp/preset_only" --threads 4 --preset lr:hq \
+    > "$_sp/preset_only.log" 2>&1 || true
+_sp_cp="$_sp/preset_only/05_consensus/barcode01/barcode01_RPI_1/consensus_barcode01_RPI_1.fa"
+if [ -s "$_sp_cp" ] && cmp -s "$_sp_ce" "$_sp_cp" && grep -q '^  minimap2 settings: -x lr:hq$' "$_sp/preset_only.log"; then
+    pass "Step 05: \"lr:hq -f 50\" and \"lr:hq\" give the same consensus file for bins without a long single-base run"
+else
+    fail "Step 05: the consensus differs between \"lr:hq -f 50\" and \"lr:hq\" on the test bins (see $_sp)"
+fi
+mkdir -p "$_sp/shim_mm" "$_sp/polya_bins/0"
+python3 "$SCRIPT_DIR/generators/generate_polya_bin.py" "$_sp/polya_bins/0/umi1bins.fastq" 30 150 300
+cat > "$_sp/shim_mm/minimap2" <<'SHIM'
+#!/bin/bash
+# Stand-in: note the arguments (one pair of brackets each), then run minimap2.
+printf '[%s]' "$@" >> "$MM_ARGS_LOG"; echo >> "$MM_ARGS_LOG"
+exec "$MM_REAL" "$@"
+SHIM
+chmod +x "$_sp/shim_mm/minimap2"
+for _sp_v in f50 preset; do
+    _sp_p="lr:hq -f 50"; [ "$_sp_v" = "preset" ] && _sp_p="lr:hq"
+    (
+        conda activate longread_umi
+        MM_REAL="$(command -v minimap2)" MM_ARGS_LOG="$_sp/polya_$_sp_v.args" \
+            L3RSEQ_RACON_ROUNDS_LOG="$_sp/polya_$_sp_v.rounds" \
+            PATH="$_sp/shim_mm:$PATH" LONGREAD_UMI_PATH="$PIPELINE_DIR/longread_umi_L3Rseq" \
+            bash "$PIPELINE_DIR/longread_umi_L3Rseq/scripts/consensus_racon.sh" \
+            -d "$_sp/polya_bins" -o "$_sp/polya_$_sp_v" -t 1 -r 4 -p "$_sp_p" -a "--no-trimming"
+    ) > "$_sp/polya_$_sp_v.log" 2>&1 || true
+done
+# every call of the stand-in must have got the setting as four words, and
+# there must have been calls (one per polishing round that ran)
+_sp_calls=$(wc -l < "$_sp/polya_f50.args" 2>/dev/null | tr -d ' ')
+_sp_good=$(grep -c '^\[-t\]\[1\]\[-x\]\[lr:hq\]\[-f\]\[50\]\[[^]]*_sr\.fa\]\[[^]]*umi1bins\.fastq\]$' "$_sp/polya_f50.args" 2>/dev/null || true)
+if [ "${_sp_calls:-0}" -ge 1 ] && [ "${_sp_calls:-0}" -le 4 ] && [ "$_sp_good" = "$_sp_calls" ] \
+   && [ "$(grep -c '^\[-t\]\[1\]\[-x\]\[lr:hq\]\[[^]]*_sr\.fa\]' "$_sp/polya_preset.args" 2>/dev/null || true)" -ge 1 ]; then
+    pass "Step 05: minimap2 got -x lr:hq -f 50 as four words in all $_sp_calls call(s), and -x lr:hq alone when that is the setting"
+else
+    fail "Step 05: minimap2 calls ${_sp_calls:-0}, with -x lr:hq -f 50 as four words ${_sp_good:-0} (see $_sp/polya_f50.args, $_sp/polya_preset.args)"
+fi
+_sp_pf="$_sp/polya_f50/consensus_polya_f50.fa"
+_sp_pp="$_sp/polya_preset/consensus_polya_preset.fa"
+# longest run of A's in the one consensus sequence
+_sp_run=$(awk '!/^>/ { n = 0; s = $0; while (match(s, /A+/)) { if (RLENGTH > n) n = RLENGTH; s = substr(s, RSTART + RLENGTH) } print n }' "$_sp_pf" 2>/dev/null | awk 'NR == 1')
+if [ "$(grep -c '^>' "$_sp_pf" 2>/dev/null)" = "1" ] && [ "${_sp_run:-0}" -ge 147 ] && [ "${_sp_run:-0}" -le 153 ]; then
+    pass "Step 05: a bin with a tail of 150 A's gives one consensus with the whole tail (-f 50: $_sp_run A's)"
+else
+    fail "Step 05: a bin with a tail of 150 A's: no consensus, or the tail is not 147-153 A's (got ${_sp_run:-none}; see $_sp/polya_f50.log)"
+fi
+if [ -s "$_sp_pp" ] && diff <(grep -v '^>' "$_sp_pf") <(grep -v '^>' "$_sp_pp") > /dev/null; then
+    pass "Step 05: the bin with a tail of 150 A's gives the same sequence with \"lr:hq -f 50\" and \"lr:hq\""
+else
+    fail "Step 05: the bin with a tail of 150 A's gives another sequence with \"lr:hq\" than with \"lr:hq -f 50\" (see $_sp)"
+fi
+# Leaving out the seeds of the tail must not cost a molecule. The fixture bin
+# (tests/data/step05: four reads with 6% errors, 27 bases between primer and
+# tail) gives no consensus with "lr:hq -f 50": too few error-free seeds
+# outside the tail. Such a bin is polished again with the preset alone, as
+# until v1.2.9, and the script says how many bins that were. The clean bin
+# above must not take that way.
+mkdir -p "$_sp/noisy_bins/0"
+cp "$DATA_DIR/step05/noisy_polya_bin.fastq" "$_sp/noisy_bins/0/umi1bins.fastq"
+for _sp_v in f50 preset; do
+    _sp_p="lr:hq -f 50"; [ "$_sp_v" = "preset" ] && _sp_p="lr:hq"
+    (
+        conda activate longread_umi
+        LONGREAD_UMI_PATH="$PIPELINE_DIR/longread_umi_L3Rseq" L3RSEQ_RACON_ROUNDS_LOG="$_sp/noisy_$_sp_v.rounds" \
+            bash "$PIPELINE_DIR/longread_umi_L3Rseq/scripts/consensus_racon.sh" \
+            -d "$_sp/noisy_bins" -o "$_sp/noisy_$_sp_v" -t 1 -r 4 -p "$_sp_p"
+    ) > "$_sp/noisy_$_sp_v.log" 2>&1 || true
+done
+_sp_nf="$_sp/noisy_f50/consensus_noisy_f50.fa"
+_sp_np="$_sp/noisy_preset/consensus_noisy_preset.fa"
+if [ "$(grep -c '^>' "$_sp_nf" 2>/dev/null)" = "1" ] && [ "$(grep -c '^>' "$_sp_np" 2>/dev/null)" = "1" ] \
+   && diff <(grep -v '^>' "$_sp_nf") <(grep -v '^>' "$_sp_np") > /dev/null; then
+    pass "Step 05: a bin without a consensus under \"lr:hq -f 50\" gets the consensus of \"lr:hq\" alone"
+else
+    fail "Step 05: the noisy bin has no consensus with \"lr:hq -f 50\", or not the one of \"lr:hq\" alone (see $_sp/noisy_f50.log)"
+fi
+check_exact "Step 05: bins polished again with the preset alone: noisy bin / message / clean bin with a tail / the 185 test bins" \
+    "$(awk '$3 == "preset_alone"' "$_sp/noisy_f50.rounds" 2>/dev/null | wc -l | tr -d ' ') $(grep -c '^\[consensus_racon\] 1 of 1 UMI bin(s) gave no consensus with minimap2 -x lr:hq -f 50 and got theirs with -x lr:hq alone\.$' "$_sp/noisy_f50.log" 2>/dev/null) $(grep -c 'preset_alone' "$_sp/polya_f50.rounds" 2>/dev/null) $(grep -c 'preset_alone' "$_sp/early.rounds" 2>/dev/null)" \
+    "1 1 0 0"
 rm -rf "$_sp"
 
 # flag-bins on the finished run (dispatcher -> src/l3rseq/flag_bins.py). The
@@ -1211,6 +1446,39 @@ check_exact "flag-bins: samples / samples whose bins all have a UMI sequence" \
 check_exact "flag-bins: marks in the fixture / run folder left as it was" \
     "$(( $(wc -l < "$_fb/12_flags/bin_flags.tsv" 2>/dev/null || echo 0) - 1 )) $([ -e "$OUT/12_flags" ] && echo changed || echo untouched)" \
     "0 untouched"
+
+# The optional third mark, low_reads (--low-reads): a bin with fewer than 1/8
+# of the reads that are typical for a molecule of its length in its sample.
+# The bins of the fixture have about 7 reads and at least 3, so at 1/8 no bin
+# can be marked; at 1/2 the bins of 3 reads are marked where 7 or more reads
+# are typical. With the option the two tables of marks get further columns
+# at the end; without it they have the columns they always had. The rule
+# itself is tested in tests/python/test_bin_flags.py.
+_fbl="$OUTPUT_DIR/pipeline_CT_flags_low"
+rm -rf "$_fbl"
+_fbl_rc=0
+"$PIPELINE_DIR/L3Rseq" flag-bins --input "$OUT" --outdir "$_fbl/eighth" --low-reads > "$OUTPUT_DIR/test2_flag_bins_low.log" 2>&1 || _fbl_rc=$?
+"$PIPELINE_DIR/L3Rseq" flag-bins --input "$OUT" --outdir "$_fbl/half" --low-reads --low-reads-ratio 2 >> "$OUTPUT_DIR/test2_flag_bins_low.log" 2>&1 || _fbl_rc=$?
+_fbl_last() { awk -F'\t' 'NR == 1 { print $NF }' "$1" 2>/dev/null; }
+check_exact "flag-bins --low-reads: exit status / last column of the two tables without and with the option" \
+    "$_fbl_rc $(_fbl_last "$_fb/12_flags/bin_flags.tsv") $(_fbl_last "$_fb/12_flags/bin_flags_summary.tsv") $(_fbl_last "$_fbl/eighth/12_flags/bin_flags.tsv") $(_fbl_last "$_fbl/eighth/12_flags/bin_flags_summary.tsv")" \
+    "0 expected_by_chance copy_test typical_reads low_reads_test"
+# columns of the summary: 7 bins_marked (copy or carry-over, as without the
+# option), 9 low_reads, 11 bins_with_any_mark, 13 low_reads_test
+check_exact "flag-bins --low-reads: marked bins per sample at 1/8 / at 1/2 / samples tested" \
+    "$(awk -F'\t' 'NR > 1 { printf "%s ", $9 }' "$_fbl/eighth/12_flags/bin_flags_summary.tsv" 2>/dev/null)/ $(awk -F'\t' 'NR > 1 { printf "%s ", $9 }' "$_fbl/half/12_flags/bin_flags_summary.tsv" 2>/dev/null)/ $(awk -F'\t' 'NR > 1 && $13 == "done"' "$_fbl/half/12_flags/bin_flags_summary.tsv" 2>/dev/null | wc -l | tr -d ' ')" \
+    "0 0 0 0 / 3 5 6 4 / 4"
+if [ -s "$_fbl/half/12_flags/bin_flags_summary.tsv" ] \
+   && cmp -s <(cut -f1-8 "$_fbl/half/12_flags/bin_flags_summary.tsv") "$_fb/12_flags/bin_flags_summary.tsv" \
+   && [ "$(awk -F'\t' 'NR > 1 { printf "%s ", $11 }' "$_fbl/half/12_flags/bin_flags_summary.tsv")" = "3 5 6 4 " ]; then
+    pass "flag-bins --low-reads: the first eight summary columns are those written without the option; bins with any mark 3 5 6 4"
+else
+    fail "flag-bins --low-reads: a summary column that existed before changed, or bins_with_any_mark is wrong (see $_fbl/half/12_flags/bin_flags_summary.tsv)"
+fi
+# a low_reads row: mark in column 5, no parent bin (columns 8 to 13 empty), the typical reads in column 14
+check_exact "flag-bins --low-reads: rows of the table at 1/2 / rows of bins with 3 reads, no parent and a typical number of 7 or more" \
+    "$(( $(wc -l < "$_fbl/half/12_flags/bin_flags.tsv" 2>/dev/null || echo 0) - 1 )) $(awk -F'\t' 'NR > 1 && $5 == "low_reads" && $4 == 3 && $8 $9 $10 $11 $12 $13 == "" && $14 >= 7' "$_fbl/half/12_flags/bin_flags.tsv" 2>/dev/null | wc -l | tr -d ' ')" \
+    "18 18"
 echo "  ⏱ Test 2: $(( SECONDS - T_START ))s"
 echo ""
 fi  # should_run 2

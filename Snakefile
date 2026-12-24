@@ -21,6 +21,7 @@
 #   snakemake --cores 4 --configfile config.yaml  # same command, reuses checkpoints
 
 from glob import glob
+from itertools import islice
 from pathlib import Path
 
 configfile: "config.yaml"
@@ -75,6 +76,9 @@ SKIP_CORRECT = _on("skip_correct")
 # When true, UMI bins that are copies or carry-over are marked after step 09
 # (tables in 12_flags/; no bin is removed).
 FLAG_BINS = _on("flag_bins")
+# With flag_bins: also mark bins with far fewer reads than is typical for
+# their length (mark low_reads; further columns in the tables of marks).
+FLAG_LOW_READS = _on("flag_low_reads")
 
 # Conda env name map — mirrors config.sh ENV_*.
 # Rule `conda:` directives use these names. Snakemake resolves them to
@@ -133,13 +137,20 @@ def rpis_for(barcode):
     # that have a realistic number of reads. The test fixture
     # (`tests/data/demux/`) is pre-filtered to exactly RPI_1 + RPI_2, which
     # is what the bash --quick run sees.
+    #
+    # Only the first 40 lines of a file are read, as step 04 does with `head`
+    # (STEP04_MIN_READS in scripts/04_umi.sh; keep the two numbers equal).
+    # Until v1.2.9 every line of every demultiplexed FASTQ was counted here,
+    # and this function runs several times each time the job graph is built:
+    # seconds for a run of 14 GB, minutes for one of 100 GB.
     _min_reads_for_umi = 10  # 40 fastq lines
-    def _nreads(path):
-        with open(path) as _fh:
-            return sum(1 for _ in _fh) // 4
+    def _has_min_reads(path):
+        _lines = 4 * _min_reads_for_umi
+        with open(path, "rb") as _fh:
+            return sum(1 for _ in islice(_fh, _lines)) >= _lines
     return sorted({
         r for r in set(rpis)
-        if _nreads(f"{ck}/{r}.fastq") >= _min_reads_for_umi
+        if _has_min_reads(f"{ck}/{r}.fastq")
     })
 
 def all_sample_pairs(wildcards=None):
@@ -315,6 +326,9 @@ rule umi:
         min_probe=config["umi_min_probe_score"],
         aln_thresh=config["umi_aln_thresh"],
         probe=config.get("umi_probe", ""),
+        # 5 when the configfile was written for v1.2.9 or earlier and has no
+        # such key (the join is the default; 0 = no join).
+        join_ratio=config.get("umi_join_ratio", 5),
     threads: config["threads"]["umi"]
     shell:
         # env selected at runtime based on method
@@ -337,7 +351,7 @@ rule umi:
             "{params.probe}" "{params.umi_len}" "{params.umi_loc}" \
             "{params.min_probe}" "{params.aln_thresh}" "{params.size_thresh}" \
             "{params.cluster_steps}" "{params.sample_size}" "{params.method}" \
-            "{params.flank5}" "{params.flank3}"
+            "{params.flank5}" "{params.flank3}" "{params.join_ratio}"
         mkdir -p "{OUTPUT_DIR}/04_umi/{wildcards.barcode}"
         rm -rf "{OUTPUT_DIR}/04_umi/{wildcards.barcode}/{wildcards.rpi}"
         mv "$tmp_out/04_umi/{wildcards.barcode}/{wildcards.rpi}" "{OUTPUT_DIR}/04_umi/{wildcards.barcode}/{wildcards.rpi}"
@@ -557,7 +571,9 @@ rule flag_bins:
         summary=f"{OUTPUT_DIR}/12_flags/bin_flags_summary.tsv",
         check=f"{OUTPUT_DIR}/12_flags/carryover_check.tsv",
         library=f"{OUTPUT_DIR}/12_flags/library_check.tsv",
+    params:
+        low_reads="--low-reads" if FLAG_LOW_READS else "",
     shell:
         _shell_preamble(ENVS["python"]) + r"""
-        PYTHONPATH={SRC_DIR} python -m l3rseq.flag_bins --input "{OUTPUT_DIR}"
+        PYTHONPATH={SRC_DIR} python -m l3rseq.flag_bins --input "{OUTPUT_DIR}" {params.low_reads}
         """

@@ -73,6 +73,16 @@ umi_len:             15
 umi_flank5:          CTGAC
 umi_flank3:          TGGAATTCTCGGGTGCCAAGGC
 umi_size_thresh:     3     # minimum reads per UMI group (both UMI methods)
+# longread-umi method: UMIs one substitution apart. A UMI that differs by one
+# substitution from a UMI with at least umi_join_ratio times its reads gets no
+# bin of its own: its reads go to the bin of that UMI (a UMI is changed now
+# and then when it is copied or read; such a variant has far fewer reads than
+# its original). Without this a variant that was read twice or more is counted
+# as a second molecule. The joined UMIs are listed in
+# 04_umi/<barcode>/<sample>/read_binning/umi_joined.tsv. 0 = no join, as until
+# v1.2.9. Keep the ratio at 5 or above: two UMIs one substitution apart with
+# similar read numbers are mostly two molecules (docs/troubleshooting.md).
+umi_join_ratio:      5
 umi_cluster_steps:   "15 29 1"
 umi_sample_size:     50
 # UMIC-seq-only params (used when umi_method == umic-seq)
@@ -85,7 +95,20 @@ umi_probe:           ""    # probe FASTA (required iff umi_method == umic-seq)
 # Step 05 — consensus calling
 # ---------------------------------------------------------------------------
 consensus_rounds: 4
-consensus_preset: "lr:hq"
+# What minimap2 gets after "-x" when the reads of a bin are mapped onto the
+# bin's seed sequence: the preset, optionally followed by further minimap2
+# options (the words are passed on as written).
+# "-f 50": seeds that occur more than 50 times in the seed sequence are not
+# used. That only concerns a single-base run of about 69 bases or more, in
+# practice a long poly(A) tail. Without it minimap2 pairs every position of
+# such a run with every other; a bin of hundreds of reads with a tail of
+# 300-450 A's then takes minutes to hours, on one core. Bins without such a
+# run are processed exactly as with "lr:hq" alone (the preset's own limit is
+# 50 as well), and in the runs checked the consensus of the bins with such a
+# run was the same too (docs/troubleshooting.md). A bin that gives no
+# consensus with the options is polished again with the preset alone, so
+# the options cannot cost a molecule. The default until v1.2.9 was "lr:hq".
+consensus_preset: "lr:hq -f 50"
 # Extra arguments for racon in every polishing round, e.g. "--no-trimming".
 # "" = racon defaults. By default racon trims consensus ends with low read
 # support; because read-to-seed overlaps start at the first shared minimizer,
@@ -165,6 +188,14 @@ keep_chimeric: false
 # longread-umi method. 12_flags/library_check.tsv also shows how the reads of
 # each library are spread over its molecules. See docs/troubleshooting.md.
 flag_bins: false
+# With flag_bins: a third mark, low_reads, for a bin with fewer than 1/8 of
+# the reads that are typical for a molecule of its length in its sample
+# (`L3Rseq flag-bins --low-reads`). In libraries where molecules get tens to
+# thousands of reads, most such bins are copies that the two other marks
+# cannot prove. A mark only, like the others; bin_flags.tsv and
+# bin_flags_summary.tsv get further columns at the end. Where bins have about
+# 16 reads or fewer, no bin can be marked. See docs/troubleshooting.md.
+flag_low_reads: false
 
 # ---------------------------------------------------------------------------
 # Step 11 — gene counting

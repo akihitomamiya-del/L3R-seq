@@ -162,7 +162,13 @@ molecule. Two methods:
   UMIs with vsearch, and gives each read to the cluster whose UMI its own
   UMI equals or differs from by one substitution (whole UMI, same strand; a
   read one substitution from two clusters is left out and listed in
-  `read_binning/umi_ties.txt`).
+  `read_binning/umi_ties.txt`). The vsearch step names the UMIs that were
+  read twice or more; it joins almost none of them. A UMI that is one
+  substitution from a UMI with at least `umi_join_ratio` (5) times its reads
+  gets no bin of its own: its reads go to the bin of the larger UMI
+  (`read_binning/umi_joined.tsv` lists these UMIs; 0 = no join, the bins of
+  v1.2.9). See [troubleshooting](troubleshooting.md) for why the read
+  numbers decide.
 - **`umic-seq`**: the UMIC-seq scripts locate the UMI next to a probe
   sequence (`--probe`) and cluster by alignment score.
 
@@ -172,9 +178,9 @@ UMI group is skipped with a warning; a tool that fails is an error.
 | | |
 |---|---|
 | **Input** | `03_demux/{bc}/{bc}_{RPI}.fastq` |
-| **Output** | `04_umi/{bc}/{s}/UMIclusterfull/` (one FASTQ per UMI bin); with longread-umi also `read_binning/umi_cluster_stats.tsv`, `umi_cluster_size_dist.tsv`, `umi_bin_size_dist.tsv`, `umi_bin_map.txt` (bin, read, substitutions), `umi_ties.txt` |
+| **Output** | `04_umi/{bc}/{s}/UMIclusterfull/` (one FASTQ per UMI bin); with longread-umi also `read_binning/umi_cluster_stats.tsv`, `umi_cluster_size_dist.tsv`, `umi_bin_size_dist.tsv`, `umi_bin_map.txt` (bin, read, substitutions), `umi_ties.txt`, `umi_joined.tsv` (UMIs joined to the bin of a larger UMI) |
 | **Command** | `L3Rseq umi --input <dir> --outdir <dir> [--method longread-umi\|umic-seq] [--probe <file>]` |
-| **Options** | minimum reads per UMI group `umi_size_thresh` (3), `umi_len` (15), `--umi-parallel-jobs N` (samples in parallel) |
+| **Options** | minimum reads per UMI group `umi_size_thresh` (3), `umi_len` (15), `umi_join_ratio` (5; `--umi-join-ratio`), `--umi-parallel-jobs N` (samples in parallel) |
 | **Tools** | cutadapt, vsearch, gawk, GNU parallel (longread-umi); UMIC-seq (Python) |
 
 ### Step 05: consensus (`scripts/05_consensus.sh`)
@@ -191,7 +197,13 @@ bin of one read gives no consensus, because racon needs two reads over a
 stretch to correct it. In a bin of two reads no error can be outvoted: where
 the reads differ, the result is the seed read or a mix of the two decided by
 base quality. A few larger bins give no consensus either (well under 1%);
-the step reports how many. The sequences are written in the order of the
+the step reports how many. minimap2 runs with `-x lr:hq -f 50`
+(`consensus_preset`): seeds that occur more than 50 times in the seed
+sequence are left out, so that a bin with hundreds of reads and a poly(A)
+tail of several hundred bases takes seconds and not minutes to hours (see
+[troubleshooting](troubleshooting.md)). A bin that gives no consensus with the options
+behind the preset is polished again with the preset alone, and the step says
+how many bins that were. The sequences are written in the order of the
 bin numbers (`umi1bins`, `umi2bins`, ...), so two runs on the same reads
 give the same file. (Until v1.2.3 the order was that of the directory
 listing, which for a sample of more than 10,000 bins differed from run to
@@ -202,7 +214,7 @@ run; compared with such a run the same sequences are in another order.)
 | **Input** | `04_umi/{bc}/{s}/UMIclusterfull/` |
 | **Output** | `05_consensus/{bc}/{s}/consensus_{s}.fa` (headers `>umi<N>bins;ubs=<reads in bin>`), `.done` marker |
 | **Command** | `L3Rseq consensus --input <dir> --outdir <dir>` |
-| **Options** | `--rounds`, `--preset` (`lr:hq`), `--racon-args` (e.g. `--no-trimming`), `--threads` |
+| **Options** | `--rounds`, `--preset` (`lr:hq -f 50`: minimap2 preset, then further minimap2 options), `--racon-args` (e.g. `--no-trimming`), `--threads` |
 | **Tools** | minimap2, racon, gawk, xargs |
 
 After step 05, `L3Rseq run` deletes the bin FASTQs of step 04 unless
@@ -353,13 +365,14 @@ removed: the BAM files, the CSV and the step-11 counts keep every bin.
 |---|---|
 | `copy` | Same 3' end, tail, mismatches and insertions/deletions as another bin of the same sample, where (1) that content is rare (fewer than 0.05 further bins with it expected by chance, judged from the other samples of the barcode) and (2) one bin, the parent, has at least 3 times the reads of all the others together. |
 | `carryover` | Same UMI as a bin with at least 3 times the reads in another sample of the run, and the same 3' end (within 2 nt). |
+| `low_reads` | Only with `--low-reads` (`flag_low_reads: true`): fewer than 1/8 of the reads that are typical for a molecule of its length in its sample. Needs no proof by content. |
 
 | | |
 |---|---|
 | **Input** | `09_correct/{bc}/{s}/{s}_corrected.sam`, `04_umi/{bc}/{s}/umi_ref/umi_ref.fa` (longread-umi method) |
 | **Output** | `12_flags/bin_flags.tsv` (one row per mark, with the parent bin), `bin_flags_summary.tsv` (per sample), `carryover_check.tsv`, `library_check.tsv` |
-| **Command** | `L3Rseq flag-bins --input <run_dir> [--outdir <dir>]`; Snakemake: `flag_bins: true` |
-| **Options** | `--max-expected`, `--min-pool-bins`, `--copy-read-ratio`, `--read-ratio`, `--end-tolerance` |
+| **Command** | `L3Rseq flag-bins --input <run_dir> [--outdir <dir>] [--low-reads]`; Snakemake: `flag_bins: true` (and `flag_low_reads: true`) |
+| **Options** | `--max-expected`, `--min-pool-bins`, `--copy-read-ratio`, `--read-ratio`, `--end-tolerance`, `--low-reads`, `--low-reads-ratio`, `--low-reads-window` |
 
 Limits: copies of the common kinds of molecule (seen in every sample) cannot
 be found; a sample is not tested for copies when the other samples of its
@@ -376,7 +389,26 @@ reads or more and their share of the reads. Median reads per bin that rise
 with the 3' end mean the library preparation favoured long products; a large
 share of the reads in few bins means sequencing spent on few molecules.
 
-`bin_flags.py` holds the two rules (no file access); `flag_bins.py` reads the
+The third mark, `low_reads`, is off by default. The reads per bin depend on
+the length of the molecule, so a bin is compared with the bins nearest to it
+in length in its sample (length of the consensus sequence; at least 61
+bins, all bins at the same distance together). Their typical read number is
+the median of the bins that are not themselves far below it; it is found
+from the read number up to which the bins hold a quarter of the reads, so
+that many bins with few reads do not lower it and one bin with very many
+reads does not raise it. A bin with fewer than 1/8 of the typical number is
+marked. With the option, `bin_flags.tsv` has a further column
+`typical_reads` and `bin_flags_summary.tsv` has `low_reads`,
+`low_reads_also_copy_or_carryover`, `bins_with_any_mark`,
+`typical_reads_most_common_length` and `low_reads_test` behind the columns
+it always had (`bins_marked` stays the number of bins with a copy or
+carry-over mark); without it the tables are as before. The mark assumes that
+molecules of similar length get similar numbers of reads: read the share of
+marked bins that the two other rules prove
+(`low_reads_also_copy_or_carryover`) before using it on a new kind of
+library. Where the typical number is about 16 or below, no bin can be marked.
+
+`bin_flags.py` holds the rules (no file access); `flag_bins.py` reads the
 run folder and writes the tables.
 
 ### `scripts/discover_introns.sh`, `src/l3rseq/discover_introns.py`: `L3Rseq discover-introns`

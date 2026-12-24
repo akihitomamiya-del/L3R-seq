@@ -14,6 +14,14 @@ Both rules only mark bins; nothing is removed from any file. Both can miss
 cases and the copy rule cannot test the most common kind of molecule (see
 :func:`find_copies`), so the marks are a lower bound.
 
+A third mark, optional, needs no proof by content:
+
+* **low reads**: a bin with far fewer reads than the molecules of its length
+  have in its sample (:func:`find_low_reads`). In libraries where molecules
+  get tens to thousands of reads, most such bins are copies that the two
+  rules above cannot prove: the consensus of two or three reads differs by a
+  base, or the content is too common to test.
+
 The module is pure: no files. :mod:`l3rseq.flag_bins` reads a run folder,
 calls these functions and writes the tables.
 """
@@ -43,6 +51,18 @@ COPY_READ_RATIO = 3.0
 READ_RATIO = 3.0
 #: Carry-over: the two 3' ends differ by at most this many bases.
 END_TOLERANCE = 2
+
+#: Low reads: a bin is marked when it has fewer reads than the typical number
+#: for its length divided by this.
+LOW_READS_RATIO = 8.0
+#: Low reads: the typical number for a length is taken from at least this many
+#: bins, the nearest in length. A sample with fewer bins is not tested.
+LOW_READS_WINDOW = 61
+#: Low reads: the start value is the read number up to which the bins hold
+#: this share of the reads (see :func:`typical_reads`).
+LOW_READS_START_SHARE = 0.25
+#: Low reads: the typical number is recomputed at most this many times.
+LOW_READS_ROUNDS = 8
 
 #: Library check: a bin with at least this many reads is "heavily read".
 HEAVY_READS = 100
@@ -77,6 +97,8 @@ class Bin:
         end3: 3' end on the reference (3E tag).
         tail: Length of the 3' tail (RC tag).
         signature: See :data:`Signature`.
+        length: Length of the consensus sequence (the molecule from the
+            primer to the end of its tail); 0 if not known.
     """
 
     barcode: str
@@ -88,6 +110,7 @@ class Bin:
     end3: int
     tail: int
     signature: Signature
+    length: int = 0
 
 
 @dataclass(frozen=True)
@@ -102,6 +125,35 @@ class Flag:
     bin: Bin
     parent: Bin
     expected: float | None = None
+
+
+@dataclass(frozen=True)
+class LowReads:
+    """One mark: ``bin`` has fewer than 1/ratio of ``typical`` reads.
+
+    ``typical`` is the typical number of reads of a bin of this length in the
+    sample (:func:`typical_reads`).
+    """
+
+    bin: Bin
+    typical: float
+
+
+@dataclass(frozen=True)
+class LowReadsResult:
+    """What :func:`find_low_reads` returns.
+
+    Attributes:
+        marks: The marked bins.
+        typical: ``{(barcode, sample, reference): {length: typical reads}}``
+            for the groups that were tested.
+        not_tested: ``{(barcode, sample, reference): reason}`` for the groups
+            that were not.
+    """
+
+    marks: list[LowReads]
+    typical: dict[tuple[str, str, str], dict[int, float]]
+    not_tested: dict[tuple[str, str, str], str]
 
 
 @dataclass(frozen=True)
@@ -330,6 +382,177 @@ def carryover_check(
                 )
             )
     return rows
+
+
+def _median_reads(items: Sequence[tuple[int, int]]) -> float:
+    """Median of read numbers given as sorted ``(reads, bins)`` pairs."""
+    total = sum(n for _, n in items)
+    low_index, high_index = (total - 1) // 2, total // 2
+    seen = 0
+    low: int | None = None
+    for reads, n in items:
+        seen += n
+        if low is None and low_index < seen:
+            low = reads
+        if high_index < seen:
+            assert low is not None
+            return (low + reads) / 2
+    raise ValueError("no bins")
+
+
+def _typical_of_window(
+    counts: Mapping[int, int], *, ratio: float, start_share: float, rounds: int
+) -> float:
+    """Typical read number of the bins of one window (``{reads: bins}``).
+
+    See :func:`typical_reads`, steps 2 and 3.
+    """
+    items = sorted(counts.items())
+    total_reads = sum(reads * n for reads, n in items)
+    start = items[-1][0]
+    below = 0
+    for reads, n in items:
+        below += reads * n
+        if below >= start_share * total_reads:
+            start = reads
+            break
+    kept = [(reads, n) for reads, n in items if reads * 2 * ratio >= start]
+    typical = _median_reads(kept)
+    for _ in range(rounds):
+        again = [(reads, n) for reads, n in items if reads * ratio >= typical]
+        if again == kept:
+            break
+        kept = again
+        typical = _median_reads(kept)
+    return typical
+
+
+def typical_reads(
+    bins: Iterable[tuple[int, int]],
+    *,
+    ratio: float = LOW_READS_RATIO,
+    window: int = LOW_READS_WINDOW,
+    start_share: float = LOW_READS_START_SHARE,
+    rounds: int = LOW_READS_ROUNDS,
+) -> dict[int, float]:
+    """Typical number of reads of a bin, for every length that occurs.
+
+    ``bins`` are the ``(length, reads)`` of the bins of ONE sample and
+    reference. The reads per bin depend on the length of the molecule (in
+    the PacBio libraries the rule was made on they double about every 150
+    bases), and next to the molecules of a length there can be many bins
+    with far fewer reads. The typical number is meant to be that of the
+    molecules. For a length ``l``:
+
+    1. Take the bins nearest in length to ``l``, all bins at the same
+       distance together, until there are at least ``window`` of them. For a
+       length that many bins share, these are the bins of that length.
+    2. Start value: the read number up to which the bins hold a quarter
+       (``start_share``) of the reads of these bins. Bins with few reads hold
+       few reads however many they are, so they do not lower it; one bin
+       with a very large number of reads does not raise it as long as the
+       other bins hold a quarter of the reads.
+    3. Typical number: the median reads of the bins with at least
+       ``start / (2 * ratio)`` reads; then the median of the bins with at
+       least ``typical / ratio`` reads, repeated until it no longer changes
+       (at most ``rounds`` times). These are the bins that the mark leaves
+       alone, so the value is the median of the unmarked bins.
+
+    The result depends on the lengths and read numbers only, not on the
+    order of the bins. Where bins with few reads are the rule (a typical
+    number below ``2 * ratio`` for bins of two reads or more), no bin can be
+    marked.
+
+    The typical number is not a fitted curve, and the rule is not a proof:
+    it assumes that molecules of similar length get similar numbers of reads
+    (within ``ratio``-fold below the typical one). Where a few bins hold more
+    than three quarters of the reads of their neighbourhood, the others are
+    marked whatever they are.
+    """
+    if not (math.isfinite(ratio) and ratio > 1):
+        raise ValueError(f"ratio must be a number above 1, not {ratio!r}")
+    if window < 1:
+        raise ValueError(f"window must be 1 or more, not {window!r}")
+    hist: dict[int, Counter[int]] = defaultdict(Counter)
+    for length, reads in bins:
+        hist[length][reads] += 1
+    lengths = sorted(hist)
+    size = [sum(hist[length].values()) for length in lengths]
+    out: dict[int, float] = {}
+    for i, length in enumerate(lengths):
+        n = size[i]
+        if n >= window:
+            merged: Mapping[int, int] = hist[length]
+        else:
+            counts = Counter(hist[length])
+            low, high = i - 1, i + 1
+            while n < window and (low >= 0 or high < len(lengths)):
+                d_low = length - lengths[low] if low >= 0 else math.inf
+                d_high = lengths[high] - length if high < len(lengths) else math.inf
+                nearest = min(d_low, d_high)
+                if d_low == nearest:
+                    counts.update(hist[lengths[low]])
+                    n += size[low]
+                    low -= 1
+                if d_high == nearest:
+                    counts.update(hist[lengths[high]])
+                    n += size[high]
+                    high += 1
+            merged = counts
+        out[length] = _typical_of_window(
+            merged, ratio=ratio, start_share=start_share, rounds=rounds
+        )
+    return out
+
+
+def find_low_reads(
+    bins: Iterable[Bin],
+    *,
+    ratio: float = LOW_READS_RATIO,
+    window: int = LOW_READS_WINDOW,
+) -> LowReadsResult:
+    """Mark bins with far fewer reads than is typical for their length.
+
+    The bins of every sample and reference are taken together
+    (:func:`typical_reads`); a bin is marked when ``reads * ratio`` is below
+    the typical number for its length. Length is the length of the consensus
+    sequence, so the rule does not depend on the gene, on introns or on where
+    the 3' end lies on the reference.
+
+    Not tested: bins without a known length, and a sample (per reference)
+    with fewer than ``window`` bins.
+
+    What the mark means depends on the library. Where molecules get tens to
+    thousands of reads, a bin with a few reads is mostly a copy of another
+    molecule: in five genes of a PacBio run 61 to 86% of the marked bins
+    whose content could be tested (4sU-labelled molecules) were copies of a
+    larger bin, against 0.4 to 7% of the bins that were not marked. The
+    marked bins that also carry a copy or carry-over mark show how this is
+    in a run: ``flag_bins`` writes their number per sample.
+    """
+    groups: dict[tuple[str, str, str], list[Bin]] = defaultdict(list)
+    for b in bins:
+        if b.length > 0:
+            groups[(b.barcode, b.sample, b.ref)].append(b)
+    marks: list[LowReads] = []
+    typical: dict[tuple[str, str, str], dict[int, float]] = {}
+    not_tested: dict[tuple[str, str, str], str] = {}
+    for key in sorted(groups):
+        members = groups[key]
+        if len(members) < window:
+            not_tested[key] = f"{len(members)} bins (needed: {window})"
+            continue
+        by_length = typical_reads(
+            ((b.length, b.reads) for b in members), ratio=ratio, window=window
+        )
+        typical[key] = by_length
+        marks.extend(
+            LowReads(bin=b, typical=by_length[b.length])
+            for b in members
+            if b.reads * ratio < by_length[b.length]
+        )
+    marks.sort(key=lambda m: (m.bin.barcode, m.bin.sample, m.bin.read))
+    return LowReadsResult(marks=marks, typical=typical, not_tested=not_tested)
 
 
 @dataclass(frozen=True)

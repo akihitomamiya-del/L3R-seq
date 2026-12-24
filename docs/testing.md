@@ -5,9 +5,9 @@ Internal reference for test suite structure, coverage gaps, and known issues.
 ## Running tests
 
 ```bash
-bash tests/run_tests.sh --quick            # Smoke test (~60s, 178 checks) — good for CI
+bash tests/run_tests.sh --quick            # Smoke test (~75s, 202 checks) — good for CI
 bash tests/run_tests.sh --skip-preprocess  # Skip steps 01-03 (~30s)
-bash tests/run_tests.sh                    # Full suite, 259 checks (~85s)
+bash tests/run_tests.sh                    # Full suite, 283 checks (~95s)
 bash tests/test_shell_functions.sh         # Unit tests only (~1s)
 ```
 
@@ -20,7 +20,10 @@ Use `--test N` or `--test NAME` to run a single test block.
 | TEST 1 | Steps 01-03 (preprocess) | `--skip-preprocess` |
 | TEST 1b | Filter step | `--skip-preprocess` |
 | TEST 1c | Negative/error tests | never (always runs) |
-| TEST 2 | Steps 04-10, CT pattern | never |
+| TEST 1d-1f | Step 03 ambiguous RPIs, RPI files with few reads, failing tools and very long reads | never |
+| TEST 1g | Step 04: a read is assigned by its whole UMI | never |
+| TEST 1h | Step 04: a UMI one substitution from a much larger UMI is joined to it (`umi_join_ratio`) | never |
+| TEST 2 | Steps 04-10, CT pattern; speed-up and consensus-setting checks; `flag-bins` with and without `--low-reads` | never |
 | TEST 2b | CT,AG dual pattern | `--quick` |
 | TEST 3 | SLAM-seq + count-pattern | `--quick` |
 | TEST 4 | Splicing + introns | `--quick` |

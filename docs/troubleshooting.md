@@ -167,6 +167,72 @@ The consensus body is unchanged; only the trimmed ends are kept.
 
 ---
 
+## Step 05 takes hours on a few UMI bins (long poly(A) tails)
+
+**Symptom** (v1.2.9 and earlier, or a config file with
+`consensus_preset: "lr:hq"`): step 05 of a sample does not end. One `minimap2`
+process uses one core for minutes to hours while the other cores of the job
+wait, and the same bin does this again in every polishing round.
+
+**Cause**: a UMI bin with hundreds or thousands of reads of a molecule whose
+poly(A) tail is several hundred bases long. Each round maps the reads of the
+bin onto the bin's seed sequence. In a run of one base every position gives
+the same seed, and with the preset alone minimap2 uses a seed that occurs up
+to 500 times in the seed sequence (`lr:hq` sets `-U50,500`): every position
+of the tail in a read is paired with every position of the tail in the seed.
+The time grows with the number of reads and much faster than with the tail
+length.
+
+**Fix**: the default is now `consensus_preset: "lr:hq -f 50"` (the preset,
+then a further minimap2 option; `lr:hq` until v1.2.9). `-f 50` leaves out
+seeds that occur more than 50 times in the seed sequence, which only a
+single-base run of 69 bases or more produces; the reads are still placed by
+the seeds outside the run. For a seed sequence without such a run minimap2
+works exactly as before, because 50 is also the lower limit of the preset. A
+config file written for an earlier version keeps its own line: add ` -f 50`
+there. `L3Rseq consensus --preset "lr:hq"` gives the old setting.
+
+A bin that gives no consensus with the options of the setting is polished
+again with the preset alone, as until v1.2.9, so the option cannot cost a
+molecule; step 05 says how many bins of a sample that were. This matters for
+reads with many errors and little sequence outside the run, where too few
+error-free seeds are left to place the reads: in made-up bins of 4 reads
+with 6% errors and a tail of 150 A's, 1 to 6 of 60 bins gave no consensus
+with `-f 50` alone (1 of 60 with 300 bases between primer and tail, 6 of 60
+with 27). It did not happen in the real runs below.
+
+Measured, one core, four polishing rounds per bin:
+
+| UMI bin (PacBio HiFi, *ccmB*) | `lr:hq` | `lr:hq -f 50` | consensus |
+|---|---|---|---|
+| 701 reads, tail of 636 A's | 584 s | 2.1 s | same |
+| 416 reads, tail of 332 A's | 292 s | 0.6 s | same |
+| 1,731 reads, tail of 221 A's | 21 s | 5 s | same |
+
+What it changes in the sequences:
+
+- PacBio HiFi, two genes of one run (128 samples): all 203,480 consensus
+  sequences are the same with both settings, including the 330 that hold a
+  single-base run of 69 bases or more.
+- Nanopore, two runs (31 samples): 196,027 of 196,028 consensus sequences are
+  the same. Of the 66 with such a run, 65 are the same and one has a tail of
+  70 instead of 78 A's; the four reads of that bin show 42, 62, 70 and 78
+  A's. So where the reads themselves disagree about the length of a long
+  single-base run, the consensus length of that run can differ by a few
+  bases (in the made-up bins with 6% errors: in up to 6 of 60). Nothing else
+  was seen to change, and no bin needed the preset alone.
+
+Check on a run of your own (the bins of step 04 must still be there): make
+the consensus again with the other setting into another folder and compare
+the files.
+
+```bash
+L3Rseq consensus --input <run>/04_umi --outdir <new> --preset "lr:hq"   # plus --racon-args as in the run
+diff -rq <run>/05_consensus <new>/05_consensus
+```
+
+---
+
 ## Editing sites missing from step 08 on spliced genes
 
 **Symptom**: For an intron-containing gene mapped with `splice:hq`, the step-08
@@ -304,6 +370,107 @@ run, run again from step 04. Bin names (`umi123bins`) can shift between the
 versions in a few samples, because clusters are numbered by size: match bins
 of two runs by their UMI sequence (`umi_ref.fa`), not by name.
 
+## One molecule in two UMI bins whose UMIs differ by one base (step 04)
+
+**Symptom** (v1.2.9 and earlier, or `umi_join_ratio: 0`; `longread-umi`
+method): next to a UMI bin with many reads there is a bin with a few reads
+whose UMI differs from the first by one base and whose consensus is the same
+molecule. In a library in which single molecules get hundreds or thousands
+of reads these are several percent of the bins.
+
+**Cause**: now and then a UMI is changed when the molecule is copied or
+read. A changed UMI that was read once was given to its original all along
+(a read joins the only bin one substitution away). A changed UMI that was read
+twice or more became a UMI reference of its own, and with it a bin: the
+molecule was counted twice. The clustering of step 04 (`vsearch
+-cluster_fast -id 0.90`) does not prevent this, although one difference in
+15 bases is above 90%: vsearch looks for candidates by shared 8-base words
+and wants all 8 words of a 15-base UMI in the other one, and a substitution
+changes at least one word. It joined 10 to 40 of the 160,000 to 990,000 UMIs
+of a gene: UMIs with a run of one base or a repeat, in which a change leaves
+the words as they are, some of them shifted by one base.
+
+In four genes of a PacBio run the changed base was the one next to the long
+flank in 39 to 64% of these UMIs (the first base copied after the index
+primer; in more than half of them it had become G) and the second base in
+another 10 to 12%; the rest is spread over the other positions.
+
+**Fix**: `umi_join_ratio: 5` (the default; `--umi-join-ratio` for `L3Rseq
+run` and `L3Rseq umi`). A UMI that is one substitution from a UMI of the
+same sample with at least 5 times its reads gets no bin of its own; its
+reads, and reads one substitution from it, go to the bin of the larger UMI.
+If that UMI is itself joined to a still larger one, the reads go to the bin
+at the end of the chain. A UMI whose larger neighbours lead to two or more
+bins gets no bin either; its reads, and reads one substitution from it, are
+left out and listed in `read_binning/umi_ties.txt` with the number of bins
+they could belong to. `read_binning/umi_joined.tsv` lists every such
+UMI (`status` `joined` or `left_out`) with its reads, the bin it was joined
+to, that bin's UMI and reads, the number of substitutions between the two
+UMIs, and how many larger neighbours and candidate bins it had;
+`umi_cluster_stats.tsv` gives the numbers per sample (`umis_joined`,
+`umis_left_out`). "Reads" are the reads that carry exactly the UMI (the
+`size=` of `umi_ref.fa`, which still lists the joined UMIs).
+`umi_join_ratio: 0` gives the bins of v1.2.9.
+
+Bins of other UMIs are not touched: with the join on, every bin that is
+neither joined nor the target of a join holds the same reads in the same
+order, under the same name. No read leaves the record: a read that had a bin
+or was listed in `umi_ties.txt` without the join has a bin or is listed with
+it. To correct an earlier run, run again from step 04.
+
+**Why the read numbers decide**: two different molecules can carry UMIs one
+substitution apart. In these libraries that happens about ten times as often
+as with an even base mix, because the UMIs are A-rich (45-47% A; measured
+between the genes of one sample, which are different molecules by
+construction). Such chance pairs have similar read numbers, while a changed
+copy has far fewer reads than its original. Numbers for four genes of a
+PacBio run (81 samples each; UMIs read twice or more):
+
+| | *ccmB* | *ccmC* | *nad6* | *cob* |
+|---|---|---|---|---|
+| UMIs | 85,690 | 213,287 | 629,644 | 275,291 |
+| pairs one substitution apart | 1,439 | 2,160 | 3,690 | 17,322 |
+| ... expected from unrelated molecules | 27 | 378 | 1,559 | 268 |
+| UMIs joined at ratio 5 (and left out) | 1,321 (1) | 1,417 (2) | 1,185 (1) | 15,320 (41) |
+| ... expected from unrelated molecules | 14 | 49 | 167 | 93 |
+| at ratio 3: joined / unrelated | 1,361 / 17 | 1,592 / 96 | 1,816 / 423 | 15,595 / 128 |
+| at ratio 10: joined / unrelated | 1,251 / 10 | 1,220 / 23 | 603 / 28 | 15,126 / 67 |
+
+Checked on *ccmB*, run again from step 04 (85,690 bins before). With
+`umi_join_ratio: 0` every file of steps 04 to 12 equals the v1.2.9 output.
+With the join, 1,322 bins are gone and the tables have 71,858 rows instead
+of 73,172. The 83,101 bins that are neither joined nor the target of a join
+are the same files and give the same consensus and the same table rows. The
+1,267 target bins hold their own reads, the 6,688 reads of the joined UMIs
+and 45 reads that had been tied between a UMI and its variant. 1,252 of the
+1,262 target molecules have the same table row as before (apart from the
+read number in the name); 10 differ by one or two bases (the length of a
+tail or of another run of one base; in 2 the count of edited sites). The
+consensus sequence itself changed in 145 targets, in 114 of them only at
+the two mixed bases of the gene primer, which step 06 cuts off with the
+primer. Of the 1,314 rows that are gone, step 12 had marked 710 as copy or
+carry-over.
+
+**Run folders made with v1.2.9 or earlier.** The Snakemake rule of step 04
+has a new parameter, so Snakemake takes the outputs of an earlier version as
+out of date: started with the new version in the working folder of a
+finished run, it runs steps 04 to 10 again for every sample and replaces the
+old output (with the default settings: with the join). To keep an old run as
+it is, do not start Snakemake for it; `L3Rseq flag-bins`, `L3Rseq count` and
+the other subcommands do not go through Snakemake. To add a later step to an
+old run with Snakemake, give `--rerun-triggers mtime` (only missing or older
+files are made) and check the plan with `--dry-run` first. A config file
+without the key gets the default of 5: write `umi_join_ratio: 0` into the
+config of a run that must stay reproducible as it was made.
+
+A wrong join costs one molecule with few reads; the consensus of the larger
+bin is decided by its own reads. Keep the ratio at 5 or above, and do not
+replace the join by a tolerant clustering (shorter words for vsearch): that
+has no condition on the read numbers, and in a library with many molecules
+and few reads each (*nad6*) four in ten of all pairs are two molecules. For
+such a library a ratio of 10 joins half as many UMIs and makes few wrong
+joins.
+
 ## The same molecule in several UMI bins, or in several samples
 
 **Symptom**: A few molecules have hundreds of reads (typically long products
@@ -336,6 +503,53 @@ The marks are a lower bound. Copies of molecules that are common in every
 sample (for example the mature, fully edited form) cannot be told from
 separate molecules and are not marked, and only exact copies are found (a
 copy whose consensus differs by one base is not).
+
+**Copies that cannot be proven: the mark `low_reads`** (optional):
+
+```bash
+L3Rseq flag-bins --input <run_dir> --low-reads     # or flag_bins: true with flag_low_reads: true
+```
+
+A copy has far fewer reads than a molecule of its kind. The mark `low_reads`
+is given to a bin with fewer than 1/8 of the reads that are typical for a
+molecule of its length in its sample, whatever its content. The typical
+number is taken per length, because the reads per bin can depend strongly on
+the length of the molecule (in the PacBio libraries the rule was made on
+they double about every 150 bases). For each length it is the median reads
+of the bins nearest in length (at least 61), leaving out the bins that are
+themselves far below it; length is the length of the consensus sequence, so
+the rule is the same for every gene.
+
+How to read it:
+
+- `bin_flags_summary.tsv` gets five columns per sample, behind the ones it
+  always had (which keep their meaning: `bins_marked` counts bins with a
+  copy or carry-over mark): `low_reads`; `low_reads_also_copy_or_carryover`
+  (how many of them the two other rules prove); `bins_with_any_mark`;
+  `typical_reads_most_common_length`; and `low_reads_test` (a sample with
+  fewer than 61 bins is not tested).
+- Where the typical number is about 16 or below, no bin can be marked (the
+  fewest reads a bin has are 2 or 3). The mark is for libraries in which
+  molecules get tens to thousands of reads.
+- It is not a proof. It assumes that molecules of similar length get similar
+  numbers of reads. A sample with hardly any molecule of its own, whose bins
+  are nearly all carried over, has no molecules to compare with and gets no
+  such mark.
+
+Checked on five genes of a PacBio run with 4sU label, where a labelled
+molecule can be recognised by its conversions (a bin counts as a copy when a
+bin with at least 3 times the reads has the same 3' end and the same
+conversions):
+
+| | *ccmB* | *ccmC* | *nad6* | *cob* | *nad3-rps12* |
+|---|---|---|---|---|---|
+| typical reads at the most common length (median of the samples) | 171 | 31 | 13 | 1,835 | 132 |
+| bins marked `low_reads` | 18,548 (25%) | 13,880 (7%) | 6,126 (1%) | 159,887 (69%) | 9,966 (10%) |
+| ... also marked copy or carry-over | 57% | 67% | 45% | 48% | 37% |
+| marked bins that can be tested | 1,152 | 829 | 234 | 6,311 | 374 |
+| ... are copies of a larger bin | 82% | 86% | 68% | 83% | 61% |
+| ... copies that the two other marks miss | 249 | 133 | 8 | 2,406 | 95 |
+| unmarked bins that can be tested: copies | 2.2% | 2.8% | 1.4% | 7.4% | 0.4% |
 
 ---
 
