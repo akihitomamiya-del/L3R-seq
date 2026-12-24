@@ -76,6 +76,9 @@ SKIP_CORRECT = _on("skip_correct")
 # When true, UMI bins that are copies or carry-over are marked after step 09
 # (tables in 12_flags/; no bin is removed).
 FLAG_BINS = _on("flag_bins")
+# With flag_bins: also mark bins with far fewer reads than is typical for
+# their length (mark low_reads; further columns in the tables of marks).
+FLAG_LOW_READS = _on("flag_low_reads")
 
 # Conda env name map — mirrors config.sh ENV_*.
 # Rule `conda:` directives use these names. Snakemake resolves them to
@@ -568,7 +571,9 @@ rule flag_bins:
         summary=f"{OUTPUT_DIR}/12_flags/bin_flags_summary.tsv",
         check=f"{OUTPUT_DIR}/12_flags/carryover_check.tsv",
         library=f"{OUTPUT_DIR}/12_flags/library_check.tsv",
+    params:
+        low_reads="--low-reads" if FLAG_LOW_READS else "",
     shell:
         _shell_preamble(ENVS["python"]) + r"""
-        PYTHONPATH={SRC_DIR} python -m l3rseq.flag_bins --input "{OUTPUT_DIR}"
+        PYTHONPATH={SRC_DIR} python -m l3rseq.flag_bins --input "{OUTPUT_DIR}" {params.low_reads}
         """

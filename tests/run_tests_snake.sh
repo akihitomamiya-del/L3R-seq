@@ -310,6 +310,35 @@ if ! "$PY_ENV_BIN/snakemake" \
 fi
 echo "  Done."
 
+# DAG contract (full mode): flag_low_reads reaches the step-12 command only
+# when it is switched on (flag_bins: true writes 12_flags/, which this run
+# does not have, so the dry run plans that one job and prints its command).
+if [ "$MODE" = "full" ]; then
+    FLAGS_LOG="$SCRIPT_DIR/output/_snake_flags_dryrun.log"
+    : > "$FLAGS_LOG"
+    for _low in true false; do
+        "$PY_ENV_BIN/snakemake" \
+            --configfile "$CONFIG" \
+            --cores 1 --dry-run --printshellcmds \
+            --config $SNAKE_OVERRIDE flag_bins=true flag_low_reads=$_low \
+            > "$FLAGS_LOG.$_low" 2>&1 || {
+                echo "ERROR: dry-run with flag_bins=true failed. Log tail:" >&2
+                tail -40 "$FLAGS_LOG.$_low" >&2
+                exit 2
+            }
+        cat "$FLAGS_LOG.$_low" >> "$FLAGS_LOG"
+    done
+    if [ "$(grep -c 'l3rseq.flag_bins --input .* --low-reads' "$FLAGS_LOG.true")" = "1" ] \
+       && [ "$(grep -c 'l3rseq.flag_bins --input' "$FLAGS_LOG.false")" = "1" ] \
+       && [ "$(grep -c -e '--low-reads' "$FLAGS_LOG.false")" = "0" ]; then
+        echo "  [OK]   flag_low_reads=true adds --low-reads to the step-12 command; false does not."
+    else
+        echo "  [FAIL] flag_low_reads is not handed to the step-12 command as expected (see $FLAGS_LOG)"
+        exit 1
+    fi
+    rm -f "$FLAGS_LOG.true" "$FLAGS_LOG.false"
+fi
+
 # Post-run contract assertion (skip-correct only): the new flag's contract
 # is "steps 8/9/10 are NOT executed". The diff alone could pass even if the
 # flag silently no-op'd and those steps still ran, so check directly.

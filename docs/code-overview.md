@@ -365,13 +365,14 @@ removed: the BAM files, the CSV and the step-11 counts keep every bin.
 |---|---|
 | `copy` | Same 3' end, tail, mismatches and insertions/deletions as another bin of the same sample, where (1) that content is rare (fewer than 0.05 further bins with it expected by chance, judged from the other samples of the barcode) and (2) one bin, the parent, has at least 3 times the reads of all the others together. |
 | `carryover` | Same UMI as a bin with at least 3 times the reads in another sample of the run, and the same 3' end (within 2 nt). |
+| `low_reads` | Only with `--low-reads` (`flag_low_reads: true`): fewer than 1/8 of the reads that are typical for a molecule of its length in its sample. Needs no proof by content. |
 
 | | |
 |---|---|
 | **Input** | `09_correct/{bc}/{s}/{s}_corrected.sam`, `04_umi/{bc}/{s}/umi_ref/umi_ref.fa` (longread-umi method) |
 | **Output** | `12_flags/bin_flags.tsv` (one row per mark, with the parent bin), `bin_flags_summary.tsv` (per sample), `carryover_check.tsv`, `library_check.tsv` |
-| **Command** | `L3Rseq flag-bins --input <run_dir> [--outdir <dir>]`; Snakemake: `flag_bins: true` |
-| **Options** | `--max-expected`, `--min-pool-bins`, `--copy-read-ratio`, `--read-ratio`, `--end-tolerance` |
+| **Command** | `L3Rseq flag-bins --input <run_dir> [--outdir <dir>] [--low-reads]`; Snakemake: `flag_bins: true` (and `flag_low_reads: true`) |
+| **Options** | `--max-expected`, `--min-pool-bins`, `--copy-read-ratio`, `--read-ratio`, `--end-tolerance`, `--low-reads`, `--low-reads-ratio`, `--low-reads-window` |
 
 Limits: copies of the common kinds of molecule (seen in every sample) cannot
 be found; a sample is not tested for copies when the other samples of its
@@ -388,7 +389,26 @@ reads or more and their share of the reads. Median reads per bin that rise
 with the 3' end mean the library preparation favoured long products; a large
 share of the reads in few bins means sequencing spent on few molecules.
 
-`bin_flags.py` holds the two rules (no file access); `flag_bins.py` reads the
+The third mark, `low_reads`, is off by default. The reads per bin depend on
+the length of the molecule, so a bin is compared with the bins nearest to it
+in length in its sample (length of the consensus sequence; at least 61
+bins, all bins at the same distance together). Their typical read number is
+the median of the bins that are not themselves far below it; it is found
+from the read number up to which the bins hold a quarter of the reads, so
+that many bins with few reads do not lower it and one bin with very many
+reads does not raise it. A bin with fewer than 1/8 of the typical number is
+marked. With the option, `bin_flags.tsv` has a further column
+`typical_reads` and `bin_flags_summary.tsv` has `low_reads`,
+`low_reads_also_copy_or_carryover`, `bins_with_any_mark`,
+`typical_reads_most_common_length` and `low_reads_test` behind the columns
+it always had (`bins_marked` stays the number of bins with a copy or
+carry-over mark); without it the tables are as before. The mark assumes that
+molecules of similar length get similar numbers of reads: read the share of
+marked bins that the two other rules prove
+(`low_reads_also_copy_or_carryover`) before using it on a new kind of
+library. Where the typical number is about 16 or below, no bin can be marked.
+
+`bin_flags.py` holds the rules (no file access); `flag_bins.py` reads the
 run folder and writes the tables.
 
 ### `scripts/discover_introns.sh`, `src/l3rseq/discover_introns.py`: `L3Rseq discover-introns`

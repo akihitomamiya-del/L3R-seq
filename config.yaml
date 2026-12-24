@@ -188,6 +188,14 @@ keep_chimeric: false
 # longread-umi method. 12_flags/library_check.tsv also shows how the reads of
 # each library are spread over its molecules. See docs/troubleshooting.md.
 flag_bins: false
+# With flag_bins: a third mark, low_reads, for a bin with fewer than 1/8 of
+# the reads that are typical for a molecule of its length in its sample
+# (`L3Rseq flag-bins --low-reads`). In libraries where molecules get tens to
+# thousands of reads, most such bins are copies that the two other marks
+# cannot prove. A mark only, like the others; bin_flags.tsv and
+# bin_flags_summary.tsv get further columns at the end. Where bins have about
+# 16 reads or fewer, no bin can be marked. See docs/troubleshooting.md.
+flag_low_reads: false
 
 # ---------------------------------------------------------------------------
 # Step 11 — gene counting

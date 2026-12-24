@@ -1,5 +1,8 @@
 """``L3Rseq flag-bins``: mark UMI bins that are copies or carry-over.
 
+With ``--low-reads`` also bins with far fewer reads than is typical for
+their length (see below).
+
 Run after the pipeline (steps 04 and 09 must be there). Reads, for every
 sample of a run folder,
 
@@ -23,6 +26,17 @@ Nothing else is written or changed: BAM, CSV and step-11 counts keep every
 bin. To leave marked bins out of an analysis, join ``bin_flags.tsv`` by
 barcode, sample and read name.
 
+``--low-reads`` (off by default) adds a third mark, ``low_reads``: a bin with
+fewer than 1/8 of the reads that are typical for a molecule of its length in
+its sample. The tables then have further columns, at the end:
+``bin_flags.tsv`` gets ``typical_reads`` (the typical number for the length of
+the bin), ``bin_flags_summary.tsv`` gets ``low_reads``,
+``low_reads_also_copy_or_carryover`` (how many of them the two other rules
+prove), ``bins_with_any_mark``, ``typical_reads_most_common_length`` and
+``low_reads_test``. The columns that were there before keep their meaning
+(``bins_marked`` counts the bins with a copy or carry-over mark). Without the
+option the tables are those of the versions before it existed.
+
 The rules are in :mod:`l3rseq.bin_flags`. Only the standard library is used.
 """
 
@@ -30,6 +44,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import math
 import re
 import sys
 from collections import Counter, defaultdict
@@ -39,14 +54,18 @@ from pathlib import Path
 from l3rseq.bin_flags import (
     COPY_READ_RATIO,
     END_TOLERANCE,
+    LOW_READS_RATIO,
+    LOW_READS_WINDOW,
     MAX_EXPECTED,
     MIN_POOL_BINS,
     READ_RATIO,
     Bin,
     Flag,
+    LowReadsResult,
     carryover_check,
     find_carryover,
     find_copies,
+    find_low_reads,
     find_umi_pairs,
     indel_signature,
     library_check,
@@ -81,6 +100,15 @@ SUMMARY_HEADER = (
     "carryover",
     "bins_marked",
     "copy_test",
+)
+#: Further columns of the two tables with ``--low-reads``.
+FLAGS_HEADER_LOW_READS = ("typical_reads",)
+SUMMARY_HEADER_LOW_READS = (
+    "low_reads",
+    "low_reads_also_copy_or_carryover",
+    "bins_with_any_mark",
+    "typical_reads_most_common_length",
+    "low_reads_test",
 )
 LIBRARY_HEADER = (
     "barcode",
@@ -165,6 +193,7 @@ def parse_sam(
                     tags.get("VR", ""),
                     indel_signature(fields[5], pos),
                 ),
+                length=0 if fields[9] == "*" else len(fields[9]),
             )
         )
     return bins, unnamed
@@ -196,6 +225,75 @@ def flag_rows(flags: Iterable[Flag]) -> list[str]:
     return rows
 
 
+def _typical_text(low: LowReadsResult, b: Bin) -> str:
+    """Typical reads for the length of ``b``; ``""`` if its sample was not tested."""
+    value = low.typical.get((b.barcode, b.sample, b.ref), {}).get(b.length)
+    return "" if value is None else f"{value:g}"
+
+
+def flag_rows_low_reads(flags: Iterable[Flag], low: LowReadsResult) -> list[str]:
+    """Rows of ``bin_flags.tsv`` with ``--low-reads``: all three marks.
+
+    The rows of the two other marks get the typical read number of their bin
+    as a further column; a ``low_reads`` row has no parent bin.
+    """
+    flag_list = list(flags)
+    keyed: list[tuple[tuple[str, str, str, str], str]] = []
+    for f, row in zip(flag_list, flag_rows(flag_list), strict=True):
+        b = f.bin
+        keyed.append(((b.barcode, b.sample, b.read, f.kind), row + "\t" + _typical_text(low, b)))
+    for m in low.marks:
+        b = m.bin
+        row = "\t".join(
+            (b.barcode, b.sample, b.read, str(b.reads), "low_reads", b.ref, str(b.end3))
+            + ("",) * 6
+            + (f"{m.typical:g}",)
+        )
+        keyed.append(((b.barcode, b.sample, b.read, "low_reads"), row))
+    keyed.sort(key=lambda item: item[0])
+    return [row for _, row in keyed]
+
+
+def _summary_low_reads(
+    low: LowReadsResult, bins: Sequence[Bin], key: tuple[str, str], marked_otherwise: set[str]
+) -> tuple[str, str, str, str, str]:
+    """The five further summary columns of one sample (see the module text).
+
+    ``marked_otherwise``: read names of the bins with a copy or carry-over mark.
+    """
+    barcode, sample = key
+    marks = {m.bin.read for m in low.marks if (m.bin.barcode, m.bin.sample) == key}
+    refs = Counter(b.ref for b in bins if b.length > 0)
+    typical = ""
+    if refs:
+        ref = min(refs, key=lambda r: (-refs[r], r))  # the reference with most bins
+        lengths = Counter(b.length for b in bins if b.ref == ref and b.length > 0)
+        common = min(lengths, key=lambda n: (-lengths[n], n))
+        value = low.typical.get((barcode, sample, ref), {}).get(common)
+        typical = "" if value is None else f"{value:g}"
+    tested = sum(1 for bc, smp, _ in low.typical if (bc, smp) == key)
+    skipped = {ref: why for (bc, smp, ref), why in low.not_tested.items() if (bc, smp) == key}
+    if not refs:
+        test = "not possible: no bin with a known length"
+    elif not skipped:
+        test = "done"
+    elif tested:
+        test = (
+            f"done for {tested} of {tested + len(skipped)} references "
+            "(too few bins for the others)"
+        )
+    else:
+        # the reason for the reference with most bins
+        test = "not possible: " + skipped[min(skipped, key=lambda r: (-refs[r], r))]
+    return (
+        str(len(marks)),
+        str(len(marks & marked_otherwise)),
+        str(len(marks | marked_otherwise)),
+        typical,
+        test,
+    )
+
+
 def _write(path: Path, header: Sequence[str], rows: Iterable[str]) -> None:
     with path.open("w") as fh:
         fh.write("\t".join(header) + "\n")
@@ -212,8 +310,15 @@ def flag_run(
     copy_read_ratio: float = COPY_READ_RATIO,
     read_ratio: float = READ_RATIO,
     end_tolerance: int = END_TOLERANCE,
+    low_reads: bool = False,
+    low_reads_ratio: float = LOW_READS_RATIO,
+    low_reads_window: int = LOW_READS_WINDOW,
 ) -> tuple[int, int]:
     """Mark the bins of the run in ``input_dir``; tables go to ``output_dir/12_flags``.
+
+    With ``low_reads`` the third mark is made as well and the two tables of
+    marks get further columns (see the module text); without it they are
+    written as before the mark existed.
 
     Returns ``(copies, carry-over bins)``.
     """
@@ -276,17 +381,29 @@ def flag_run(
     pairs = find_umi_pairs(all_bins, end_tolerance=end_tolerance)
     carryover = find_carryover(pairs, read_ratio=read_ratio)
 
+    low: LowReadsResult | None = None
+    if low_reads:
+        low = find_low_reads(all_bins, ratio=low_reads_ratio, window=low_reads_window)
+
     out = output_dir / "12_flags"
     out.mkdir(parents=True, exist_ok=True)
     flags_all = sorted(
         copies + carryover, key=lambda f: (f.bin.barcode, f.bin.sample, f.bin.read, f.kind)
     )
-    _write(out / "bin_flags.tsv", FLAGS_HEADER, flag_rows(flags_all))
+    if low is None:
+        _write(out / "bin_flags.tsv", FLAGS_HEADER, flag_rows(flags_all))
+    else:
+        _write(
+            out / "bin_flags.tsv",
+            FLAGS_HEADER + FLAGS_HEADER_LOW_READS,
+            flag_rows_low_reads(flags_all, low),
+        )
 
     n_copy: Counter[tuple[str, str]] = Counter((f.bin.barcode, f.bin.sample) for f in copies)
     n_carry: Counter[tuple[str, str]] = Counter(
         (f.bin.barcode, f.bin.sample) for f in carryover
     )
+    # bins with a copy or carry-over mark
     marked: dict[tuple[str, str], set[str]] = defaultdict(set)
     for f in flags_all:
         marked[(f.bin.barcode, f.bin.sample)].add(f.bin.read)
@@ -295,21 +412,24 @@ def flag_run(
         for sample in sorted(by_barcode[barcode]):
             bins = by_barcode[barcode][sample]
             key = (barcode, sample)
-            summary.append(
-                "\t".join(
-                    (
-                        barcode,
-                        sample,
-                        str(len(bins)),
-                        str(sum(1 for b in bins if b.umi)),
-                        str(n_copy[key]),
-                        str(n_carry[key]),
-                        str(len(marked[key])),
-                        "not possible: " + not_tested[key] if key in not_tested else "done",
-                    )
-                )
+            row: tuple[str, ...] = (
+                barcode,
+                sample,
+                str(len(bins)),
+                str(sum(1 for b in bins if b.umi)),
+                str(n_copy[key]),
+                str(n_carry[key]),
+                str(len(marked[key])),
+                "not possible: " + not_tested[key] if key in not_tested else "done",
             )
-    _write(out / "bin_flags_summary.tsv", SUMMARY_HEADER, summary)
+            if low is not None:
+                row += _summary_low_reads(low, bins, key, marked[key])
+            summary.append("\t".join(row))
+    _write(
+        out / "bin_flags_summary.tsv",
+        SUMMARY_HEADER if low is None else SUMMARY_HEADER + SUMMARY_HEADER_LOW_READS,
+        summary,
+    )
     _write(
         out / "carryover_check.tsv",
         CHECK_HEADER,
@@ -356,6 +476,26 @@ def flag_run(
             "bin_flags_summary.tsv gives the reason)",
             len(not_tested),
         )
+    if low is not None:
+        also = sum(
+            1 for m in low.marks if m.bin.read in marked[(m.bin.barcode, m.bin.sample)]
+        )
+        _LOG.info(
+            "    %d bins marked low_reads (fewer than 1/%g of the reads typical for their "
+            "length); %d of them are also marked as copy or carry-over",
+            len(low.marks),
+            low_reads_ratio,
+            also,
+        )
+        untested = {(bc, smp) for bc, smp, _ in low.not_tested} - {
+            (bc, smp) for bc, smp, _ in low.typical
+        }
+        if untested:
+            _LOG.info(
+                "    low_reads test not possible for %d sample(s) (column low_reads_test "
+                "of bin_flags_summary.tsv gives the reason)",
+                len(untested),
+            )
     _LOG.info("    Tables in %s", out)
     return len(copies), len(carryover)
 
@@ -400,11 +540,31 @@ def _build_parser() -> argparse.ArgumentParser:
         "--end-tolerance", type=int, default=END_TOLERANCE,
         help=f"Carry-over: largest difference of the 3' ends (default: {END_TOLERANCE})",
     )
+    parser.add_argument(
+        "--low-reads", action="store_true",
+        help="Also mark bins with far fewer reads than is typical for their length "
+        "in their sample (mark low_reads; the tables get further columns)",
+    )
+    parser.add_argument(
+        "--low-reads-ratio", type=float, default=LOW_READS_RATIO,
+        help="Low reads: mark a bin with fewer than 1/RATIO of the typical reads "
+        f"(default: {LOW_READS_RATIO:g})",
+    )
+    parser.add_argument(
+        "--low-reads-window", type=int, default=LOW_READS_WINDOW,
+        help="Low reads: the typical read number for a length comes from at least "
+        f"this many bins, the nearest in length (default: {LOW_READS_WINDOW})",
+    )
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    args = _build_parser().parse_args(argv)
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    if not (math.isfinite(args.low_reads_ratio) and args.low_reads_ratio > 1):
+        parser.error("--low-reads-ratio must be a number above 1")
+    if args.low_reads_window < 2:
+        parser.error("--low-reads-window must be 2 or more")
     logging.basicConfig(level=logging.INFO, format="[%(name)s] %(message)s")
     _LOG.info("[flag-bins] Copies and carry-over among the UMI bins of %s", args.input)
     try:
@@ -416,6 +576,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             copy_read_ratio=args.copy_read_ratio,
             read_ratio=args.read_ratio,
             end_tolerance=args.end_tolerance,
+            low_reads=args.low_reads,
+            low_reads_ratio=args.low_reads_ratio,
+            low_reads_window=args.low_reads_window,
         )
     except FlagBinsError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)

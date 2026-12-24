@@ -504,6 +504,53 @@ sample (for example the mature, fully edited form) cannot be told from
 separate molecules and are not marked, and only exact copies are found (a
 copy whose consensus differs by one base is not).
 
+**Copies that cannot be proven: the mark `low_reads`** (optional):
+
+```bash
+L3Rseq flag-bins --input <run_dir> --low-reads     # or flag_bins: true with flag_low_reads: true
+```
+
+A copy has far fewer reads than a molecule of its kind. The mark `low_reads`
+is given to a bin with fewer than 1/8 of the reads that are typical for a
+molecule of its length in its sample, whatever its content. The typical
+number is taken per length, because the reads per bin can depend strongly on
+the length of the molecule (in the PacBio libraries the rule was made on
+they double about every 150 bases). For each length it is the median reads
+of the bins nearest in length (at least 61), leaving out the bins that are
+themselves far below it; length is the length of the consensus sequence, so
+the rule is the same for every gene.
+
+How to read it:
+
+- `bin_flags_summary.tsv` gets five columns per sample, behind the ones it
+  always had (which keep their meaning: `bins_marked` counts bins with a
+  copy or carry-over mark): `low_reads`; `low_reads_also_copy_or_carryover`
+  (how many of them the two other rules prove); `bins_with_any_mark`;
+  `typical_reads_most_common_length`; and `low_reads_test` (a sample with
+  fewer than 61 bins is not tested).
+- Where the typical number is about 16 or below, no bin can be marked (the
+  fewest reads a bin has are 2 or 3). The mark is for libraries in which
+  molecules get tens to thousands of reads.
+- It is not a proof. It assumes that molecules of similar length get similar
+  numbers of reads. A sample with hardly any molecule of its own, whose bins
+  are nearly all carried over, has no molecules to compare with and gets no
+  such mark.
+
+Checked on five genes of a PacBio run with 4sU label, where a labelled
+molecule can be recognised by its conversions (a bin counts as a copy when a
+bin with at least 3 times the reads has the same 3' end and the same
+conversions):
+
+| | *ccmB* | *ccmC* | *nad6* | *cob* | *nad3-rps12* |
+|---|---|---|---|---|---|
+| typical reads at the most common length (median of the samples) | 171 | 31 | 13 | 1,835 | 132 |
+| bins marked `low_reads` | 18,548 (25%) | 13,880 (7%) | 6,126 (1%) | 159,887 (69%) | 9,966 (10%) |
+| ... also marked copy or carry-over | 57% | 67% | 45% | 48% | 37% |
+| marked bins that can be tested | 1,152 | 829 | 234 | 6,311 | 374 |
+| ... are copies of a larger bin | 82% | 86% | 68% | 83% | 61% |
+| ... copies that the two other marks miss | 249 | 133 | 8 | 2,406 | 95 |
+| unmarked bins that can be tested: copies | 2.2% | 2.8% | 1.4% | 7.4% | 0.4% |
+
 ---
 
 ## Reads assigned to the wrong RPI of a close pair

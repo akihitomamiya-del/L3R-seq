@@ -18,7 +18,7 @@
 #                           splice=4, blast=5, viewer=6, plots=7, counting=8,
 #                           shell=9, dispatcher=dispatcher
 #
-# Timing reference (measured at 199 checks; 259 now, all steps 01-10):
+# Timing reference (measured at 199 checks; 283 now, all steps 01-10):
 #
 #   Codespaces 4-core (AMD EPYC 7763, 4 vCPU / 32 GB RAM):
 #     Full run:  ~90s
@@ -1446,6 +1446,39 @@ check_exact "flag-bins: samples / samples whose bins all have a UMI sequence" \
 check_exact "flag-bins: marks in the fixture / run folder left as it was" \
     "$(( $(wc -l < "$_fb/12_flags/bin_flags.tsv" 2>/dev/null || echo 0) - 1 )) $([ -e "$OUT/12_flags" ] && echo changed || echo untouched)" \
     "0 untouched"
+
+# The optional third mark, low_reads (--low-reads): a bin with fewer than 1/8
+# of the reads that are typical for a molecule of its length in its sample.
+# The bins of the fixture have about 7 reads and at least 3, so at 1/8 no bin
+# can be marked; at 1/2 the bins of 3 reads are marked where 7 or more reads
+# are typical. With the option the two tables of marks get further columns
+# at the end; without it they have the columns they always had. The rule
+# itself is tested in tests/python/test_bin_flags.py.
+_fbl="$OUTPUT_DIR/pipeline_CT_flags_low"
+rm -rf "$_fbl"
+_fbl_rc=0
+"$PIPELINE_DIR/L3Rseq" flag-bins --input "$OUT" --outdir "$_fbl/eighth" --low-reads > "$OUTPUT_DIR/test2_flag_bins_low.log" 2>&1 || _fbl_rc=$?
+"$PIPELINE_DIR/L3Rseq" flag-bins --input "$OUT" --outdir "$_fbl/half" --low-reads --low-reads-ratio 2 >> "$OUTPUT_DIR/test2_flag_bins_low.log" 2>&1 || _fbl_rc=$?
+_fbl_last() { awk -F'\t' 'NR == 1 { print $NF }' "$1" 2>/dev/null; }
+check_exact "flag-bins --low-reads: exit status / last column of the two tables without and with the option" \
+    "$_fbl_rc $(_fbl_last "$_fb/12_flags/bin_flags.tsv") $(_fbl_last "$_fb/12_flags/bin_flags_summary.tsv") $(_fbl_last "$_fbl/eighth/12_flags/bin_flags.tsv") $(_fbl_last "$_fbl/eighth/12_flags/bin_flags_summary.tsv")" \
+    "0 expected_by_chance copy_test typical_reads low_reads_test"
+# columns of the summary: 7 bins_marked (copy or carry-over, as without the
+# option), 9 low_reads, 11 bins_with_any_mark, 13 low_reads_test
+check_exact "flag-bins --low-reads: marked bins per sample at 1/8 / at 1/2 / samples tested" \
+    "$(awk -F'\t' 'NR > 1 { printf "%s ", $9 }' "$_fbl/eighth/12_flags/bin_flags_summary.tsv" 2>/dev/null)/ $(awk -F'\t' 'NR > 1 { printf "%s ", $9 }' "$_fbl/half/12_flags/bin_flags_summary.tsv" 2>/dev/null)/ $(awk -F'\t' 'NR > 1 && $13 == "done"' "$_fbl/half/12_flags/bin_flags_summary.tsv" 2>/dev/null | wc -l | tr -d ' ')" \
+    "0 0 0 0 / 3 5 6 4 / 4"
+if [ -s "$_fbl/half/12_flags/bin_flags_summary.tsv" ] \
+   && cmp -s <(cut -f1-8 "$_fbl/half/12_flags/bin_flags_summary.tsv") "$_fb/12_flags/bin_flags_summary.tsv" \
+   && [ "$(awk -F'\t' 'NR > 1 { printf "%s ", $11 }' "$_fbl/half/12_flags/bin_flags_summary.tsv")" = "3 5 6 4 " ]; then
+    pass "flag-bins --low-reads: the first eight summary columns are those written without the option; bins with any mark 3 5 6 4"
+else
+    fail "flag-bins --low-reads: a summary column that existed before changed, or bins_with_any_mark is wrong (see $_fbl/half/12_flags/bin_flags_summary.tsv)"
+fi
+# a low_reads row: mark in column 5, no parent bin (columns 8 to 13 empty), the typical reads in column 14
+check_exact "flag-bins --low-reads: rows of the table at 1/2 / rows of bins with 3 reads, no parent and a typical number of 7 or more" \
+    "$(( $(wc -l < "$_fbl/half/12_flags/bin_flags.tsv" 2>/dev/null || echo 0) - 1 )) $(awk -F'\t' 'NR > 1 && $5 == "low_reads" && $4 == 3 && $8 $9 $10 $11 $12 $13 == "" && $14 >= 7' "$_fbl/half/12_flags/bin_flags.tsv" 2>/dev/null | wc -l | tr -d ' ')" \
+    "18 18"
 echo "  ⏱ Test 2: $(( SECONDS - T_START ))s"
 echo ""
 fi  # should_run 2

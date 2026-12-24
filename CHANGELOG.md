@@ -54,6 +54,32 @@ All notable changes are documented here.
   `umi_join_ratio: 0` into the config of a run that must stay as it was
   made. See `docs/troubleshooting.md`.
 
+### Added
+- **`L3Rseq flag-bins --low-reads`: a third mark, `low_reads`** (Snakemake:
+  `flag_low_reads: true` together with `flag_bins: true`; off by default). A
+  bin with fewer than 1/8 of the reads that are typical for a molecule of
+  its length in its sample is marked; nothing is removed. In libraries where
+  molecules get tens to thousands of reads, most such bins are copies that
+  the marks `copy` and `carryover` cannot prove (the consensus of two or
+  three reads differs by a base, or the content is too common to test). The
+  typical number is taken per length, from the bins nearest in length in the
+  sample (at least 61), as the median of the bins that are not themselves
+  far below it; length is the length of the consensus sequence, so the rule
+  is the same for every gene. It does not depend on the order of the bins.
+  Where the typical number is about 16 or below, no bin can be marked.
+  With the option `bin_flags.tsv` gets the column `typical_reads` and
+  `bin_flags_summary.tsv` gets `low_reads`,
+  `low_reads_also_copy_or_carryover`, `bins_with_any_mark`,
+  `typical_reads_most_common_length` and `low_reads_test` behind the columns
+  it had, which keep their meaning; without it all four tables of step 12
+  are as before.
+  Checked on five genes of a PacBio run with 4sU label (a labelled molecule
+  is recognised by its conversions): 61 to 86% of the marked bins that can
+  be tested are copies of a larger bin, against 0.4 to 7% of the unmarked
+  ones; 8 to 2,406 of these copies per gene are missed by the two other
+  marks. The mark is given to 1% (*nad6*, about 13 reads per molecule) to 69%
+  (*cob*, about 1,800) of the bins. See `docs/troubleshooting.md`.
+
 ### Changed
 - **Step 05: the default minimap2 setting is `lr:hq -f 50`**
   (`consensus_preset`; was `lr:hq`). A UMI bin with hundreds or thousands of

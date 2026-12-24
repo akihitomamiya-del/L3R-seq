@@ -2,6 +2,8 @@
 
 ``TestCopies`` / ``TestCarryover`` test the rules on hand-made bins;
 ``TestRunFolder`` runs the step on a small run folder written to disk.
+``TestTypicalReads`` / ``TestLowReads`` / ``TestLowReadsRunFolder`` do the
+same for the optional third mark (``--low-reads``).
 """
 
 from __future__ import annotations
@@ -15,9 +17,11 @@ from l3rseq.bin_flags import (
     carryover_check,
     find_carryover,
     find_copies,
+    find_low_reads,
     find_umi_pairs,
     indel_signature,
     library_check,
+    typical_reads,
 )
 from l3rseq.flag_bins import FlagBinsError, flag_run, main, parse_sam, parse_umi_fasta
 
@@ -309,12 +313,12 @@ class TestCarryover:
 
 
 def _sam_line(number: int, reads: int, end3: int, variants: str = "", cigar: str | None = None,
-              flag: int = 0, tail: int = 0) -> str:
+              flag: int = 0, tail: int = 0, seq: str = "ACGT") -> str:
     cigar = cigar or f"{end3 - 48}M"
     return "\t".join(
         (
             f"umi{number}bins;ubs={reads}", str(flag), REF, "49", "60", cigar, "*", "0", "0",
-            "ACGT", "*", f"3E:i:{end3}", f"RC:i:{tail}", "RS:Z:", "TL:i:0",
+            seq, "*", f"3E:i:{end3}", f"RC:i:{tail}", "RS:Z:", "TL:i:0",
             f"DS:i:{end3 * 10000 + tail}", "EC:i:0", "NC:i:0", f"mL:i:{end3 - 48}",
             f"VR:Z:{variants}",
         )
@@ -526,3 +530,274 @@ def test_library_table_is_written(tmp_path: Path) -> None:
     assert everything["bins"] == "1807"
     assert everything["bins_100_reads_or_more"] == "2"
     assert {r["end3_from_most_common"] for r in table} >= {"-99 to +0", "+301 to +400"}
+
+
+# ---------------------------------------------------------------------------
+# low reads (the optional third mark)
+# ---------------------------------------------------------------------------
+
+
+class TestTypicalReads:
+    def test_a_length_that_many_bins_share_uses_its_own_bins(self) -> None:
+        bins = [(500, 40)] * 100 + [(900, 400)] * 100
+        assert typical_reads(bins) == {500: 40.0, 900: 400.0}
+
+    def test_many_bins_with_few_reads_do_not_lower_it(self) -> None:
+        # 10 molecules with 1,000 reads and 300 bins of 3 reads: the small
+        # bins are 30 times as many but hold 8% of the reads
+        bins = [(500, 1000)] * 10 + [(500, 3)] * 300
+        assert typical_reads(bins) == {500: 1000.0}
+
+    def test_one_bin_with_very_many_reads_does_not_raise_it(self) -> None:
+        bins = [(500, 100)] * 80 + [(500, 8000)]
+        assert typical_reads(bins) == {500: 100.0}
+
+    def test_it_is_the_median_of_the_bins_the_mark_leaves_alone(self) -> None:
+        # the median of all 70 bins is 80; without the ten bins of 5 reads
+        # (fewer than 80 / 8) it is 90, and no further bin falls below 90 / 8
+        bins = [(500, 80)] * 30 + [(500, 100)] * 30 + [(500, 5)] * 10
+        assert typical_reads(bins) == {500: 90.0}
+
+    def test_order_of_the_bins_does_not_matter(self) -> None:
+        bins = (
+            [(500, 300 - i) for i in range(200)]
+            + [(500, 2)] * 150
+            + [(650 + i % 7, 20 + i) for i in range(90)]
+        )
+        expected = typical_reads(bins)
+        assert typical_reads(bins[::-1]) == expected
+        assert typical_reads(sorted(bins, key=lambda b: (b[1], -b[0]))) == expected
+
+    def test_a_rare_length_takes_the_nearest_bins_same_distance_together(self) -> None:
+        # 700 is 190 from 510 and 200 from both 500 and 900: after 510 the
+        # window is too small, so 500 and 900 come in together
+        bins = [(500, 50)] * 70 + [(510, 60)] * 3 + [(700, 100)] * 2 + [(900, 400)] * 70
+        typical = typical_reads(bins)
+        assert typical[500] == 50.0
+        assert typical[900] == 400.0
+        assert typical[510] == 50.0  # its own 3 bins and the 70 at 500
+        assert typical[700] == 60.0  # median of all 145 bins
+
+    def test_window_size(self) -> None:
+        bins = [(500, 50)] * 10 + [(600, 500)] * 10
+        assert typical_reads(bins, window=10) == {500: 50.0, 600: 500.0}
+        # with a window of 20 both lengths are taken together: the start
+        # value is 500, the bins of 50 reads stay in (50 >= 500 / 16), the
+        # median of the 20 bins is 275; the bins of 50 stay in again
+        assert typical_reads(bins, window=20) == {500: 275.0, 600: 275.0}
+
+
+def _sized(sample: str, number: int, reads: int, length: int, *, ref: str = REF) -> Bin:
+    return Bin(
+        barcode="barcode01",
+        sample=sample,
+        read=f"umi{number}bins;ubs={reads}",
+        reads=reads,
+        umi="",
+        ref=ref,
+        end3=MATURE,
+        tail=0,
+        signature=(ref, MATURE, 0, "", ()),
+        length=length,
+    )
+
+
+class TestLowReads:
+    def test_fewer_than_an_eighth_is_marked(self) -> None:
+        bins = [_sized("s1", i, 80, 600) for i in range(100)]
+        bins += [_sized("s1", 200, 9, 600), _sized("s1", 201, 10, 600), _sized("s1", 202, 2, 600)]
+        result = find_low_reads(bins)
+        assert [(m.bin.read, m.typical) for m in result.marks] == [
+            ("umi200bins;ubs=9", 80.0),
+            ("umi202bins;ubs=2", 80.0),
+        ]
+        assert result.not_tested == {}
+        assert result.typical == {("barcode01", "s1", REF): {600: 80.0}}
+
+    def test_thinly_read_library_gets_no_mark(self) -> None:
+        # typical 13 reads: 13 / 8 is below 2, the fewest reads a bin has
+        bins = [_sized("s1", i, 13, 600) for i in range(300)]
+        bins += [_sized("s1", 1000 + i, 2, 600) for i in range(40)]
+        assert find_low_reads(bins).marks == []
+
+    def test_the_typical_number_follows_the_length(self) -> None:
+        bins = [_sized("s1", i, 10, 300) for i in range(80)]
+        bins += [_sized("s1", 100 + i, 400, 900) for i in range(80)]
+        bins += [_sized("s1", 300, 5, 300), _sized("s1", 301, 20, 900)]
+        marked = {m.bin.read for m in find_low_reads(bins).marks}
+        # 5 reads are usual for a short molecule here; 20 are far too few for a long one
+        assert marked == {"umi301bins;ubs=20"}
+
+    def test_samples_and_references_are_judged_apart(self) -> None:
+        deep = [_sized("deep", i, 400, 600) for i in range(70)] + [_sized("deep", 99, 20, 600)]
+        thin = [_sized("thin", i, 30, 600) for i in range(70)] + [_sized("thin", 99, 20, 600)]
+        other = [_sized("deep", 500 + i, 30, 600, ref="other") for i in range(70)]
+        other.append(_sized("deep", 599, 20, 600, ref="other"))
+        result = find_low_reads(deep + thin + other)
+        assert [(m.bin.sample, m.bin.ref, m.bin.read) for m in result.marks] == [
+            ("deep", REF, "umi99bins;ubs=20")
+        ]
+
+    def test_sample_with_few_bins_is_not_tested(self) -> None:
+        bins = [_sized("s1", i, 400, 600) for i in range(59)] + [_sized("s1", 99, 2, 600)]
+        result = find_low_reads(bins)
+        assert result.marks == []
+        assert result.not_tested == {("barcode01", "s1", REF): "60 bins (needed: 61)"}
+        assert len(find_low_reads(bins, window=60).marks) == 1
+
+    def test_bins_without_a_length_are_left_out(self) -> None:
+        bins = [_sized("s1", i, 80, 600) for i in range(100)]
+        bins.append(_sized("s1", 200, 2, 0))
+        assert find_low_reads(bins).marks == []
+
+    def test_other_ratio(self) -> None:
+        bins = [_sized("s1", i, 80, 600) for i in range(100)]
+        bins += [_sized("s1", 200, 15, 600), _sized("s1", 201, 25, 600)]
+        assert len(find_low_reads(bins).marks) == 0  # 15 * 8 = 120 >= 80
+        assert [m.bin.reads for m in find_low_reads(bins, ratio=4).marks] == [15]
+
+    def test_ratio_and_window_must_make_sense(self) -> None:
+        bins = [(500, 40)] * 100
+        for ratio in (1.0, 0.5, float("nan"), float("inf")):
+            with pytest.raises(ValueError, match="ratio"):
+                typical_reads(bins, ratio=ratio)
+        with pytest.raises(ValueError, match="window"):
+            typical_reads(bins, window=0)
+
+
+def _low_reads_folder(tmp_path: Path) -> Path:
+    """The run folder of ``_run_folder`` with sequence lengths.
+
+    600 common molecules of 652 bases with 40 reads each per sample; sample 1
+    also has the molecule with 300 reads and its two copies (1,052 bases), a
+    molecule with 500 reads (1,252 bases) and a bin of 3 reads of the common
+    length. A sample of another barcode has 60 bins: too few for the test.
+    """
+    run = tmp_path / "run"
+    common = [_sam_line(1000 + i, 40, MATURE, seq="A" * 652) for i in range(600)]
+    long_ = "A" * 1052
+    s1 = [
+        _sam_line(1, 300, 1100, "55TC;", seq=long_),
+        _sam_line(2, 4, 1100, "55TC;", seq=long_),
+        _sam_line(3, 2, 1100, "55TC;", seq=long_),
+        _sam_line(4, 500, 1300, seq="A" * 1252),
+        _sam_line(9, 3, MATURE, "60TC;", seq="A" * 652),
+    ]
+    s2 = [_sam_line(7, 3, 1301, seq="A" * 1253), _sam_line(8, 4, 950, seq="*")]
+    _write_sample(run, "barcode01", "barcode01_RPI_1", common + s1, {4: UMI_A, 1: UMI_B})
+    _write_sample(run, "barcode01", "barcode01_RPI_2", common + s2, {7: UMI_A, 8: UMI_C})
+    _write_sample(run, "barcode01", "barcode01_RPI_3", common, {})
+    _write_sample(run, "barcode02", "barcode02_RPI_1", common[:60], {})
+    return run
+
+
+class TestLowReadsRunFolder:
+    def test_length_is_read_from_the_sequence(self) -> None:
+        lines = [_sam_line(1, 300, 1100, seq="A" * 1052), _sam_line(2, 4, 1100, seq="*")]
+        bins, _ = parse_sam(lines, "barcode01", "barcode01_RPI_1", {})
+        assert [b.length for b in bins] == [1052, 0]
+
+    def test_without_the_option_the_tables_are_as_before(self, tmp_path: Path) -> None:
+        run = _low_reads_folder(tmp_path)
+        assert flag_run(input_dir=run, output_dir=run) == (2, 1)
+        flags = (run / "12_flags" / "bin_flags.tsv").read_text().splitlines()
+        assert flags[0].split("\t")[-1] == "expected_by_chance"
+        assert len(flags) == 4
+        summary = (run / "12_flags" / "bin_flags_summary.tsv").read_text().splitlines()
+        assert summary[0].split("\t")[-1] == "copy_test"
+
+    def test_tables_with_the_option(self, tmp_path: Path) -> None:
+        run = _low_reads_folder(tmp_path)
+        plain = tmp_path / "plain"
+        flag_run(input_dir=run, output_dir=plain)
+        assert flag_run(input_dir=run, output_dir=run, low_reads=True) == (2, 1)
+        flags = _table(run / "12_flags" / "bin_flags.tsv")
+        got = {(r["sample"], r["read"], r["flag"]): r for r in flags}
+        # the bin of 3 reads among molecules of 40 reads; the two copies and
+        # the carried-over bin are also far below the molecules of their
+        # length (nearest in length: 300 and 500 reads, then the 600 of 40)
+        assert set(got) == {
+            ("barcode01_RPI_1", "umi2bins;ubs=4", "copy"),
+            ("barcode01_RPI_1", "umi2bins;ubs=4", "low_reads"),
+            ("barcode01_RPI_1", "umi3bins;ubs=2", "copy"),
+            ("barcode01_RPI_1", "umi3bins;ubs=2", "low_reads"),
+            ("barcode01_RPI_1", "umi9bins;ubs=3", "low_reads"),
+            ("barcode01_RPI_2", "umi7bins;ubs=3", "carryover"),
+            ("barcode01_RPI_2", "umi7bins;ubs=3", "low_reads"),
+        }
+        low = got[("barcode01_RPI_1", "umi9bins;ubs=3", "low_reads")]
+        assert low["typical_reads"] == "40"
+        assert (low["parent_sample"], low["parent_read"], low["expected_by_chance"]) == ("", "", "")
+        assert (low["reads"], low["reference"], low["end3"]) == ("3", REF, str(MATURE))
+        # the rows of the two other marks are the rows written without the
+        # option, with the typical number of their bin behind them
+        old_rows = (plain / "12_flags" / "bin_flags.tsv").read_text().splitlines()[1:]
+        new_rows = (run / "12_flags" / "bin_flags.tsv").read_text().splitlines()[1:]
+        kept = [r.rsplit("\t", 1)[0] for r in new_rows if "\tlow_reads\t" not in r]
+        assert kept == old_rows
+        assert got[("barcode01_RPI_1", "umi2bins;ubs=4", "copy")]["typical_reads"] == "40"
+
+        summary = {r["sample"]: r for r in _table(run / "12_flags" / "bin_flags_summary.tsv")}
+        s1 = summary["barcode01_RPI_1"]
+        # the columns that were there before the option keep their values:
+        # bins_marked counts the bins with a copy or carry-over mark
+        old_summary = _table(plain / "12_flags" / "bin_flags_summary.tsv")
+        for old in old_summary:
+            new = summary[old["sample"]]
+            assert {k: new[k] for k in old} == old
+        assert (s1["copy"], s1["carryover"], s1["bins_marked"]) == ("2", "0", "2")
+        assert (s1["low_reads"], s1["low_reads_also_copy_or_carryover"]) == ("3", "2")
+        assert s1["bins_with_any_mark"] == "3"
+        assert (s1["typical_reads_most_common_length"], s1["low_reads_test"]) == ("40", "done")
+        s2 = summary["barcode01_RPI_2"]
+        assert (s2["low_reads"], s2["low_reads_also_copy_or_carryover"]) == ("1", "1")
+        assert (s2["bins_marked"], s2["bins_with_any_mark"]) == ("1", "1")
+        s3 = summary["barcode02_RPI_1"]
+        assert (s3["low_reads"], s3["typical_reads_most_common_length"]) == ("0", "")
+        assert s3["low_reads_test"] == "not possible: 60 bins (needed: 61)"
+        # the two other tables do not change
+        for name in ("carryover_check.tsv", "library_check.tsv"):
+            with_option = (run / "12_flags" / name).read_bytes()
+            assert with_option == (plain / "12_flags" / name).read_bytes()
+
+    def test_sample_without_sequences_is_not_tested(self, tmp_path: Path) -> None:
+        run = tmp_path / "run"
+        lines = [_sam_line(i, 40, MATURE, seq="*") for i in range(1, 81)]
+        _write_sample(run, "barcode01", "barcode01_RPI_1", lines, {})
+        flag_run(input_dir=run, output_dir=run, low_reads=True)
+        summary = _table(run / "12_flags" / "bin_flags_summary.tsv")
+        assert summary[0]["low_reads"] == "0"
+        assert summary[0]["typical_reads_most_common_length"] == ""
+        assert summary[0]["low_reads_test"] == "not possible: no bin with a known length"
+
+    def test_sample_with_a_second_small_reference(self, tmp_path: Path) -> None:
+        # 80 bins on the gene, 5 on another reference: the gene is tested,
+        # and the status says that one of the two references was not
+        run = tmp_path / "run"
+        lines = [_sam_line(i, 40, MATURE, seq="A" * 652) for i in range(1, 81)]
+        lines.append(_sam_line(100, 3, MATURE, seq="A" * 652))
+        lines += [
+            _sam_line(200 + i, 40, MATURE, seq="A" * 300).replace(f"\t{REF}\t", "\tother\t")
+            for i in range(5)
+        ]
+        _write_sample(run, "barcode01", "barcode01_RPI_1", lines, {})
+        flag_run(input_dir=run, output_dir=run, low_reads=True)
+        summary = _table(run / "12_flags" / "bin_flags_summary.tsv")[0]
+        assert (summary["low_reads"], summary["typical_reads_most_common_length"]) == ("1", "40")
+        assert summary["low_reads_test"] == (
+            "done for 1 of 2 references (too few bins for the others)"
+        )
+
+    def test_command_line(self, tmp_path: Path) -> None:
+        run = _low_reads_folder(tmp_path)
+        assert main(["--input", str(run), "--low-reads", "--low-reads-ratio", "20"]) == 0
+        flags = _table(run / "12_flags" / "bin_flags.tsv")
+        # 40 / 20 = 2: the bin of 3 reads is no longer below it
+        assert ("barcode01_RPI_1", "umi9bins;ubs=3") not in {
+            (r["sample"], r["read"]) for r in flags if r["flag"] == "low_reads"
+        }
+        for bad in ("1", "0.5", "nan", "inf"):
+            with pytest.raises(SystemExit):
+                main(["--input", str(run), "--low-reads", "--low-reads-ratio", bad])
+        with pytest.raises(SystemExit):
+            main(["--input", str(run), "--low-reads", "--low-reads-window", "1"])

@@ -389,6 +389,17 @@ address the issue.
   AND the parent has >= 3x the reads of all the others together (without the
   second condition, samples of another genotype in the same barcode get
   thousands of false marks). Check `carryover_check.tsv` on new library types.
+- **Copies that cannot be proven: `flag-bins --low-reads`** (or
+  `flag_low_reads: true` with `flag_bins: true`; off by default; mark
+  `low_reads`, nothing removed). A bin with < 1/8 of the reads typical for
+  a molecule of its length in its sample (length = consensus length, so the
+  same rule for every gene; typical = median of the unmarked bins nearest in
+  length, at least 61; independent of the order of the bins). Five genes of
+  a 4sU PacBio run: 61-86% of the testable marked bins are copies, 0.4-7% of
+  the unmarked ones. Cannot act where bins have about 16 reads or fewer
+  (*nad6*: 1% marked; *cob*: 69%). Read `low_reads_also_copy_or_carryover`
+  in `bin_flags_summary.tsv` on a new kind of library. The rule is
+  `typical_reads()` in `bin_flags.py`.
 - **RPI-filter rerun**: `rm -rf` previous OUTDIR before rerunning
   `examples/run_pipeline_with_rpi_filter.sh` — leftover `03_demux_all/`
   breaks RPI filtering on the second pass.
@@ -584,9 +595,9 @@ clustering, custom SAM-tag IGV visualization, BLAST for sequence ID.
 ## Running tests
 
 ```bash
-bash tests/run_tests.sh                    # Full suite (259 checks, ~85s)
+bash tests/run_tests.sh                    # Full suite (283 checks, ~95s)
 bash tests/run_tests.sh --skip-preprocess  # Steps 04-10 only (~30s)
-bash tests/run_tests.sh --quick            # Smoke test (~60s, 178 checks, CI)
+bash tests/run_tests.sh --quick            # Smoke test (~75s, 202 checks, CI)
 bash tests/run_tests.sh --no-viewer        # Skip viewer auto-start
 bash tests/test_shell_functions.sh         # CIGAR/splice/BLAST helpers
 bash tests/test_docker_image.sh            # Host only — NOT inside container
