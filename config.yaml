@@ -85,7 +85,20 @@ umi_probe:           ""    # probe FASTA (required iff umi_method == umic-seq)
 # Step 05 — consensus calling
 # ---------------------------------------------------------------------------
 consensus_rounds: 4
-consensus_preset: "lr:hq"
+# What minimap2 gets after "-x" when the reads of a bin are mapped onto the
+# bin's seed sequence: the preset, optionally followed by further minimap2
+# options (the words are passed on as written).
+# "-f 50": seeds that occur more than 50 times in the seed sequence are not
+# used. That only concerns a single-base run of about 69 bases or more, in
+# practice a long poly(A) tail. Without it minimap2 pairs every position of
+# such a run with every other; a bin of hundreds of reads with a tail of
+# 300-450 A's then takes minutes to hours, on one core. Bins without such a
+# run are processed exactly as with "lr:hq" alone (the preset's own limit is
+# 50 as well), and in the runs checked the consensus of the bins with such a
+# run was the same too (docs/troubleshooting.md). A bin that gives no
+# consensus with the options is polished again with the preset alone, so
+# the options cannot cost a molecule. The default until v1.2.9 was "lr:hq".
+consensus_preset: "lr:hq -f 50"
 # Extra arguments for racon in every polishing round, e.g. "--no-trimming".
 # "" = racon defaults. By default racon trims consensus ends with low read
 # support; because read-to-seed overlaps start at the first shared minimizer,

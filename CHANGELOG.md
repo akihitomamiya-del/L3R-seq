@@ -4,6 +4,31 @@ All notable changes are documented here.
 
 ## [Unreleased]
 
+### Changed
+- **Step 05: the default minimap2 setting is `lr:hq -f 50`**
+  (`consensus_preset`; was `lr:hq`). A UMI bin with hundreds or thousands of
+  reads of a molecule with a poly(A) tail of several hundred bases kept one
+  core busy for minutes to hours, in every polishing round, while the other
+  cores of the job waited: in a single-base run every position is the same
+  seed, and minimap2 paired every position of the tail in a read with every
+  position of the tail in the seed sequence. `-f 50` leaves out seeds that
+  occur more than 50 times in the seed sequence (a single-base run of 69
+  bases or more). Measured on three bins of a PacBio run, one core: 701 reads
+  with a tail of 636 A's 584 s -> 2.1 s; 416 reads with 332 A's 292 s ->
+  0.6 s; 1,731 reads with 221 A's 21 s -> 5 s; the same consensus each time.
+  Seed sequences without such a run are processed exactly as before (50 is
+  the lower limit of the preset as well). Checked on whole runs: all 203,480
+  consensus sequences of two genes of a PacBio HiFi run are the same (330 of
+  them with such a run); of 196,028 Nanopore consensus sequences of two runs
+  one differs, in the length of its tail (70 instead of 78 A's; its four
+  reads show 42 to 78). The preset string may hold further minimap2 options;
+  step 05 prints the setting it uses. A bin that gives no consensus with
+  such options is polished again with the preset alone, so they cannot cost
+  a molecule (needed in made-up bins of 4 reads with 6% errors, where the
+  few error-free seeds outside the tail do not place the reads; in none of
+  the real bins). A config file written for an earlier version keeps its own
+  `consensus_preset` line: add ` -f 50` there. See `docs/troubleshooting.md`.
+
 ## [1.2.9] - 2026-12-09
 
 ### Fixed

@@ -167,6 +167,72 @@ The consensus body is unchanged; only the trimmed ends are kept.
 
 ---
 
+## Step 05 takes hours on a few UMI bins (long poly(A) tails)
+
+**Symptom** (v1.2.9 and earlier, or a config file with
+`consensus_preset: "lr:hq"`): step 05 of a sample does not end. One `minimap2`
+process uses one core for minutes to hours while the other cores of the job
+wait, and the same bin does this again in every polishing round.
+
+**Cause**: a UMI bin with hundreds or thousands of reads of a molecule whose
+poly(A) tail is several hundred bases long. Each round maps the reads of the
+bin onto the bin's seed sequence. In a run of one base every position gives
+the same seed, and with the preset alone minimap2 uses a seed that occurs up
+to 500 times in the seed sequence (`lr:hq` sets `-U50,500`): every position
+of the tail in a read is paired with every position of the tail in the seed.
+The time grows with the number of reads and much faster than with the tail
+length.
+
+**Fix**: the default is now `consensus_preset: "lr:hq -f 50"` (the preset,
+then a further minimap2 option; `lr:hq` until v1.2.9). `-f 50` leaves out
+seeds that occur more than 50 times in the seed sequence, which only a
+single-base run of 69 bases or more produces; the reads are still placed by
+the seeds outside the run. For a seed sequence without such a run minimap2
+works exactly as before, because 50 is also the lower limit of the preset. A
+config file written for an earlier version keeps its own line: add ` -f 50`
+there. `L3Rseq consensus --preset "lr:hq"` gives the old setting.
+
+A bin that gives no consensus with the options of the setting is polished
+again with the preset alone, as until v1.2.9, so the option cannot cost a
+molecule; step 05 says how many bins of a sample that were. This matters for
+reads with many errors and little sequence outside the run, where too few
+error-free seeds are left to place the reads: in made-up bins of 4 reads
+with 6% errors and a tail of 150 A's, 1 to 6 of 60 bins gave no consensus
+with `-f 50` alone (1 of 60 with 300 bases between primer and tail, 6 of 60
+with 27). It did not happen in the real runs below.
+
+Measured, one core, four polishing rounds per bin:
+
+| UMI bin (PacBio HiFi, *ccmB*) | `lr:hq` | `lr:hq -f 50` | consensus |
+|---|---|---|---|
+| 701 reads, tail of 636 A's | 584 s | 2.1 s | same |
+| 416 reads, tail of 332 A's | 292 s | 0.6 s | same |
+| 1,731 reads, tail of 221 A's | 21 s | 5 s | same |
+
+What it changes in the sequences:
+
+- PacBio HiFi, two genes of one run (128 samples): all 203,480 consensus
+  sequences are the same with both settings, including the 330 that hold a
+  single-base run of 69 bases or more.
+- Nanopore, two runs (31 samples): 196,027 of 196,028 consensus sequences are
+  the same. Of the 66 with such a run, 65 are the same and one has a tail of
+  70 instead of 78 A's; the four reads of that bin show 42, 62, 70 and 78
+  A's. So where the reads themselves disagree about the length of a long
+  single-base run, the consensus length of that run can differ by a few
+  bases (in the made-up bins with 6% errors: in up to 6 of 60). Nothing else
+  was seen to change, and no bin needed the preset alone.
+
+Check on a run of your own (the bins of step 04 must still be there): make
+the consensus again with the other setting into another folder and compare
+the files.
+
+```bash
+L3Rseq consensus --input <run>/04_umi --outdir <new> --preset "lr:hq"   # plus --racon-args as in the run
+diff -rq <run>/05_consensus <new>/05_consensus
+```
+
+---
+
 ## Editing sites missing from step 08 on spliced genes
 
 **Symptom**: For an intron-containing gene mapped with `splice:hq`, the step-08

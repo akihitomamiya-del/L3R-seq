@@ -169,6 +169,17 @@ faster without changing their output:
   reads cover it. A bin of one read gives no sequence. In a bin of two reads
   no error can be outvoted: the result is the seed read or a mix of the two
   decided by base quality. Keep `umi_size_thresh` at 3 for Nanopore.
+- **Long poly(A) tails: `consensus_preset: "lr:hq -f 50"`** (the default;
+  `lr:hq` until v1.2.9). The value is what minimap2 gets after `-x`: the
+  preset, then further options. Without `-f 50` a bin of hundreds of reads
+  with a tail of 300 A's or more takes minutes to hours per bin (every
+  position of the tail is paired with every other): 701 reads with 636 A's
+  584 s → 2.1 s. Same consensus in 203,480 HiFi bins; in 196,028 Nanopore
+  bins one tail came out 8 A's shorter (its reads disagree by 36). A bin
+  that gives no consensus with the options is polished again with the
+  preset alone (step 05 gives the number; none in the real runs, some in
+  made-up 4-read bins with 6% errors). A config file written for v1.2.9 or
+  earlier keeps `lr:hq`: add ` -f 50` there. See `docs/troubleshooting.md`.
 
 ## Fast output volume (`/runs`)
 

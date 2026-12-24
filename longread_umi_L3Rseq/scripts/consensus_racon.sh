@@ -24,6 +24,10 @@
 #    - The consensus file lists the sequences in the order of the bin numbers
 #      (was the order of the directory listing, which is not the same in
 #      every run when a sample has more than 10,000 bins).
+#    - The preset string may hold further minimap2 options ('lr:hq -f 50'
+#      is the L3Rseq default, 'lr:hq' until v1.2.9; see the polishing loop).
+#      A bin that gives no consensus with them is polished again with the
+#      preset alone, so the options cannot cost a molecule.
 #    Original: https://github.com/SorenKarst/longread_umi
 
 ### Description ----------------------------------------------------------------
@@ -41,6 +45,8 @@ where:
         'umi*bins.fastq'. Recursive search.
     -o  Output directory.
     -p  Minimap2 preset. 'map-ont' for Nanopore and 'asm20' for PacBio CCS.
+        Further minimap2 options may follow the preset in the same string
+        (L3Rseq passes 'lr:hq -f 50').
     -a  Additional arguments for racon.
     -r  Number of racon polishing rounds.
     -t  Number of threads to use.
@@ -157,36 +163,75 @@ seed_racon () {
   # The consensus is the same as with all rounds; a bin whose sequence keeps
   # changing still gets all of them. L3RSEQ_RACON_ALL_ROUNDS=1 runs all rounds
   # regardless (to check this on your own data).
+  #
+  # $PRESET is not quoted on purpose: it is the preset and any further
+  # minimap2 options, e.g. "lr:hq -f 50". The index here is the one seed
+  # sequence. With a preset alone minimap2 uses every seed that occurs up to
+  # 500 times in it (lr:hq: -U50,500), so in a seed with a poly(A) tail of
+  # 300-450 bases every position of the tail is paired with every other, for
+  # every read: a bin of hundreds of reads then takes minutes to hours per
+  # round. "-f 50" leaves out seeds that occur more than 50 times (a
+  # single-base run of about 69 bases or more); the reads are still placed by
+  # the seeds outside the run. Where no seed occurs that often, minimap2
+  # works exactly as without the option (50 is the preset's lower limit).
+  #
+  # Placing the reads by the seeds outside the run needs such seeds. Reads
+  # with many errors and little sequence outside the run can have too few of
+  # them: in made-up bins of 4 reads with 6% errors and a tail of 150 A's,
+  # 1 to 6 of 60 bins gave no consensus with "-f 50" and one with the preset
+  # alone (never the other way round; not seen in 66 real Nanopore bins with
+  # such a run, nor with HiFi reads). So when the setting holds options after
+  # the preset and a bin gives no consensus with it, the bin is polished
+  # again from its seed read with the preset alone, as it was until v1.2.9.
+  # A marker file in the bin's folder notes it for the count below.
   local i ROUNDS_RUN=0 BASES_IN BASES_OUT
-  for ((i = 1; i <= ROUNDS; i++)); do
-    $MINIMAP2 \
-      -t 1 \
-      -x $PRESET \
-      $OUT/${UMINO}_sr.fa \
-      $RB > $OUT/ovlp.paf 2>"$_TOOL_STDERR"
+  local -a SETTINGS=("$PRESET")
+  local FIRST_WORD=${PRESET%% *}
+  [ -n "$FIRST_WORD" ] && [ "$FIRST_WORD" != "$PRESET" ] && SETTINGS+=("$FIRST_WORD")
+  local SETTING ATTEMPT=0 SEED_BASES
+  _fasta_bases $OUT/${UMINO}_sr.fa; SEED_BASES=$REPLY
+  for SETTING in "${SETTINGS[@]}"; do
+    ATTEMPT=$((ATTEMPT + 1))
+    # second attempt: start from the seed read again
+    [ "$ATTEMPT" -gt 1 ] && printf '>seed\n%s' "$SEED_BASES" > $OUT/${UMINO}_sr.fa
+    for ((i = 1; i <= ROUNDS; i++)); do
+      $MINIMAP2 \
+        -t 1 \
+        -x $SETTING \
+        $OUT/${UMINO}_sr.fa \
+        $RB > $OUT/ovlp.paf 2>"$_TOOL_STDERR"
 
-    $RACON \
-      -t 1 \
-      -m 8 \
-      -x -6 \
-      -g -8 \
-      -w 500 \
-      $RACON_ARG \
-      $RB \
-      $OUT/ovlp.paf \
-      $OUT/${UMINO}_sr.fa > $OUT/${UMINO}_tmp.fa 2>"$_TOOL_STDERR"
-    ROUNDS_RUN=$i
-    if [ "${L3RSEQ_RACON_ALL_ROUNDS:-0}" != "1" ]; then
-      _fasta_bases $OUT/${UMINO}_sr.fa;  BASES_IN=$REPLY
-      _fasta_bases $OUT/${UMINO}_tmp.fa; BASES_OUT=$REPLY
-    else
-      BASES_IN=in; BASES_OUT=out
-    fi
-    mv $OUT/${UMINO}_tmp.fa $OUT/${UMINO}_sr.fa
-    [ "$BASES_OUT" = "$BASES_IN" ] && break
+      $RACON \
+        -t 1 \
+        -m 8 \
+        -x -6 \
+        -g -8 \
+        -w 500 \
+        $RACON_ARG \
+        $RB \
+        $OUT/ovlp.paf \
+        $OUT/${UMINO}_sr.fa > $OUT/${UMINO}_tmp.fa 2>"$_TOOL_STDERR"
+      ROUNDS_RUN=$i
+      if [ "${L3RSEQ_RACON_ALL_ROUNDS:-0}" != "1" ]; then
+        _fasta_bases $OUT/${UMINO}_sr.fa;  BASES_IN=$REPLY
+        _fasta_bases $OUT/${UMINO}_tmp.fa; BASES_OUT=$REPLY
+      else
+        BASES_IN=in; BASES_OUT=out
+      fi
+      mv $OUT/${UMINO}_tmp.fa $OUT/${UMINO}_sr.fa
+      [ "$BASES_OUT" = "$BASES_IN" ] && break
+    done
+    # a consensus sequence came out: no further attempt
+    _fasta_bases $OUT/${UMINO}_sr.fa
+    [ -n "$REPLY" ] && break
   done
-  # For measurements: one line "<bin> <rounds run>" per bin.
-  [ -n "${L3RSEQ_RACON_ROUNDS_LOG:-}" ] && echo "$UMINO $ROUNDS_RUN" >> "$L3RSEQ_RACON_ROUNDS_LOG"
+  [ "$ATTEMPT" -gt 1 ] && [ -n "$REPLY" ] && : > $OUT/.preset_alone
+  # For measurements: one line "<bin> <rounds run>" per bin (the rounds of the
+  # last attempt; a third word when the preset alone gave the consensus).
+  if [ -n "${L3RSEQ_RACON_ROUNDS_LOG:-}" ]; then
+    if [ -e $OUT/.preset_alone ]; then echo "$UMINO $ROUNDS_RUN preset_alone" >> "$L3RSEQ_RACON_ROUNDS_LOG"
+    else echo "$UMINO $ROUNDS_RUN" >> "$L3RSEQ_RACON_ROUNDS_LOG"; fi
+  fi
 
   # Rename and add binsize. A header line and one sequence line (what racon
   # and the seed step write) are rewritten by the shell itself; anything else
@@ -239,6 +284,12 @@ if [ "$XARGS_RC" -ne 0 ]; then
   echo "[consensus_racon] ERROR: the consensus jobs did not all run (xargs exit status $XARGS_RC); bins may be missing from the result." >&2
 fi
 rm -f $BIN_LIST
+
+# Bins that got their consensus with the preset alone (see seed_racon).
+N_PRESET_ALONE=$(find $OUT/ -mindepth 2 -maxdepth 2 -name .preset_alone | wc -l)
+if [ "$N_PRESET_ALONE" -gt 0 ]; then
+  echo "[consensus_racon] $N_PRESET_ALONE of $N_BINS UMI bin(s) gave no consensus with minimap2 -x $PRESET and got theirs with -x ${PRESET%% *} alone."
+fi
 
 #Collect seed-racon consensus sequences, in the order of the bin numbers
 # (umi1bins, umi2bins, ..., umi10bins, ...).

@@ -1192,6 +1192,99 @@ check_exact "Step 05: an output that repeats stops after the round that repeats 
 check_exact "Step 05: a racon that writes nothing: sequences / files in the result folder" \
     "$(grep -c '^>' "$_sp/shim_none_out/consensus_shim_none_out.fa" 2>/dev/null) $(find "$_sp/shim_none_out" -maxdepth 1 -type f | wc -l | tr -d ' ')" \
     "0 1"
+
+# Step 05: the minimap2 settings. The default is "lr:hq -f 50": the preset,
+# then an option that leaves out seeds occurring more than 50 times in the
+# seed sequence. That concerns a single-base run of about 69 bases or more
+# (a long poly(A) tail); without the option minimap2 pairs every position of
+# such a run with every other, and a bin of hundreds of reads with a tail of
+# several hundred A's takes minutes to hours. Until v1.2.9 the default was
+# "lr:hq". Checked here: the default reaches step 05; bins without such a run
+# give the same consensus with both settings; the words of the setting reach
+# minimap2 one by one; and a made-up bin of 30 reads with a tail of 150 A's
+# gives the same consensus with both settings, with the whole tail.
+check_exact "Step 05: the default minimap2 settings reach the step" \
+    "$(grep -c '^  minimap2 settings: -x lr:hq -f 50$' "$_sp/early.log" 2>/dev/null)" "1"
+"$PIPELINE_DIR/L3Rseq" consensus --input "$_sp/in05" --outdir "$_sp/preset_only" --threads 4 --preset lr:hq \
+    > "$_sp/preset_only.log" 2>&1 || true
+_sp_cp="$_sp/preset_only/05_consensus/barcode01/barcode01_RPI_1/consensus_barcode01_RPI_1.fa"
+if [ -s "$_sp_cp" ] && cmp -s "$_sp_ce" "$_sp_cp" && grep -q '^  minimap2 settings: -x lr:hq$' "$_sp/preset_only.log"; then
+    pass "Step 05: \"lr:hq -f 50\" and \"lr:hq\" give the same consensus file for bins without a long single-base run"
+else
+    fail "Step 05: the consensus differs between \"lr:hq -f 50\" and \"lr:hq\" on the test bins (see $_sp)"
+fi
+mkdir -p "$_sp/shim_mm" "$_sp/polya_bins/0"
+python3 "$SCRIPT_DIR/generators/generate_polya_bin.py" "$_sp/polya_bins/0/umi1bins.fastq" 30 150 300
+cat > "$_sp/shim_mm/minimap2" <<'SHIM'
+#!/bin/bash
+# Stand-in: note the arguments (one pair of brackets each), then run minimap2.
+printf '[%s]' "$@" >> "$MM_ARGS_LOG"; echo >> "$MM_ARGS_LOG"
+exec "$MM_REAL" "$@"
+SHIM
+chmod +x "$_sp/shim_mm/minimap2"
+for _sp_v in f50 preset; do
+    _sp_p="lr:hq -f 50"; [ "$_sp_v" = "preset" ] && _sp_p="lr:hq"
+    (
+        conda activate longread_umi
+        MM_REAL="$(command -v minimap2)" MM_ARGS_LOG="$_sp/polya_$_sp_v.args" \
+            L3RSEQ_RACON_ROUNDS_LOG="$_sp/polya_$_sp_v.rounds" \
+            PATH="$_sp/shim_mm:$PATH" LONGREAD_UMI_PATH="$PIPELINE_DIR/longread_umi_L3Rseq" \
+            bash "$PIPELINE_DIR/longread_umi_L3Rseq/scripts/consensus_racon.sh" \
+            -d "$_sp/polya_bins" -o "$_sp/polya_$_sp_v" -t 1 -r 4 -p "$_sp_p" -a "--no-trimming"
+    ) > "$_sp/polya_$_sp_v.log" 2>&1 || true
+done
+# every call of the stand-in must have got the setting as four words, and
+# there must have been calls (one per polishing round that ran)
+_sp_calls=$(wc -l < "$_sp/polya_f50.args" 2>/dev/null | tr -d ' ')
+_sp_good=$(grep -c '^\[-t\]\[1\]\[-x\]\[lr:hq\]\[-f\]\[50\]\[[^]]*_sr\.fa\]\[[^]]*umi1bins\.fastq\]$' "$_sp/polya_f50.args" 2>/dev/null || true)
+if [ "${_sp_calls:-0}" -ge 1 ] && [ "${_sp_calls:-0}" -le 4 ] && [ "$_sp_good" = "$_sp_calls" ] \
+   && [ "$(grep -c '^\[-t\]\[1\]\[-x\]\[lr:hq\]\[[^]]*_sr\.fa\]' "$_sp/polya_preset.args" 2>/dev/null || true)" -ge 1 ]; then
+    pass "Step 05: minimap2 got -x lr:hq -f 50 as four words in all $_sp_calls call(s), and -x lr:hq alone when that is the setting"
+else
+    fail "Step 05: minimap2 calls ${_sp_calls:-0}, with -x lr:hq -f 50 as four words ${_sp_good:-0} (see $_sp/polya_f50.args, $_sp/polya_preset.args)"
+fi
+_sp_pf="$_sp/polya_f50/consensus_polya_f50.fa"
+_sp_pp="$_sp/polya_preset/consensus_polya_preset.fa"
+# longest run of A's in the one consensus sequence
+_sp_run=$(awk '!/^>/ { n = 0; s = $0; while (match(s, /A+/)) { if (RLENGTH > n) n = RLENGTH; s = substr(s, RSTART + RLENGTH) } print n }' "$_sp_pf" 2>/dev/null | awk 'NR == 1')
+if [ "$(grep -c '^>' "$_sp_pf" 2>/dev/null)" = "1" ] && [ "${_sp_run:-0}" -ge 147 ] && [ "${_sp_run:-0}" -le 153 ]; then
+    pass "Step 05: a bin with a tail of 150 A's gives one consensus with the whole tail (-f 50: $_sp_run A's)"
+else
+    fail "Step 05: a bin with a tail of 150 A's: no consensus, or the tail is not 147-153 A's (got ${_sp_run:-none}; see $_sp/polya_f50.log)"
+fi
+if [ -s "$_sp_pp" ] && diff <(grep -v '^>' "$_sp_pf") <(grep -v '^>' "$_sp_pp") > /dev/null; then
+    pass "Step 05: the bin with a tail of 150 A's gives the same sequence with \"lr:hq -f 50\" and \"lr:hq\""
+else
+    fail "Step 05: the bin with a tail of 150 A's gives another sequence with \"lr:hq\" than with \"lr:hq -f 50\" (see $_sp)"
+fi
+# Leaving out the seeds of the tail must not cost a molecule. The fixture bin
+# (tests/data/step05: four reads with 6% errors, 27 bases between primer and
+# tail) gives no consensus with "lr:hq -f 50": too few error-free seeds
+# outside the tail. Such a bin is polished again with the preset alone, as
+# until v1.2.9, and the script says how many bins that were. The clean bin
+# above must not take that way.
+mkdir -p "$_sp/noisy_bins/0"
+cp "$DATA_DIR/step05/noisy_polya_bin.fastq" "$_sp/noisy_bins/0/umi1bins.fastq"
+for _sp_v in f50 preset; do
+    _sp_p="lr:hq -f 50"; [ "$_sp_v" = "preset" ] && _sp_p="lr:hq"
+    (
+        conda activate longread_umi
+        LONGREAD_UMI_PATH="$PIPELINE_DIR/longread_umi_L3Rseq" L3RSEQ_RACON_ROUNDS_LOG="$_sp/noisy_$_sp_v.rounds" \
+            bash "$PIPELINE_DIR/longread_umi_L3Rseq/scripts/consensus_racon.sh" \
+            -d "$_sp/noisy_bins" -o "$_sp/noisy_$_sp_v" -t 1 -r 4 -p "$_sp_p"
+    ) > "$_sp/noisy_$_sp_v.log" 2>&1 || true
+done
+_sp_nf="$_sp/noisy_f50/consensus_noisy_f50.fa"
+_sp_np="$_sp/noisy_preset/consensus_noisy_preset.fa"
+if [ "$(grep -c '^>' "$_sp_nf" 2>/dev/null)" = "1" ] && [ "$(grep -c '^>' "$_sp_np" 2>/dev/null)" = "1" ] \
+   && diff <(grep -v '^>' "$_sp_nf") <(grep -v '^>' "$_sp_np") > /dev/null; then
+    pass "Step 05: a bin without a consensus under \"lr:hq -f 50\" gets the consensus of \"lr:hq\" alone"
+else
+    fail "Step 05: the noisy bin has no consensus with \"lr:hq -f 50\", or not the one of \"lr:hq\" alone (see $_sp/noisy_f50.log)"
+fi
+check_exact "Step 05: bins polished again with the preset alone: noisy bin / message / clean bin with a tail / the 185 test bins" \
+    "$(awk '$3 == "preset_alone"' "$_sp/noisy_f50.rounds" 2>/dev/null | wc -l | tr -d ' ') $(grep -c '^\[consensus_racon\] 1 of 1 UMI bin(s) gave no consensus with minimap2 -x lr:hq -f 50 and got theirs with -x lr:hq alone\.$' "$_sp/noisy_f50.log" 2>/dev/null) $(grep -c 'preset_alone' "$_sp/polya_f50.rounds" 2>/dev/null) $(grep -c 'preset_alone' "$_sp/early.rounds" 2>/dev/null)" \
+    "1 1 0 0"
 rm -rf "$_sp"
 
 # flag-bins on the finished run (dispatcher -> src/l3rseq/flag_bins.py). The

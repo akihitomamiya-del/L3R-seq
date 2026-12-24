@@ -60,7 +60,7 @@ _fallback_defaults() {
 
     # Step 05 — consensus (racon)
     DEFAULT_CONSENSUS_ROUNDS=4
-    DEFAULT_CONSENSUS_PRESET=lr:hq
+    DEFAULT_CONSENSUS_PRESET='lr:hq -f 50'   # minimap2: preset, then further options
     DEFAULT_CONSENSUS_RACON_ARGS=""
 
     # Step 06 — target extraction (cutadapt)

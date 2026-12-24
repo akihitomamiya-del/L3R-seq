@@ -23,6 +23,7 @@ run_step_05() {
     mkdir -p "$output_dir/05_consensus"
 
     echo "[Step 05] Generating consensus sequences ..."
+    echo "  minimap2 settings: -x $preset"
     [ -n "$racon_args" ] && echo "  racon extra arguments: $racon_args"
     local _step05_count=0
 

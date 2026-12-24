@@ -191,7 +191,13 @@ bin of one read gives no consensus, because racon needs two reads over a
 stretch to correct it. In a bin of two reads no error can be outvoted: where
 the reads differ, the result is the seed read or a mix of the two decided by
 base quality. A few larger bins give no consensus either (well under 1%);
-the step reports how many. The sequences are written in the order of the
+the step reports how many. minimap2 runs with `-x lr:hq -f 50`
+(`consensus_preset`): seeds that occur more than 50 times in the seed
+sequence are left out, so that a bin with hundreds of reads and a poly(A)
+tail of several hundred bases takes seconds and not minutes to hours (see
+[troubleshooting](troubleshooting.md)). A bin that gives no consensus with the options
+behind the preset is polished again with the preset alone, and the step says
+how many bins that were. The sequences are written in the order of the
 bin numbers (`umi1bins`, `umi2bins`, ...), so two runs on the same reads
 give the same file. (Until v1.2.3 the order was that of the directory
 listing, which for a sample of more than 10,000 bins differed from run to
@@ -202,7 +208,7 @@ run; compared with such a run the same sequences are in another order.)
 | **Input** | `04_umi/{bc}/{s}/UMIclusterfull/` |
 | **Output** | `05_consensus/{bc}/{s}/consensus_{s}.fa` (headers `>umi<N>bins;ubs=<reads in bin>`), `.done` marker |
 | **Command** | `L3Rseq consensus --input <dir> --outdir <dir>` |
-| **Options** | `--rounds`, `--preset` (`lr:hq`), `--racon-args` (e.g. `--no-trimming`), `--threads` |
+| **Options** | `--rounds`, `--preset` (`lr:hq -f 50`: minimap2 preset, then further minimap2 options), `--racon-args` (e.g. `--no-trimming`), `--threads` |
 | **Tools** | minimap2, racon, gawk, xargs |
 
 After step 05, `L3Rseq run` deletes the bin FASTQs of step 04 unless
