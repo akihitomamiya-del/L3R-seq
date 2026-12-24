@@ -21,6 +21,7 @@
 #   snakemake --cores 4 --configfile config.yaml  # same command, reuses checkpoints
 
 from glob import glob
+from itertools import islice
 from pathlib import Path
 
 configfile: "config.yaml"
@@ -133,13 +134,20 @@ def rpis_for(barcode):
     # that have a realistic number of reads. The test fixture
     # (`tests/data/demux/`) is pre-filtered to exactly RPI_1 + RPI_2, which
     # is what the bash --quick run sees.
+    #
+    # Only the first 40 lines of a file are read, as step 04 does with `head`
+    # (STEP04_MIN_READS in scripts/04_umi.sh; keep the two numbers equal).
+    # Until v1.2.9 every line of every demultiplexed FASTQ was counted here,
+    # and this function runs several times each time the job graph is built:
+    # seconds for a run of 14 GB, minutes for one of 100 GB.
     _min_reads_for_umi = 10  # 40 fastq lines
-    def _nreads(path):
-        with open(path) as _fh:
-            return sum(1 for _ in _fh) // 4
+    def _has_min_reads(path):
+        _lines = 4 * _min_reads_for_umi
+        with open(path, "rb") as _fh:
+            return sum(1 for _ in islice(_fh, _lines)) >= _lines
     return sorted({
         r for r in set(rpis)
-        if _nreads(f"{ck}/{r}.fastq") >= _min_reads_for_umi
+        if _has_min_reads(f"{ck}/{r}.fastq")
     })
 
 def all_sample_pairs(wildcards=None):

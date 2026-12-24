@@ -28,6 +28,14 @@ All notable changes are documented here.
   few error-free seeds outside the tail do not place the reads; in none of
   the real bins). A config file written for an earlier version keeps its own
   `consensus_preset` line: add ` -f 50` there. See `docs/troubleshooting.md`.
+- **Snakemake: building the job graph no longer reads every demultiplexed
+  FASTQ.** To leave out RPI files with fewer than 10 reads, the Snakefile
+  counted every line of every file in `03_demux/`, several times each time
+  the job graph was built (at the start, after each demultiplexing job, in
+  every dry run). Now it reads the first 40 lines of a file, as step 04
+  does. Same samples as before. Measured on two finished runs with 14 GB of
+  demultiplexed reads each: a dry run took 10.6 s and 9.5 s, now 0.5 s; for
+  a run of 119 GB it was minutes.
 
 ## [1.2.9] - 2026-12-09
 

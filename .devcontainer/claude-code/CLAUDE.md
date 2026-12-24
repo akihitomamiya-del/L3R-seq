@@ -455,6 +455,11 @@ parallelism, resume-from-failure, and `skip_correct`.
   Repeating `--config` overwrites previous overrides — only the last wins
   (`tests/run_tests_snake.sh:222`). Build the override string once and
   reuse for both dry-run and real run.
+- **Which RPI files are samples**: those with 10 reads or more
+  (`rpis_for` in the Snakefile reads the first 40 lines of each file in
+  `03_demux/`; step 04 has the same rule, `STEP04_MIN_READS`). Until v1.2.9
+  every line of every file was counted each time the job graph was built:
+  10 s per dry run for 14 GB of demultiplexed reads, minutes for 119 GB.
 - **Skip step 01 (pre-concatenated FASTQs)**: pre-stage
   `<output_dir>/01_concat/{barcode}.fastq.gz`; mtime check skips
   `rule concat`. **Still need `input_dir` with one subdir per barcode**

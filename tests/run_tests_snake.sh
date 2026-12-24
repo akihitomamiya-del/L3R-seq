@@ -250,6 +250,41 @@ if [ "$MODE" = "skip-correct" ]; then
     echo "  [OK]   no variants/correct/export_csv jobs scheduled."
 fi
 
+# DAG contract (both modes): which RPI files become samples. Step 03 writes a
+# FASTQ for every RPI of the barcode file, also for RPIs that are not in the
+# library; a file with fewer than 10 reads is no sample (the rule of step 04,
+# STEP04_MIN_READS). The Snakefile reads only the first 40 lines of a file
+# for this. (Until v1.2.9 it counted every line of every file each time the
+# job graph was built: minutes for a run of 100 GB.) Four files are staged:
+# no read, 9 reads, 10 reads, and a whole fixture file.
+echo ""
+echo "[2/4] DAG contract: an RPI file with fewer than 10 reads is no sample ..."
+RPI_CHECK="$SCRIPT_DIR/output/_snake_rpi_check"
+rm -rf "$RPI_CHECK"
+mkdir -p "$RPI_CHECK/in/barcode01" "$RPI_CHECK/out/03_demux/barcode01"
+cp "$DEMUX_FIXTURE/barcode01/barcode01_RPI_1.fastq" "$RPI_CHECK/out/03_demux/barcode01/"
+awk 'NR <= 36' "$DEMUX_FIXTURE/barcode01/barcode01_RPI_1.fastq" > "$RPI_CHECK/out/03_demux/barcode01/barcode01_RPI_5.fastq"
+awk 'NR <= 40' "$DEMUX_FIXTURE/barcode01/barcode01_RPI_1.fastq" > "$RPI_CHECK/out/03_demux/barcode01/barcode01_RPI_6.fastq"
+: > "$RPI_CHECK/out/03_demux/barcode01/barcode01_RPI_7.fastq"
+RPI_LOG="$SCRIPT_DIR/output/_snake_rpi_check.log"
+"$PY_ENV_BIN/snakemake" \
+    --configfile "$CONFIG" \
+    --cores 1 --dry-run \
+    --config input_dir="$RPI_CHECK/in" output_dir="$RPI_CHECK/out" \
+    > "$RPI_LOG" 2>&1 || {
+        echo "ERROR: dry-run failed. Log tail:" >&2
+        tail -40 "$RPI_LOG" >&2
+        exit 2
+    }
+RPI_SAMPLES=$(grep -oE 'rpi=barcode01_RPI_[0-9]+' "$RPI_LOG" | sort -u | tr '\n' ' ')
+if [ "$RPI_SAMPLES" = "rpi=barcode01_RPI_1 rpi=barcode01_RPI_6 " ]; then
+    echo "  [OK]   samples of the dry run: the files with 10 reads and with all reads; not those with 0 and 9 reads."
+else
+    echo "  [FAIL] samples of the dry run: '$RPI_SAMPLES' (expected RPI_1 and RPI_6 only; see $RPI_LOG)"
+    exit 1
+fi
+rm -rf "$RPI_CHECK"
+
 echo ""
 echo "[2/4] Running snakemake --cores $CORES --configfile tests/config_synthetic.yaml --config $SNAKE_OVERRIDE ..."
 SNAKE_LOG="$SCRIPT_DIR/output/_snake_run.log"
