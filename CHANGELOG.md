@@ -4,6 +4,8 @@ All notable changes are documented here.
 
 ## [Unreleased]
 
+## [1.2.10] - 2026-12-25
+
 ### Fixed
 - **Step 04 counted a molecule twice when its UMI had been changed by one
   base in some of its reads** (`longread-umi` method). A changed UMI that was
