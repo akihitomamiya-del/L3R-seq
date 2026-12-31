@@ -7,14 +7,18 @@ and flow logic without needing an actual BLAST installation.
 
 from __future__ import annotations
 
+import shutil
+import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
-from l3rseq.blast import BatchBlastResult, run_batch_blast
+import pytest
+
+from l3rseq.blast import BatchBlastResult, BlastError, database_digest, run_batch_blast
 
 
 def _make_fake_blast_db(path: Path) -> None:
-    """Create dummy sidecar files matching path.* so blast_db_exists returns True."""
+    """Create dummy sidecar files for the simulated BLAST searches."""
     path.parent.mkdir(parents=True, exist_ok=True)
     (path.parent / f"{path.name}.nhr").write_bytes(b"")
     (path.parent / f"{path.name}.nin").write_bytes(b"")
@@ -68,8 +72,7 @@ class TestEmptyAndMissingDb:
         )
 
     def test_no_chrm_db_short_circuits_entirely(self, tmp_path: Path) -> None:
-        # Matches bash: if ChrM DB is missing, no BLAST runs at all,
-        # regardless of cDNA DB presence (legacy/09_tail_correct.sh@v1.2.1:322).
+        # Omitting both DBs disables BLAST. An explicit cDNA DB requires ChrM.
         queries = [(1, "ACGT"), (2, "TTTT")]
         with patch("l3rseq.blast.subprocess.run") as mock_run:
             result = run_batch_blast(queries, None, None, tmp_path)
@@ -79,13 +82,6 @@ class TestEmptyAndMissingDb:
         assert result.query_fasta_path is None
         # FASTA should NOT have been written
         assert not (tmp_path / "blast_batch.fa").exists()
-
-    def test_chrm_db_path_points_nowhere_short_circuits(self, tmp_path: Path) -> None:
-        queries = [(1, "ACGT")]
-        with patch("l3rseq.blast.subprocess.run") as mock_run:
-            result = run_batch_blast(queries, tmp_path / "nonexistent", None, tmp_path)
-        mock_run.assert_not_called()
-        assert result.query_fasta_path is None
 
 
 class TestChrmOnlySearch:
@@ -206,22 +202,6 @@ class TestCdnaFallback:
         # Only one blastn call (ChrM)
         assert mock_run.call_count == 1
 
-    def test_cdna_db_missing_skips_cdna_search(self, tmp_path: Path) -> None:
-        chrm_db = tmp_path / "chrm_db"
-        _make_fake_blast_db(chrm_db)
-        # cdna_db path exists but no BLAST sidecars → not a real DB
-        cdna_db = tmp_path / "not_a_db"
-
-        queries = [(1, "AAA")]
-        with patch(
-            "l3rseq.blast.subprocess.run",
-            side_effect=_make_blastn_mock([[]]),
-        ) as mock_run:
-            result = run_batch_blast(queries, chrm_db, cdna_db, tmp_path)
-
-        assert result.cdna_hits == frozenset()
-        assert mock_run.call_count == 1  # ChrM only
-
 
 class TestHitParser:
     """_parse_hits internals — exercised indirectly via the top-level function."""
@@ -251,3 +231,134 @@ class TestHitParser:
 
         # Only Rightclip_1 parsed successfully
         assert result.chrm_hits == frozenset({1})
+
+
+class TestBlastnFailure:
+    """A failed search is an error, never "no hits" (until v1.2.10 it was)."""
+
+    @staticmethod
+    def _failing(returncode: int, stderr: str, fail_on_call: int = 0):
+        calls = [0]
+
+        def side_effect(cmd, **kwargs):
+            class _Result:
+                pass
+
+            result = _Result()
+            result.returncode = returncode if calls[0] == fail_on_call else 0
+            result.stderr = stderr if calls[0] == fail_on_call else ""
+            if result.returncode == 0:
+                Path(cmd[cmd.index("-out") + 1]).write_text("")
+            calls[0] += 1
+            return result
+
+        return side_effect
+
+    def test_nonzero_exit_raises_with_the_message_of_blastn(self, tmp_path: Path) -> None:
+        chrm_db = tmp_path / "chrm_db"
+        _make_fake_blast_db(chrm_db)
+        mock = self._failing(2, "BLAST Database error: No alias or index file found\n")
+        with (
+            patch("l3rseq.blast.subprocess.run", side_effect=mock),
+            pytest.raises(BlastError, match=r"exit status 2\).*No alias or index file found"),
+        ):
+            run_batch_blast([(1, "ACGT")], chrm_db, None, tmp_path)
+
+    def test_killed_blastn_raises(self, tmp_path: Path) -> None:
+        chrm_db = tmp_path / "chrm_db"
+        _make_fake_blast_db(chrm_db)
+        with (
+            patch("l3rseq.blast.subprocess.run", side_effect=self._failing(-9, "")),
+            pytest.raises(BlastError, match=r"exit status -9"),
+        ):
+            run_batch_blast([(1, "ACGT")], chrm_db, None, tmp_path)
+
+    def test_failure_of_the_second_search_raises(self, tmp_path: Path) -> None:
+        chrm_db, cdna_db = tmp_path / "chrm_db", tmp_path / "cdna_db"
+        _make_fake_blast_db(chrm_db)
+        _make_fake_blast_db(cdna_db)
+        mock = self._failing(3, "BLAST engine error\n", fail_on_call=1)
+        with (
+            patch("l3rseq.blast.subprocess.run", side_effect=mock),
+            pytest.raises(BlastError, match="cdna_db"),
+        ):
+            run_batch_blast([(1, "ACGT")], chrm_db, cdna_db, tmp_path)
+
+    def test_blastn_not_installed_raises(self, tmp_path: Path) -> None:
+        chrm_db = tmp_path / "chrm_db"
+        _make_fake_blast_db(chrm_db)
+        with (
+            patch("l3rseq.blast.subprocess.run", side_effect=FileNotFoundError("blastn")),
+            pytest.raises(BlastError, match="could not be started"),
+        ):
+            run_batch_blast([(1, "ACGT")], chrm_db, None, tmp_path)
+
+    def test_exit_0_without_hits_is_not_an_error(self, tmp_path: Path) -> None:
+        chrm_db = tmp_path / "chrm_db"
+        _make_fake_blast_db(chrm_db)
+        with patch("l3rseq.blast.subprocess.run", side_effect=self._failing(0, "")):
+            result = run_batch_blast([(1, "ACGT")], chrm_db, None, tmp_path)
+        assert result.chrm_hits == frozenset()
+
+    def test_exit_0_without_a_table_is_an_error(self, tmp_path: Path) -> None:
+        with patch("l3rseq.blast.subprocess.run") as run:
+            run.return_value.returncode = 0
+            with pytest.raises(BlastError, match="result table"):
+                run_batch_blast([(1, "ACGT")], tmp_path / "db", None, tmp_path)
+
+
+def _database(place: Path, *sequences: str) -> Path:
+    """A real database, with the names s0, s1, ..."""
+    place.parent.mkdir(parents=True, exist_ok=True)
+    fasta = place.with_name(f"{place.name}.fa")
+    fasta.write_text("".join(f">s{i}\n{seq}\n" for i, seq in enumerate(sequences)))
+    subprocess.run(["makeblastdb", "-dbtype", "nucl", "-parse_seqids", "-title", "x",
+                    "-in", fasta, "-out", place], check=True, stdout=subprocess.DEVNULL)
+    return place
+
+
+ONE, TWO = "ACGTTGCAAGGCTTAACCGGATCG" * 4, "GGATCGTTAGCCATGACTTGCAGG" * 4
+
+
+@pytest.mark.skipif(not shutil.which("makeblastdb"), reason="BLAST is required")
+class TestWhichDatabase:
+    """database_digest: the same checksum exactly when blastn finds the same sequences."""
+
+    def test_the_sequences_count(self, tmp_path: Path) -> None:
+        first = database_digest(str(_database(tmp_path / "a", ONE, TWO)))
+        assert database_digest(str(_database(tmp_path / "b", ONE, TWO))) == first
+        for other in ((ONE,), (TWO, ONE), (ONE, TWO[:-1] + "A")):
+            assert database_digest(str(_database(tmp_path / "a", *other))) != first
+
+    def test_a_name_that_blast_looks_for(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """In the working folder, then in those of BLASTDB; not the rest of a deleted one."""
+        there = database_digest(str(_database(tmp_path / "env/db", ONE)))
+        (tmp_path / "here").mkdir()
+        monkeypatch.chdir(tmp_path / "here")
+        monkeypatch.setenv("BLASTDB", str(tmp_path / "env"))
+        assert database_digest("db") == there
+        Path("db.nsq").write_bytes(b"")
+        assert database_digest("db") == there
+        assert database_digest(str(_database(tmp_path / "here/db", TWO))) != there
+        assert database_digest("db") != there
+
+    def test_an_alias_for_a_part(self, tmp_path: Path) -> None:
+        both = database_digest(str(_database(tmp_path / "db", ONE, TWO)))
+        found = {both}
+        for name in ("s0", "s1"):
+            (tmp_path / "ids").write_text(f"{name}\n")
+            subprocess.run(["blastdb_aliastool", "-seqid_file_in", tmp_path / "ids",
+                            "-seqid_file_out", tmp_path / "ids.bsl"], check=True)
+            (tmp_path / "part.nal").write_text("TITLE t\nDBLIST db\nSEQIDLIST ids.bsl\n")
+            found.add(database_digest(str(tmp_path / "part")))
+        assert len(found) == 3
+
+    def test_a_database_that_is_not_there(self, tmp_path: Path) -> None:
+        place = _database(tmp_path / "db", ONE)
+        for file in tmp_path.glob("db.nsq"):
+            file.unlink()
+        for name in (place, tmp_path / "none"):
+            with pytest.raises(BlastError, match="Cannot open BLAST database"):
+                database_digest(str(name))

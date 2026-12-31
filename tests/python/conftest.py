@@ -6,6 +6,12 @@ import pytest
 
 
 @pytest.fixture
+def no_records(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The test writes the results of earlier steps itself: there are no records of them."""
+    monkeypatch.setenv("L3RSEQ_UNCHECKED_INPUT", "1")
+
+
+@pytest.fixture
 def synthetic_ref() -> str:
     """A 1000bp deterministic synthetic reference sequence (ACGT repeating).
 

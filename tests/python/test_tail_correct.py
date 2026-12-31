@@ -423,21 +423,12 @@ class TestBlastStatusMessage:
         assert "--blast-db" in caplog.text
         assert "50 nt" in caplog.text
 
-    def test_organelle_db_path_missing(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        missing = tmp_path / "nowhere" / "chrm_db"
-        with caplog.at_level(logging.WARNING, logger="l3rseq.tail_correct"):
-            _log_blast_status(missing, None, 50)
-        assert "BLAST search of right clips is OFF" in caplog.text
-        assert str(missing) in caplog.text
-
     def test_only_cdna_db_missing(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         chrm = _touch_blast_db(tmp_path / "chrm" / "chrm_db")
         with caplog.at_level(logging.WARNING, logger="l3rseq.tail_correct"):
-            _log_blast_status(chrm, tmp_path / "cdna" / "cdna_db", 50)
+            _log_blast_status(chrm, None, 50)
         assert "is OFF" not in caplog.text
         assert "organelle database only" in caplog.text
         assert "chimeric reads are not set aside" in caplog.text

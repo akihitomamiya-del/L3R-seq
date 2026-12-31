@@ -50,6 +50,11 @@ jobs:
           # and diffs corrected.sort.bams + step-11 TSVs. Fails if either
           # path drifts.
           bash tests/run_tests_snake.sh --cores 4
+      - name: Step 05 with failing tools (a failed minimap2 or racon must stop the sample)
+        shell: bash
+        run: |
+          export PATH="/opt/miniforge/bin:/opt/miniforge/condabin:$PATH"
+          bash tests/test_step05_failures.sh
       - name: Install Chrome for Puppeteer
         run: |
           cd igv_viewer
@@ -152,12 +157,12 @@ jobs:
         run: |
           export PATH="/opt/miniforge/bin:/opt/miniforge/condabin:$PATH"
           source activate l3rseq_py
-          # Delete one sample's variants + the step 09 sentinel + one CSV
+          # Delete one sample's variants + the results of step 09 + one CSV
           rm -rf tests/output/snake_quick/08_variants/barcode01/barcode01_RPI_1
-          rm -f  tests/output/snake_quick/09_correct/.done
+          rm -rf tests/output/snake_quick/09_correct
           rm -f  tests/output/snake_quick/10_csv/barcode01_barcode01_RPI_1.csv
           # Dry-run should plan ≪32 jobs (resume), not the full pipeline.
-          # Threshold 15: we deleted 1 sample's variants + step 09 sentinel +
+          # Threshold 15: we deleted 1 sample's variants + step 09 +
           # 1 CSV, which re-triggers variants (1) + step 09 aggregate (1) +
           # affected step 10 CSVs (≤4) + rule `all` (1) = ~7 jobs, with
           # headroom for DAG expansion. A full re-run would be 32 jobs. If
@@ -216,3 +221,13 @@ jobs:
           export PATH="/opt/miniforge/bin:/opt/miniforge/condabin:$PATH"
           source activate l3rseq_py
           pytest tests/python/ -v --cov=src/l3rseq --cov-report=term-missing
+      - name: Run folders and damaged files (both launchers)
+        shell: bash
+        run: |
+          export PATH="/opt/miniforge/bin:/opt/miniforge/condabin:$PATH"
+          source activate l3rseq_py
+          export PATH="$PATH:/opt/miniforge/envs/NanoporeMap/bin:/opt/miniforge/envs/cutadaptenv/bin"
+          PYTHONPATH=src pytest -q tests/test_mapping_audit.py
+          python tests/test_input_audit.py
+          python tests/test_launcher_audit.py
+          python tests/test_run_folders.py -j 4

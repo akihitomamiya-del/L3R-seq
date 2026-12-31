@@ -9,6 +9,7 @@ reports such molecules.
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pysam
@@ -24,6 +25,8 @@ from l3rseq.tail_correct import (
     tail_correct_sample,
 )
 from l3rseq.variants import call_variants
+
+pytestmark = pytest.mark.usefixtures("no_records")
 
 # ---------------------------------------------------------------------------
 # Test sequences
@@ -429,8 +432,8 @@ def _run_sample(ref: Path, sam: Path, out: Path, repair: bool) -> dict[str, pysa
         input_sam_path=sam,
         output_dir=out,
         ref_seqs=_load_reference(ref),
-        # positions carry no sequence name: one list for both sequences
-        known_variants=SITES_ID | SITES_START,
+        known_variants=frozenset(f"cluster\t{s}" for s in SITES_ID)
+        | frozenset(f"start\t{s}" for s in SITES_START),
         pattern="CT",
         count_pattern="TC",
         clip_thresh=50,
@@ -591,6 +594,19 @@ class TestRunSiteList:
             "barcode01_RPI_2": CIGAR_ID,
             "barcode01_RPI_3": CIGAR_ID,
         }
+
+    def test_the_site_file_of_a_linked_copy_stays(self, tmp_path: Path) -> None:
+        """A copy made with ``cp -al`` shares its files with the first run."""
+        self._run(tmp_path, True, self.LISTS)
+        site_file = tmp_path / "09_correct" / "indel_repair_run_sites.txt"
+        first = tmp_path / "first_run.txt"
+        first.hardlink_to(site_file)
+        first.write_text("changed\n")
+        shutil.rmtree(tmp_path / "07_map")
+        shutil.rmtree(tmp_path / "08_variants")
+        self._run(tmp_path, True, self.LISTS)  # the result is not intact: it is made again
+        assert site_file.read_text() == "15CT\n17CT\n"
+        assert first.read_text() == "changed\n"
 
     def test_off_writes_no_site_file_and_removes_an_old_one(self, tmp_path: Path) -> None:
         self._run(tmp_path, True, self.LISTS)

@@ -157,17 +157,18 @@ echo ""
 echo "--- 10_export_csv.sh (DS left out by step 09 on long references) ---"
 
 _X_TMP=$(mktemp -d)
-mkdir -p "$_X_TMP/in/bc_RPI_1" "$_X_TMP/out/10_csv"
+mkdir -p "$_X_TMP/in/bc/bc_RPI_1"
 # Two step-09 records: the second ends beyond position 214,748, where step 09
 # cannot write DS (3' end x 10000 + tail length) as a SAM integer.
 {
     printf '@SQ\tSN:long\tLN:300000\n'
     printf 'near\t0\tlong\t1\t60\t8M2S\t*\t0\t0\tACGTACGTAA\tIIIIIIIIII\t3E:i:8\tRC:i:2\tRS:Z:AA\tTL:i:0\tDS:i:80002\tEC:i:0\tNC:i:0\tmL:i:8\tVR:Z:\n'
     printf 'far\t0\tlong\t250001\t60\t8M2S\t*\t0\t0\tACGTACGTAA\tIIIIIIIIII\t3E:i:250008\tRC:i:2\tRS:Z:AA\tTL:i:0\tEC:i:1\tNC:i:0\tmL:i:8\tVR:Z:250003CT;\n'
-} > "$_X_TMP/in/bc_RPI_1/bc_RPI_1_corrected.sam"
+} > "$_X_TMP/in/bc/bc_RPI_1/bc_RPI_1_corrected.sam"
 (
+    export L3RSEQ_UNCHECKED_INPUT=1   # no record of step 09
     source "$PIPELINE_DIR/scripts/10_export_csv.sh"
-    _process_sample_10 bc bc_RPI_1 "$_X_TMP/in/bc_RPI_1" "$_X_TMP/out"
+    run_step_10 "$_X_TMP/in" "$_X_TMP/out"
 ) > /dev/null 2>&1
 _X_CSV="$_X_TMP/out/10_csv/bc_bc_RPI_1.csv"
 check_exact "step 10: every row has the header's 20 columns" \
@@ -188,8 +189,7 @@ echo ""
 
 echo "--- lib.sh iterate_samples (failed samples) ---"
 
-_I_TMP=$(mktemp -d)
-mkdir -p "$_I_TMP/in/bc1/bc1_RPI_1" "$_I_TMP/in/bc1/bc1_RPI_2" "$_I_TMP/in/bc2/bc2_RPI_1"
+_i_units="bc1/bc1_RPI_1 bc1/bc1_RPI_2 bc2/bc2_RPI_1"   # as begin_step sets them
 # The callback fails in its first command for bc1_RPI_2 and must stop there.
 # (Plain assignments between `set +e` and `set -e`: on the left of `&&` or
 # `||` the subshell itself would run with `set -e` ignored.)
@@ -202,7 +202,8 @@ _i_out=$(
         echo "done:$2"
     }
     _cb_on_failure() { echo "cleanup:$2"; }
-    iterate_samples "$_I_TMP/in" _cb
+    L3R_UNITS=($_i_units)
+    iterate_samples in _cb
     echo "failed:${L3R_FAILED_SAMPLES[*]}"
     report_failed_samples 07 2>/dev/null
     echo "not reached"
@@ -223,7 +224,8 @@ _i_out=$(
     set -euo pipefail
     source "$PIPELINE_DIR/scripts/lib.sh"
     _cb() { [ "$2" = "bc1_RPI_2" ] && return 0; echo "done:$2"; }
-    iterate_samples "$_I_TMP/in" _cb
+    L3R_UNITS=($_i_units)
+    iterate_samples in _cb
     report_failed_samples 07
     echo "reached"
 )
@@ -236,10 +238,10 @@ _i_out=$(
     set -euo pipefail
     source "$PIPELINE_DIR/scripts/lib.sh"
     _cb() { false; echo "done:$2"; }
-    iterate_samples "$_I_TMP/in" _cb 2>/dev/null || echo "refused:$?"
+    L3R_UNITS=($_i_units)
+    iterate_samples in _cb 2>/dev/null || echo "refused:$?"
 )
 check_exact "iterate_samples: refuses to run inside ||" "$_i_out" "refused:2"
-rm -rf "$_I_TMP"
 
 echo ""
 
@@ -258,7 +260,7 @@ echo "--- LoFreq messages (08_variants.sh) ---"
 
 _L_TMP=$(mktemp -d)
 mkdir -p "$_L_TMP/bin" "$_L_TMP/in/bc1/bc1_RPI_1"
-: > "$_L_TMP/in/bc1/bc1_RPI_1/bc1_RPI_1_aligned.sort.bam"
+: > "$_L_TMP/in/bc1/bc1_RPI_1/bc1_RPI_1_primary.sort.bam"
 printf '>ref\nACGT\n' > "$_L_TMP/ref.fa"
 cat > "$_L_TMP/bin/lofreq" <<'FAKE'
 #!/bin/bash
@@ -276,7 +278,7 @@ grep -v '^#' "${@: -1}"
 FAKE
 chmod +x "$_L_TMP/bin/lofreq" "$_L_TMP/bin/bcftools"
 
-# _run08 LINES STATUS: one sample through _process_sample_08; sets _l_rc.
+# _run08 LINES STATUS: one sample through run_step_08; sets _l_rc.
 # With the v1.2.4 code the first call below never returns (status 124 here).
 _run08() {
     rm -rf "$_L_TMP/out"
@@ -284,8 +286,10 @@ _run08() {
     PATH="$_L_TMP/bin:$PATH" FAKE_LOFREQ_LINES="$1" FAKE_LOFREQ_RC="$2" \
         timeout "${L3R_TEST_STEP08_TIMEOUT:-300}" bash -c '
             set -euo pipefail
+            export L3RSEQ_UNCHECKED_INPUT=1
+            _summary_append() { :; }
             source "$1/scripts/08_variants.sh"
-            _process_sample_08 bc1 bc1_RPI_1 "$2/in/bc1/bc1_RPI_1" "$2/out" "$2/ref.fa" 0.01 "[0-9]+CT" "C>T"
+            run_step_08 "$2/in" "$2/out" "$2/ref.fa" 0.01 CT
         ' _ "$PIPELINE_DIR" "$_L_TMP" > "$_L_TMP/stdout" 2> "$_L_TMP/stderr"
     _l_rc=$?
     set -e
@@ -296,7 +300,7 @@ _run08 26000000 0
 check_exact "step 08: 2.3 GB of LoFreq warnings, the sample finishes" \
     "$_l_rc $(cat "$_l_dir/observed_variants.txt" 2>/dev/null || true)" "0 10CT"
 check_exact "step 08: no message shown and no message file left after success" \
-    "$(wc -c < "$_L_TMP/stderr") $(find "$_l_dir" -name 'lofreq.stderr*' | wc -l)" "0 0"
+    "$(wc -l < "$_L_TMP/stderr") $(find "$_l_dir" -name 'lofreq.stderr*' | wc -l)" "0 0"
 
 _run08 10000 1
 check_exact "step 08: a failing lofreq fails the sample" "$_l_rc" "1"

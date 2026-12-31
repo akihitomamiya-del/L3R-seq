@@ -28,6 +28,8 @@ from pathlib import Path
 
 import pysam
 
+from l3rseq import records
+
 _LOG = logging.getLogger("l3rseq.count")
 
 # ---------------------------------------------------------------------------
@@ -252,7 +254,7 @@ def generate_coverage(
         outfile.write_text("")
         return
     region_str = f"{region.chrom}:{region.start}-{region.end}"
-    depth_args = ["-a", "-r", region_str]
+    depth_args = ["-a", "-G", "0x900", "-r", region_str]
     if min_mapq > 0:
         depth_args += ["-Q", str(min_mapq)]
     try:
@@ -272,23 +274,14 @@ def generate_coverage(
 def find_sample_bams(map_base: Path, bam_suffix: str) -> list[tuple[str, str, Path]]:
     """List ``(barcode, rpi, bam_path)`` under *map_base*, sorted.
 
-    A sample folder without ``<rpi>_<bam_suffix>`` is skipped with a warning.
+    An incomplete sample invalidates the whole count table.
     """
     samples: list[tuple[str, str, Path]] = []
-    for barcode_dir in sorted(map_base.iterdir()):
-        if not barcode_dir.is_dir():
-            continue
-        for rpi_dir in sorted(barcode_dir.iterdir()):
-            if not rpi_dir.is_dir():
-                continue
-            bam_path = rpi_dir / f"{rpi_dir.name}_{bam_suffix}"
-            if not bam_path.exists():
-                _LOG.warning(
-                    "No %s_%s in %s/%s, skipping",
-                    rpi_dir.name, bam_suffix, barcode_dir.name, rpi_dir.name,
-                )
-                continue
-            samples.append((barcode_dir.name, rpi_dir.name, bam_path))
+    for rpi_dir in records.sample_folders(map_base):
+        bam_path = rpi_dir / f"{rpi_dir.name}_{bam_suffix}"
+        if not bam_path.is_file():
+            raise CountInputError(f"Missing sample BAM: {bam_path}")
+        samples.append((rpi_dir.parent.name, rpi_dir.name, bam_path))
     return samples
 
 
@@ -351,10 +344,13 @@ def count_directory(
     min_mapq: int,
     housekeeping: str,
     scripts_dir: Path | None = None,
+    source: str = "auto",
+    regions_file: Path | None = None,
 ) -> None:
     """Iterate all barcode/rpi samples and count gene reads.
 
-    Mirrors ``scripts/11_count.sh:110-255`` (run_step_11).
+    Mirrors ``scripts/11_count.sh:110-255`` (run_step_11). ``regions_file`` is where the regions
+    come from, for the record.
     """
     count_dir = output_dir / "11_count"
     cov_dir = count_dir / "coverage"
@@ -362,34 +358,52 @@ def count_directory(
     # BAM source: prefer 09_correct, fallback 07_map
     map_base: Path | None = None
     bam_suffix = "primary.sort.bam"
-    if (map_dir / "09_correct").is_dir():
+    if source in ("07_map", "09_correct"):
+        map_base = map_dir / source
+        if not map_base.is_dir():
+            raise CountInputError(f"Requested count input does not exist: {map_base}")
+        if source == "09_correct":
+            bam_suffix = "corrected.sort.bam"
+    elif (map_dir / "09_correct").is_dir():
         map_base = map_dir / "09_correct"
         bam_suffix = "corrected.sort.bam"
     elif (map_dir / "07_map").is_dir():
         map_base = map_dir / "07_map"
-    elif map_dir.is_dir():
-        # Flat layout — check for any sort.bam files
-        if list(map_dir.glob("*/*.sort.bam")):
-            map_base = map_dir
+        _LOG.info("  NOTE: no 09_correct in %s: the alignments of step 7 are counted", map_dir)
     if map_base is None:
-        _LOG.error("No 09_correct or 07_map directory found in %s", map_dir)
+        _LOG.error("ERROR: No 09_correct or 07_map directory found in %s", map_dir)
         sys.exit(1)
 
     samples = find_sample_bams(map_base, bam_suffix)
+    if not samples:
+        raise CountInputError(f"No sample BAMs found in {map_base}")
     check_count_inputs(samples, regions)
-    count_dir.mkdir(parents=True, exist_ok=True)
-    cov_dir.mkdir(parents=True, exist_ok=True)
 
-    # Merged output
+    # The tables of an earlier run go first, also one of an option that is now off, or of a
+    # region that is no longer asked for. Other files there are the user's.
     merged_file = count_dir / "gene_counts_all.tsv"
-    with open(merged_file, "w") as merged_fh:
+    tables = ["gene_counts_all.tsv", "isoform_discovery.tsv"]
+    if housekeeping:
+        tables.append("gene_counts_normalized.tsv")
+    tables += [f"{b}_{s}_gene_counts.tsv" for b, s, _ in samples]
+    tables += [f"coverage/{b}_{s}_{r.name}.depth.tsv" for b, s, _ in samples for r in regions]
+    step = "09" if map_base.name == "09_correct" else "07"
+    settings = {
+        "regions": regions_file,
+        "housekeeping": housekeeping,
+        "min_frac": min_frac,
+        "min_mapq": min_mapq,
+    }
+    if not records.begin("11", output_dir, {step: map_base}, settings, products=tables):
+        return
+    cov_dir.mkdir(exist_ok=True)
+
+    with records.replacing(merged_file) as merged_fh:
         merged_fh.write("gene\tsample\ttotal_count\tsplice_pattern\tpattern_count\n")
 
-        sample_count = 0
         for bname, rpi_name, bam_path in samples:
             sample_id = f"{bname}/{rpi_name}"
             _LOG.info("  Counting %s ...", sample_id)
-            sample_count += 1
 
             # Per-sample output
             sample_file = count_dir / f"{bname}_{rpi_name}_gene_counts.tsv"
@@ -430,11 +444,7 @@ def count_directory(
                         chrom_missing=result.chrom_missing,
                     )
 
-    if sample_count == 0:
-        _LOG.warning("No samples found with BAMs in %s", map_base)
-        return
-
-    _LOG.info("  Counted %d sample(s) x %d gene(s)", sample_count, len(regions))
+    _LOG.info("  Counted %d sample(s) x %d gene(s)", len(samples), len(regions))
 
     # --- Aggregation helpers (delegated to bash awk functions) ---
     if scripts_dir is None:
@@ -453,6 +463,8 @@ def count_directory(
             str(merged_file), housekeeping, str(norm_file),
         )
 
+    records.finish("11", output_dir, "all")
+
 
 def _run_bash_helper(
     scripts_dir: Path,
@@ -460,14 +472,13 @@ def _run_bash_helper(
     *args: str,
 ) -> None:
     """Shell out to a bash function in scripts/11_count.sh."""
-    # Stub _summary_append + source lib.sh prerequisites
+    # Stub _summary_append + source lib.sh prerequisites. The words are given as arguments:
+    # bash reads a path with a quote or a $ in it as it is.
     cmd = (
-        f"_summary_append() {{ :; }}; "
-        f"source '{scripts_dir}/lib.sh' 2>/dev/null || true; "
-        f"source '{scripts_dir}/11_count.sh' && "
-        f"{func_name} {' '.join(repr(a) for a in args)}"
+        "_summary_append() { :; }; "
+        'source "$1/lib.sh" 2>/dev/null || true; source "$1/11_count.sh" && "${@:2}"'
     )
-    subprocess.run(["bash", "-c", cmd], check=True)
+    subprocess.run(["bash", "-c", cmd, "bash", str(scripts_dir), func_name, *args], check=True)
 
 
 # ---------------------------------------------------------------------------
@@ -482,6 +493,8 @@ def main() -> int:
     )
     parser.add_argument("--input", required=True, dest="input_dir",
                         help="Input dir (parent of 09_correct/ or 07_map/)")
+    parser.add_argument("--source", choices=("auto", "07_map", "09_correct"), default="auto",
+                        help="Select the input step explicitly for workflow runs")
     parser.add_argument("--outdir", required=True,
                         help="Output dir (11_count/ created inside)")
     parser.add_argument("--regions", required=True,
@@ -506,7 +519,7 @@ def main() -> int:
 
     regions = load_regions(Path(args.regions))
     if not regions:
-        _LOG.error("No regions found in %s", args.regions)
+        _LOG.error("ERROR: No regions found in %s", args.regions)
         return 1
 
     _LOG.info("[Step 11py] Gene counting (python orchestrator)")
@@ -523,9 +536,11 @@ def main() -> int:
             min_mapq=args.min_mapq,
             housekeeping=args.housekeeping,
             scripts_dir=scripts_path,
+            source=args.source,
+            regions_file=Path(args.regions),
         )
-    except CountInputError as exc:
-        _LOG.error("%s", exc)
+    except (CountInputError, records.RecordError) as exc:
+        _LOG.error("ERROR: %s", exc)
         return 1
 
     _LOG.info("[Step 11py] Done. Output in %s/11_count", args.outdir)

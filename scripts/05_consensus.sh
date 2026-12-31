@@ -5,9 +5,102 @@
 # Optional: KEEP_INTERMEDIATES (0=clean per-bin dirs after consensus, 1=keep all)
 #           RACON_ARGS (extra racon arguments for every polishing round,
 #           e.g. "--no-trimming"; empty = racon defaults)
+#           WINDOW (racon window: "auto" (default) or a number of bases;
+#           500 = the windows of v1.2.10 and earlier)
+#           RUN_VOTE (1 (default) = runs of one base get the median length of
+#           the reads of the bin, where more than half of these have the pure
+#           run; 0 = as racon wrote them)
 
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+_STEP05_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+_process_sample_05() {
+    local bname="$1" rpi_name="$2" rpi_dir="$3"
+    local output_dir="$4" threads="$5" rounds="$6" preset="$7" keep_intermediates="$8"
+    local racon_args="$9" window="${10}" run_vote="${11}"
+    local cluster_dir="$rpi_dir/UMIclusterfull"
+    local odir="$output_dir/05_consensus/$bname/$rpi_name"
+    local racon_opt=() rc=0
+    [ -z "$racon_args" ] || racon_opt=(-a "$racon_args")
+
+    echo "  Processing $bname / $rpi_name ..."
+    python3 "$_STEP05_DIR/consensus_manifest.py" check "$cluster_dir"
+
+    # Prefer workspace source (longread_umi_L3Rseq/) over conda env copy,
+    # so fixes take effect without rebuilding the Docker image.
+    local base="$_STEP05_DIR/../longread_umi_L3Rseq"
+    [ -f "$base/scripts/consensus_racon.sh" ] || base="$CONDA_PREFIX/longread_umi"
+
+    # The script ends with a status other than 0 when minimap2, racon or gawk
+    # failed for a bin (after the other bins are done; the reasons are in
+    # bins_failed.tsv, which stays in the folder).
+    LONGREAD_UMI_PATH="${LONGREAD_UMI_PATH:-$base}" \
+        bash "$base/scripts/consensus_racon.sh" \
+        -d "$cluster_dir" \
+        -o "$odir" \
+        -t "$threads" \
+        -r "$rounds" \
+        -p "$preset" \
+        -w "$window" \
+        ${racon_opt[@]+"${racon_opt[@]}"} || rc=$?
+
+    # Cleanup per-bin intermediates (ovlp.paf, *_centroids.fa, per-bin dirs)
+    # The merged consensus_*.fa is the only output needed by step 06.
+    if [ "$keep_intermediates" -eq 0 ] && [ -d "$odir" ]; then
+        find "$odir" -mindepth 1 -maxdepth 1 -type d -exec rm -rf {} +
+    fi
+    if [ "$rc" -ne 0 ]; then
+        echo "  ERROR: $bname/$rpi_name: consensus failed (exit status $rc). See above and any bins_failed.tsv in $odir." >&2
+        return 1
+    fi
+
+    # Runs of one base (10 bases or more, in practice the poly(A) tail) get the
+    # median length of the reads of the bin. racon writes such a run longer than
+    # the reads have it, the more so the longer the run and the more reads, and
+    # its length changed with the order of the reads
+    # (src/l3rseq/homopolymer_vote.py). The changed runs are listed in
+    # runs_set_to_read_median.tsv. All others stay as they are and are listed in
+    # runs_left_open.tsv: nothing but the length of a pure run is changed.
+    # run_vote 0 = the runs as racon wrote them (v1.2.10).
+    local fa voted n_seq n_set n_open
+    fa=$(find "$odir" -maxdepth 1 -name 'consensus_*.fa' | sort | awk 'NR == 1')
+    if [ "$run_vote" = 1 ] && [ -n "$fa" ] && [ -s "$fa" ]; then
+        voted=$(PYTHONPATH="$_L3RSEQ_SRC${PYTHONPATH:+:$PYTHONPATH}" python3 -m l3rseq.homopolymer_vote \
+            --consensus "$fa" --bins "$cluster_dir" --out "$fa" \
+            --changes "$odir/runs_set_to_read_median.tsv" \
+            --open "$odir/runs_left_open.tsv" \
+            --ends "$odir/ends_set_to_reads.tsv" --threads "$threads")
+        IFS=$'\t' read -r n_seq n_set n_open <<< "$voted"
+        echo "    $bname/$rpi_name: a single-base run set to the median of the reads in $n_set of $n_seq sequences; $n_open run(s) left as racon wrote them (runs_left_open.tsv)"
+    fi
+
+    # Independently reconcile input names and sizes against the final FASTA and
+    # the no-consensus table, before the bins may be deleted.
+    local counts n_bins n_cons n_lost
+    counts=$(python3 "$_STEP05_DIR/consensus_manifest.py" finish "$cluster_dir" "$odir")
+    read -r n_bins n_cons <<< "$counts"
+    n_lost=$(( n_bins - n_cons ))
+    if [ $(( n_lost * 20 )) -gt "$n_bins" ]; then
+        echo "  WARNING: $bname/$rpi_name: $n_lost of $n_bins UMI bins gave no consensus sequence although every tool call succeeded (more than 5%; see bins_no_consensus.tsv)" >&2
+    elif [ "$n_lost" -gt 0 ]; then
+        echo "    $bname/$rpi_name: $n_lost of $n_bins UMI bins gave no consensus sequence (bins_no_consensus.tsv)"
+    fi
+    if [ "$n_cons" -eq 0 ]; then
+        # No bin, or no bin whose reads gave a consensus (a failed tool is an error above).
+        echo "  WARNING: $bname/$rpi_name: 0 consensus sequences" >&2
+    fi
+    finish_unit 05 "$output_dir" "$bname/$rpi_name"
+    _summary_append "$output_dir" "$bname" "$rpi_name" "05" "consensus_seqs" "$n_cons" || echo "  WARNING: Failed to write summary metric" >&2
+    echo "    $bname/$rpi_name: $n_cons consensus sequences"
+}
+
+# After a failed sample: no consensus of it for step 06 or the user. The table of
+# reasons stays.
+_process_sample_05_on_failure() {
+    local bname="$1" rpi_name="$2" output_dir="$4"
+    rm -f "$output_dir/05_consensus/$bname/$rpi_name"/consensus_*.fa
+}
 
 run_step_05() {
     local input_dir="$1"
@@ -17,129 +110,20 @@ run_step_05() {
     local preset="$5"
     local keep_intermediates="${6:-0}"
     local racon_args="${7:-}"
-    local _racon_opt=()
-    [ -n "$racon_args" ] && _racon_opt=(-a "$racon_args")
+    local window="${8:-auto}"
+    local run_vote="${9:-1}"
 
-    mkdir -p "$output_dir/05_consensus"
+    begin_step 05 "$output_dir" 04="$input_dir" -- consensus_rounds="$rounds" consensus_preset="$preset" \
+        consensus_racon_args="$racon_args" consensus_window="$window" consensus_run_vote="$run_vote" || return 1
 
     echo "[Step 05] Generating consensus sequences ..."
     echo "  minimap2 settings: -x $preset"
-    [ -n "$racon_args" ] && echo "  racon extra arguments: $racon_args"
-    local _step05_count=0
+    [ -z "$racon_args" ] || echo "  racon extra arguments: $racon_args"
+    echo "  racon window: $window"
+    [ "$run_vote" != 1 ] || echo "  runs of one base: median length of the reads of the bin"
 
-    # Prefer workspace source (longread_umi_L3Rseq/) over conda env copy,
-    # so fixes take effect without rebuilding the Docker image.
-    local _script_dir
-    _script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-    local _cons_script="$_script_dir/../longread_umi_L3Rseq/scripts/consensus_racon.sh"
-    local _longread_umi_path="$_script_dir/../longread_umi_L3Rseq"
-    if [ ! -f "$_cons_script" ]; then
-        _cons_script="$CONDA_PREFIX/longread_umi/scripts/consensus_racon.sh"
-        _longread_umi_path="$CONDA_PREFIX/longread_umi"
-    fi
-
-    for barcode_dir in "$input_dir"/*/; do
-        [ -d "$barcode_dir" ] || continue
-
-        local bname
-        bname=$(basename "$barcode_dir")
-
-        for rpi_dir in "$barcode_dir"/*/; do
-            [ -d "$rpi_dir" ] || continue
-
-            local rpi_name
-            rpi_name=$(basename "$rpi_dir")
-
-            local _cons_dir="$output_dir/05_consensus/$bname/$rpi_name"
-
-            # Resume support: skip RPIs that already completed.
-            # Checked BEFORE UMIclusterfull — after cleanup, UMIclusterfull
-            # is gone but .done proves the consensus FASTA was already built.
-            if [ -f "$_cons_dir/.done" ]; then
-                echo "  Skipping $bname / $rpi_name (already complete)"
-                continue
-            fi
-
-            local cluster_dir="$rpi_dir/UMIclusterfull"
-            if [ ! -d "$cluster_dir" ]; then
-                echo "  WARNING: No UMIclusterfull directory in $bname/$rpi_name, skipping (run step 04 first)"
-                continue
-            fi
-
-            # Clean up any partial output from an interrupted run
-            rm -rf "$_cons_dir"
-
-            _step05_count=$((_step05_count + 1))
-            echo "  Processing $bname / $rpi_name ..."
-            mkdir -p "$output_dir/05_consensus/$bname"
-
-            LONGREAD_UMI_PATH="${LONGREAD_UMI_PATH:-$_longread_umi_path}" \
-                bash "$_cons_script" \
-                -d "$cluster_dir" \
-                -o "$_cons_dir" \
-                -t "$threads" \
-                -r "$rounds" \
-                -p "$preset" \
-                ${_racon_opt[@]+"${_racon_opt[@]}"}
-
-            # Cleanup per-bin intermediates (ovlp.paf, *_centroids.fa, per-bin dirs)
-            # The merged consensus_*.fa is the only output needed by step 06.
-            if [ "$keep_intermediates" -eq 0 ]; then
-                find "$_cons_dir" -mindepth 1 -maxdepth 1 -type d -exec rm -rf {} +
-            fi
-
-            # Mark complete AFTER cleanup — this is the resume marker. Not when
-            # there were bins but no consensus sequence came out (racon failed
-            # for every bin, e.g. a wrong consensus_racon_args): the sample
-            # must be redone on the next run, and `L3Rseq run` keeps its bins.
-            local _n_bins _n_cons
-            _n_bins=$(find "$cluster_dir" -name '*bins.fastq' 2>/dev/null | wc -l)
-            _n_cons=$(cat "$_cons_dir"/consensus_*.fa 2>/dev/null | grep -c '^>' || true)
-            if [ "$_n_bins" -gt 0 ] && [ "${_n_cons:-0}" -eq 0 ]; then
-                echo "  WARNING: $bname/$rpi_name: no consensus sequence from $_n_bins UMI bin(s); not marked complete" >&2
-            else
-                touch "$_cons_dir/.done"
-                # A few bins without a consensus are normal (in the real runs
-                # checked for v1.2.3: 216 of 2.24 million bins, at most 0.5%
-                # of a sample). They used to disappear without a word. Many
-                # of them point to a failing tool (racon or minimap2 killed).
-                local _n_lost=$(( _n_bins - ${_n_cons:-0} ))
-                if [ "$_n_lost" -gt 0 ]; then
-                    if [ $(( _n_lost * 20 )) -gt "$_n_bins" ]; then
-                        echo "  WARNING: $bname/$rpi_name: $_n_lost of $_n_bins UMI bins gave no consensus sequence (more than 5%; a tool may have failed - re-run with --verbose to see tool errors)" >&2
-                    else
-                        echo "    $bname/$rpi_name: $_n_lost of $_n_bins UMI bins gave no consensus sequence"
-                    fi
-                fi
-            fi
-
-        done
-    done
-
-    if [ "$_step05_count" -eq 0 ]; then
-        echo "  WARNING: No UMI bins found in $input_dir. Check step 04 output." >&2
-    fi
-
-    # Summary: count consensus sequences per RPI
-    for _cdir in "$output_dir"/05_consensus/*/*; do
-        [ -d "$_cdir" ] || continue
-        local _bname _rname
-        _bname=$(basename "$(dirname "$_cdir")")
-        _rname=$(basename "$_cdir")
-        local _fa
-        _fa=$(find "$_cdir" -maxdepth 1 -name 'consensus_*.fa' 2>/dev/null | head -1)
-        if [ -n "$_fa" ] && [ -f "$_fa" ]; then
-            local _ncons
-            _ncons=$(grep -c '^>' "$_fa" || true)
-            echo "    $_bname/$_rname: $_ncons consensus sequences"
-            if [ "$_ncons" -eq 0 ]; then
-                # Step 04 produced bins for this RPI, so zero consensus means racon
-                # failed on every bin (e.g. bad racon arguments); tool stderr is
-                # hidden unless --verbose.
-                echo "  WARNING: $_bname/$_rname: 0 consensus sequences from its UMI bins - racon likely failed (re-run with --verbose to see tool errors)" >&2
-            fi
-            _summary_append "$output_dir" "$_bname" "$_rname" "05" "consensus_seqs" "$_ncons" || echo "  WARNING: Failed to write summary metric" >&2
-        fi
-    done
+    iterate_samples "$input_dir" _process_sample_05 "$output_dir" "$threads" "$rounds" "$preset" \
+        "$keep_intermediates" "$racon_args" "$window" "$run_vote"
+    report_failed_samples 05 || return 1
     echo "[Step 05] Done. Output in $output_dir/05_consensus/"
 }

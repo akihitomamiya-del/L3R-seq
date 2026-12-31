@@ -122,3 +122,43 @@ def rebuild_cigar(cigar_str: str, match_counter: int) -> tuple[str, int]:
     if new_s == 0:
         return f"{body}{new_m}M", 0
     return f"{body}{new_m}M{new_s}S", new_s
+
+
+# Leading "<m>S<n>M" (after an optional hard clip), for extend_cigar_left.
+_LEADING_SM_RE = re.compile(r"^((?:\d+H)?)(\d+)S(\d+)M")
+
+
+def leading_softclip(cigar_str: str) -> int:
+    """Length of the leading soft clip, 0 if the alignment does not start with one.
+
+    Only a soft clip that is directly followed by an M operation counts
+    (the shape :func:`extend_cigar_left` can change).
+    """
+    match = _LEADING_SM_RE.match(cigar_str)
+    return int(match.group(2)) if match else 0
+
+
+def extend_cigar_left(cigar_str: str, restored: int) -> str:
+    """Move ``restored`` bases from the leading soft clip into the first M.
+
+    The counterpart of :func:`rebuild_cigar` for the 5' end. The caller also
+    has to lower the alignment start by ``restored``. A CIGAR that does not
+    start with ``<m>S<n>M`` is returned unchanged, as is any CIGAR when
+    ``restored`` is not between 1 and the clip length.
+
+    Examples:
+        >>> extend_cigar_left("3S100M5S", 3)
+        '103M5S'
+        >>> extend_cigar_left("5S100M", 2)
+        '3S102M'
+    """
+    match = _LEADING_SM_RE.match(cigar_str)
+    if match is None:
+        return cigar_str
+    clip = int(match.group(2))
+    if restored < 1 or restored > clip:
+        return cigar_str
+    new_m = int(match.group(3)) + restored
+    left = clip - restored
+    head = f"{match.group(1)}{left}S" if left else match.group(1)
+    return f"{head}{new_m}M{cigar_str[match.end():]}"

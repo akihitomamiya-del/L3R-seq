@@ -53,7 +53,7 @@ Clone the repo, open in VS Code, and select **Reopen in Container**, then choose
 To verify the installation with synthetic test data:
 
 ```bash
-bash tests/run_tests.sh --quick     # smoke test (~30s)
+bash tests/run_tests.sh --quick     # smoke test (~3 min)
 L3Rseq viewer                       # open the viewer (check Ports tab for URL)
 ```
 
@@ -96,11 +96,15 @@ This runs the core pipeline (steps 01–10). Use `--start-at` and `--stop-at` to
 --umi-parallel-jobs 8     # run 8 RPIs concurrently in step 04 (default: 1 = serial)
 ```
 
-**The two paths.** For the same samples both give the same corrected BAMs, CSV files and gene counts (checked by `tests/run_tests_snake.sh`). They differ in a few things around that:
+**Choosing a launcher**
 
-- Only `L3Rseq run` writes `pipeline_summary.tsv` and a run log, cleans and indexes the reference (or stages a copy when it is read-only), and accepts any barcode-folder and RPI names. Snakemake needs folders named `barcode<number>` and RPI names `RPI_<number>`.
-- Right-clip BLAST (step 09): `L3Rseq run` uses the databases in `resources/blast/` when they have been built (see [BLAST databases](docs/adaptation.md#blast-databases)); Snakemake uses BLAST only when `blast_db` is set in the config. Step 09 prints a warning when BLAST is off.
-- Both skip RPI files with fewer than 10 reads at step 04.
+Both launchers use the same step implementations and give the same results. An output folder holds one run: the same command again continues it when it was stopped. **Use a fresh output folder for other raw reads, other settings or another version of the pipeline.** See [Run folders](docs/run-folders.md).
+
+- `L3Rseq run` adds a summary and run log and accepts custom sample names. Snakemake expects `barcode<number>` input directories. RPI IDs can contain letters, digits, underscores, dots and hyphens. Reserve `unclassified` for unassigned reads. A panel named `study_B01.fasta` requires the matching sibling, such as `study_B02.fasta`, for each barcode.
+- Both skip RPI files below 10 reads. A successful sample with no bins stays in a mixed run. A cohort without usable bins fails.
+- Specify [BLAST databases](docs/adaptation.md#blast-databases) explicitly. Empty settings disable the searches even if local databases exist.
+- Setting `regions` enables step 11. With `skip_correct: true` it is required and counts come directly from step 07. Setting `flag_bins: true` enables step 12 on corrected runs. An explicit CLI `--stop-at` ends before these optional analyses.
+- Check the [troubleshooting guide](docs/troubleshooting.md) before comparing earlier consensus sequences, mapping rescues or restored ends. Restoration is experimental and off by default.
 
 **Performance notes.**
 
@@ -198,7 +202,7 @@ Output goes to `results/11_count/`. `count` runs in Python (`src/l3rseq/count.py
 - **Gene-level counting** -- qPCR-style molecule counting with isoform discovery and housekeeping normalization
 - **Built-in viewer** -- browser-based [IGV.js alignment viewer](docs/adaptation.md#alignment-viewer) with SAM tag sorting/coloring
 - **Noise separation** -- per-read noise count distinguishes editing from residual sequencing errors
-- **Flexible entry** -- enter at any step with `--start-at` / `--stop-at`; with Snakemake, a re-run skips what is already complete
+- **Flexible entry** -- enter at any step with `--start-at` / `--stop-at`; the same command again skips what is already complete
 - **Parallel execution** -- Snakemake DAG parallelism (recommended) or bash `--umi-parallel-jobs N` for step-04 RPI-level concurrency
 
 ## Output
@@ -231,6 +235,7 @@ Step 09 annotates each read with custom SAM tags, visible in the viewer and expo
 | IR | Intron retention count (count of retained introns) |
 | DS | Double-sorter key (3' end x 10000 + tail length; for two-axis sorting in the viewer). Not in the BAM for reads ending beyond position ~214,748, but always in the CSV |
 | mL | Matched length: reference span of the alignment after correction (M + D + N) |
+| r5, r3 | Only with `--restore-clipped-ends`: bases that step 09 moved from the 5' / 3' soft clip into the alignment (CSV columns `restored_5prime`, `restored_3prime`) |
 
 ## Docker usage
 
@@ -297,6 +302,7 @@ docker compose run l3rseq L3Rseq run \
 |---|---|
 | [Adaptation](docs/adaptation.md) | Adapting to your experiment, viewer guide, CIGAR-walk, splicing, gene counting |
 | [Requirements](docs/requirements.md) | Platform support, conda environments |
+| [Run folders](docs/run-folders.md) | Repeating, continuing and copying a run; messages |
 | [Code overview](docs/code-overview.md) | Architecture, data flow, per-file summaries |
 | [Development](docs/development.md) | Viewer development, Snakemake, config model, Docker builds |
 | [Testing](docs/testing.md) | Test suite structure, coverage gaps, known issues |

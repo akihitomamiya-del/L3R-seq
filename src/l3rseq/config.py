@@ -15,6 +15,8 @@ of variable are produced:
    (``input_dir``, ``ref``, ``regions``, ...). These enable the dispatcher's
    ``CLI > YAML > fallback`` precedence for flags that used to have no YAML
    tier at all.
+3. ``YAML_SETTINGS``, an array with ``<key>=<value>`` for every key of the file: a late start
+   compares them with those that the results were made with (``records.check_said``).
 
 All values are emitted shell-quoted via :func:`shlex.quote`, so adapter strings
 containing ``$``, ``;``, and ``=`` round-trip safely through ``eval``.
@@ -57,20 +59,26 @@ YAML_TO_BASH: dict[str, str] = {
     "umi_sample_size": "DEFAULT_SAMPLE_SIZE",
     "umi_flank5": "DEFAULT_UMI_FLANK5",
     "umi_flank3": "DEFAULT_UMI_FLANK3",
+    "umi_flank_errors": "DEFAULT_UMI_FLANK_ERRORS",
     "umi_join_ratio": "DEFAULT_UMI_JOIN_RATIO",
+    "umi_join_length_tol": "DEFAULT_UMI_JOIN_LENGTH_TOL",
     # Step 05 — consensus
     "consensus_rounds": "DEFAULT_CONSENSUS_ROUNDS",
     "consensus_preset": "DEFAULT_CONSENSUS_PRESET",
     "consensus_racon_args": "DEFAULT_CONSENSUS_RACON_ARGS",
+    "consensus_window": "DEFAULT_CONSENSUS_WINDOW",
+    "consensus_run_vote": "DEFAULT_CONSENSUS_RUN_VOTE",
     # Step 06 — target extraction
     "target_fwd": "DEFAULT_TARGET_FWD",
     "target_rev": "DEFAULT_TARGET_REV",
     "target_min_overlap": "DEFAULT_TARGET_MIN_OVERLAP",
     # Step 07 — mapping
     "map_preset": "DEFAULT_MAP_PRESET",
+    "map_second_pass": "DEFAULT_MAP_SECOND_PASS",
     # Step 08 — variants
     "min_af": "DEFAULT_MIN_AF",
     "lofreq_args": "DEFAULT_LOFREQ_ARGS",
+    "lofreq_strand_filter": "DEFAULT_LOFREQ_STRAND_FILTER",
     "pattern": "DEFAULT_PATTERN",
     # Step 09 — tail correction
     "clip_thresh": "DEFAULT_CLIP_THRESH",
@@ -83,11 +91,18 @@ YAML_TO_BASH: dict[str, str] = {
 RUN_SCOPED_KEYS: tuple[str, ...] = (
     "input_dir",
     "output_dir",
+    "concat_prefix",
     "ref",
     "rpi_fasta",
     "umi_method",
+    "skip_correct",
+    "flag_bins",
+    "flag_low_reads",
+    "low_reads_span",
     "count_pattern",
+    "exclude_conversions",
     "repair_indel_pairs",
+    "restore_clipped_ends",
     "keep_chimeric",
     "introns",
     "umi_probe",
@@ -98,6 +113,41 @@ RUN_SCOPED_KEYS: tuple[str, ...] = (
     "min_frac",
     "min_mapq",
 )
+
+
+#: The default of umi_flank3 until v1.2.10 ended in the base of the adapter oligo. The reads carry
+#: an A there (the PCR primer writes that base), so it used up one of the errors allowed.
+OLD_FLANK3 = "TGGAATTCTCGGGTGCCAAGGC"
+FLANK3 = "TGGAATTCTCGGGTGCCAAGGA"
+
+_SWITCHES = {
+    "demux_drop_ambiguous", "consensus_run_vote", "lofreq_strand_filter",
+    "keep_chimeric", "restore_clipped_ends", "repair_indel_pairs", "umi_flank3_literal",
+    "skip_correct", "flag_bins", "flag_low_reads",
+}
+
+
+def normalize_options(config: dict[str, Any]) -> dict[str, Any]:
+    """Use one switch vocabulary for YAML, bash and Snakemake overrides."""
+    result = dict(config)
+    for key in _SWITCHES.intersection(config):
+        text = str(config[key]).strip().lower()
+        if text in ("true", "yes", "on", "1"):
+            result[key] = True
+        elif text in ("false", "no", "off", "0", "", "none"):
+            result[key] = False
+        else:
+            raise ValueError(f"config key {key!r} must be true or false, got {config[key]!r}")
+    if "low_reads_span" in config:
+        span = str(config["low_reads_span"])
+        if not span.isdecimal():
+            raise ValueError("low_reads_span must be a nonnegative integer")
+        result["low_reads_span"] = int(span)
+    if config.get("umi_flank3") == OLD_FLANK3 and not result.get("umi_flank3_literal"):
+        print(f"NOTE: umi_flank3 {OLD_FLANK3} (the default until v1.2.10) is read as {FLANK3}, the "
+              "flank as it stands in the reads.", file=sys.stderr)
+        result["umi_flank3"] = FLANK3
+    return result
 
 
 def load_yaml(path: Path) -> dict[str, Any]:
@@ -135,7 +185,7 @@ def _format_scalar(value: Any) -> str:
 def emit_bash(config: dict[str, Any]) -> str:
     """Emit ``eval``-safe bash assignments for a loaded config dict.
 
-    Produces two blocks:
+    Produces three blocks:
 
     1. ``DEFAULT_*`` assignments for every key in :data:`YAML_TO_BASH` that is
        present in *config*. Missing keys are silently skipped — the bash
@@ -143,12 +193,14 @@ def emit_bash(config: dict[str, Any]) -> str:
     2. ``YAML_*`` assignments for every key in :data:`RUN_SCOPED_KEYS` that is
        present in *config*. These enable dispatcher-side YAML fallback for
        run-scoped flags (input_dir, ref, regions, ...).
+    3. ``YAML_SETTINGS=(<key>=<value> ...)`` with every key of the file.
 
     The nested ``threads:`` block is flattened to ``YAML_THREADS_<NAME>``.
 
     All values are passed through :func:`shlex.quote`, so strings containing
     ``$``, ``;``, ``=``, single quotes, or whitespace round-trip safely.
     """
+    config = normalize_options(config)
     lines: list[str] = []
 
     for yaml_key, bash_name in YAML_TO_BASH.items():
@@ -168,7 +220,9 @@ def emit_bash(config: dict[str, Any]) -> str:
             bash_name = f"YAML_THREADS_{str(name).upper()}"
             lines.append(f"{bash_name}={shlex.quote(_format_scalar(value))}")
 
-    return "\n".join(lines) + ("\n" if lines else "")
+    settings = [f"{k}={_format_scalar(v)}" for k, v in config.items() if k != "threads"]
+    lines.append(f"YAML_SETTINGS=({' '.join(map(shlex.quote, settings))})")
+    return "\n".join(lines) + "\n"
 
 
 def emit_json(config: dict[str, Any]) -> str:
@@ -199,7 +253,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     try:
-        cfg = load_yaml(args.config_file)
+        cfg = normalize_options(load_yaml(args.config_file))
     except Exception as exc:  # noqa: BLE001 — surface to bash, keep dispatcher running
         print(f"l3rseq.config: failed to parse {args.config_file}: {exc}", file=sys.stderr)
         return 3

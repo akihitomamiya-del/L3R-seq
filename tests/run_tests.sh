@@ -12,13 +12,13 @@
 #                           runs Test 1c, Test 2 (1 sample only), Test 3, Test 4, Test 5
 #                           implies --skip-preprocess
 #   With --no-viewer:       skip IGV viewer after tests complete
-#   With --test N:          run only test block N (1, 1b, 1c, 1d, 1e, 1f, 1g, 1h, 2, 2b, 3, 4, 5, 6, 7, 8, 9)
+#   With --test N:          run only test block N (1, 1b, 1c, 1d, 1e, 1f, 1g, 1h, 1i, 1j, 2, 2b, 3, 4, 5, 6, 7, 8, 9)
 #                           aliases: preprocess=1, negative=1c, smallrpi=1e, longread=1f, umiassign=1g,
-#                           umijoin=1h, pipeline=2, slam=3,
+#                           umijoin=1h, umiinsert=1i, secondpass=1j, pipeline=2, slam=3,
 #                           splice=4, blast=5, viewer=6, plots=7, counting=8,
 #                           shell=9, dispatcher=dispatcher
 #
-# Timing reference (measured at 199 checks; 283 now, all steps 01-10):
+# Timing reference (measured at 199 checks; there are more now, all steps 01-10):
 #
 #   Codespaces 4-core (AMD EPYC 7763, 4 vCPU / 32 GB RAM):
 #     Full run:  ~90s
@@ -124,6 +124,8 @@ while [ $# -gt 0 ]; do
                 longread)    RUN_TEST="1f" ;;
                 umiassign)   RUN_TEST="1g" ;;
                 umijoin)     RUN_TEST="1h" ;;
+                umiinsert)   RUN_TEST="1i" ;;
+                secondpass)  RUN_TEST="1j" ;;
                 pipeline)    RUN_TEST="2" ;;
                 slam)        RUN_TEST="3" ;;
                 splice)      RUN_TEST="4" ;;
@@ -158,26 +160,14 @@ if [ ! -f "$REF" ]; then
     exit 1
 fi
 
-# Pre-flight: verify racon can actually polish (not just print --version).
-# The bioconda arm64 binary crashes with SIGILL on Apple Silicon Docker Desktop
-# when spoa's SIMD code runs.  Catch this early with a clear message.
+# Pre-flight: racon must polish, and like the original racon 1.5.0. One compiled for another
+# processor still prints its version and stops only here.
 conda activate longread_umi 2>/dev/null
-_racon_ok=0
-echo ">t" > /tmp/_racon_test.fa; echo "ACGTACGT" >> /tmp/_racon_test.fa
-printf "@r\nACGTACGT\n+\nIIIIIIII\n" > /tmp/_racon_test.fq
-printf "r\t0\tt\t1\t255\t8M\t*\t0\t0\tACGTACGT\tIIIIIIII\n" > /tmp/_racon_test.sam
-if racon /tmp/_racon_test.fq /tmp/_racon_test.sam /tmp/_racon_test.fa > /dev/null 2>&1; then
-    _racon_ok=1
-fi
-rm -f /tmp/_racon_test.fa /tmp/_racon_test.fq /tmp/_racon_test.sam
-conda deactivate 2>/dev/null
-if [ "$_racon_ok" -eq 0 ]; then
-    echo "ERROR: racon crashes during polishing (likely SIGILL on arm64)."
-    echo "  The container image needs rebuilding — see Dockerfile comments."
-    echo "  Quick fix: rebuild racon from source inside the container:"
-    echo "    sudo bash -c 'cd /tmp && curl -fsSL https://github.com/lbcb-sci/racon/archive/refs/tags/1.5.0.tar.gz | tar xz && cd racon-1.5.0 && mkdir build && cd build && cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=\"-march=armv8-a\" -Dspoa_optimize_for_native=OFF .. && make -j\$(nproc) && cp bin/racon /opt/miniforge/envs/longread_umi/bin/racon'"
+if ! bash "$SCRIPT_DIR/check_racon.sh" racon; then
+    echo "  Use the current image, or build it again (docs/troubleshooting.md, \"racon SIGILL\")."
     exit 1
 fi
+conda deactivate 2>/dev/null
 
 echo "========================================"
 echo "L3Rseq Pipeline Tests"
@@ -204,8 +194,15 @@ SUITE_START=$SECONDS
 # skips test 2.  Test 2 overwrites this after running the pipeline.
 OUT="$OUTPUT_DIR/pipeline_CT"
 
-# Clean previous output
-rm -rf "$OUTPUT_DIR"
+# Keep prerequisites for blocks that consume earlier results.
+if [ "$RUN_TEST" = 1b ]; then
+    [ -d "$OUTPUT_DIR/full_preprocess/03_demux" ] || { echo "Run test 1 before 1b" >&2; exit 1; }
+elif [[ "$RUN_TEST" = 2b || "$RUN_TEST" = 7 || "$RUN_TEST" = 8 ]]; then
+    [ -d "$OUT/07_map" ] || { echo "Run test 2 before $RUN_TEST" >&2; exit 1; }
+    if [ "$RUN_TEST" = 2b ]; then rm -rf "$OUTPUT_DIR/pipeline_CTAG"; fi
+else
+    rm -rf "$OUTPUT_DIR"
+fi
 mkdir -p "$OUTPUT_DIR"
 
 # ---------------------------------------------------------------------------
@@ -259,6 +256,7 @@ fi  # should_run 1
 # Test 1b: Optional filter step (depends on test 1 output)
 # ---------------------------------------------------------------------------
 if [ "$SKIP_PREPROCESS" -eq 0 ] && { should_run 1 || should_run 1b; }; then
+    if [ "$RUN_TEST" = 1b ]; then T_START=$SECONDS; fi
     echo "[TEST 1b] Optional filter step"
     echo ""
 
@@ -440,8 +438,11 @@ fi  # should_run 1d
 # ---------------------------------------------------------------------------
 # Step 03 writes a FASTQ for every RPI in --rpi-fasta, so RPIs that are not in
 # the library reach step 04 empty or with a few misassigned reads. Step 04 must
-# skip them and go on (v1.2.1 stopped the whole run at the first one), with
-# both UMI methods. Also the only test that runs UMIC-seq on reads.
+# go on (v1.2.1 stopped the whole run at the first one), with both UMI
+# methods: a file under 10 reads is no sample; a file with 10 reads or more
+# and no UMI bin is an empty sample with longread-umi (its folder stays, with
+# no_umi_bins.txt and an empty UMIclusterfull/; until v1.2.10 it was removed)
+# and with UMIC-seq. Also the only test that runs UMIC-seq on reads.
 
 if should_run 1e; then
 T_START=$SECONDS
@@ -467,11 +468,15 @@ for _u_m in longread-umi umic-seq; do
     else
         fail "Step 04 ($_u_m) stopped on an empty or small RPI file (see $_u_dir/$_u_m.log)"
     fi
-    check_exact "Step 04 ($_u_m): only the real sample has output" \
-        "$(ls "$_u_dir/$_u_m/04_umi/barcode01" 2>/dev/null | tr '\n' ' ')" "barcode01_RPI_1 "
+    _u_want="barcode01_RPI_1 barcode01_RPI_12 "
+    check_exact "Step 04 ($_u_m): real and empty samples are present" \
+        "$(ls "$_u_dir/$_u_m/04_umi/barcode01" 2>/dev/null | tr '\n' ' ')" "$_u_want"
+    check_exact "Step 04 ($_u_m): the sample without UMI bins has the marker file and no bin" \
+            "$([ -s "$_u_dir/$_u_m/04_umi/barcode01/barcode01_RPI_12/no_umi_bins.txt" ] && echo marker) $(find "$_u_dir/$_u_m/04_umi/barcode01/barcode01_RPI_12/UMIclusterfull" -name '*bins.fastq' 2>/dev/null | wc -l | tr -d ' ')" \
+            "marker 0"
     check_exact "Step 04 ($_u_m): files under 10 reads are skipped before the UMI tool runs" \
         "$(grep -c '^  Skipping barcode01/' "$_u_dir/$_u_m.log" || true)" "2"
-    check_exact "Step 04 ($_u_m): a sample without a UMI group is reported and skipped" \
+    check_exact "Step 04 ($_u_m): a sample without a UMI group is reported" \
         "$(grep -c 'WARNING: barcode01/barcode01_RPI_12: no UMI bins' "$_u_dir/$_u_m.log" || true)" "1"
     if "$PIPELINE_DIR/L3Rseq" umi --input "$_u_dir/bad" --outdir "$_u_dir/${_u_m}_bad" "${_u_args[@]}" \
         > "$_u_dir/${_u_m}_bad.log" 2>&1; then
@@ -485,9 +490,12 @@ check_exact "Step 04 (longread-umi): UMI bins for barcode01_RPI_1" \
 # The UMI is read by position: a UMI that contains something like the short
 # flank is kept (until v1.2.6 such reads were dropped: 962 of these 1,720 reads
 # got a UMI and there were 115 bins), and the QC table gives the reads that
-# went in as total_reads, not the reads with a UMI.
+# went in as total_reads, not the reads with a UMI. (1,517 until v1.2.10:
+# four errors were allowed in the long flank, one of them used up by the old
+# default flank; with the flank as it stands in the reads and three errors
+# one read with four errors is no longer found.)
 check_exact "Step 04 (longread-umi): reads in, reads with a UMI (QC table)" \
-    "$(awk -F'\t' '$2 == "total_reads" || $2 == "umis_extracted" { printf "%s ", $3 }' "$_u_dir/longread-umi/04_umi/barcode01/barcode01_RPI_1/read_binning/umi_cluster_stats.tsv" 2>/dev/null)" "1720 1517 "
+    "$(awk -F'\t' '$2 == "total_reads" || $2 == "umis_extracted" { printf "%s ", $3 }' "$_u_dir/longread-umi/04_umi/barcode01/barcode01_RPI_1/read_binning/umi_cluster_stats.tsv" 2>/dev/null)" "1720 1516 "
 check_exact "Step 04 (umic-seq): UMI bins for barcode01_RPI_1" \
     "$(find "$_u_dir/umic-seq/04_umi/barcode01/barcode01_RPI_1/UMIclusterfull" -name '*bins.fastq' | wc -l | tr -d ' ')" "186"
 echo "  ⏱ Test 1e: $(( SECONDS - T_START ))s"
@@ -588,7 +596,7 @@ set +e
     export USEARCH="$_lr/vsearch_killed_for_rpi2" USEARCH_SORTOUT_FLAG="--output" \
         USEARCH_MINSIZE_FLAG="" USEARCH_MINSEQLENGTH_FLAG="--minseqlength 1"
     source "$PIPELINE_DIR/scripts/04_umi.sh"
-    run_step_04 "$_lr/two" "$_lr/two_out" "" 15 down 33 24 3 "15 29 1" 50 longread-umi CTGAC TGGAATTCTCGGGTGCCAAGGC
+    run_step_04 "$_lr/two" "$_lr/two_out" "" 15 down 33 24 3 "15 29 1" 50 longread-umi CTGAC TGGAATTCTCGGGTGCCAAGGA
 ) > "$_lr/two.log" 2>&1
 _lr_rc=$?
 set -e
@@ -775,7 +783,7 @@ check_exact "Step 04, join: table of the joined UMIs (a chain of two, a tie, exa
     "$(awk -F'\t' 'NR > 1 { print $2 ":" $3 ":" $4 ":" $6 ":" $8 ":" $9 ":" $10 }' "$_uj_j/read_binning/umi_joined.tsv" 2>/dev/null | LC_ALL=C sort | tr '\n' ' ')" \
     "CATGGTCAAGTCGTA:2:left_out:::2:2 GCGTTGCAAGCTTAG:2:joined:ACGTTGCAAGCTTAG:1:1:1 GGATCCACGATCCAT:2:joined:GGATCCACGATGCAA:2:1:1 GGATCCACGATGCAT:10:joined:GGATCCACGATGCAA:1:1:1 TACCAGTTCGGATAA:2:joined:TACCAGTTCGGATAC:1:1:1 "
 check_exact "Step 04, join: header of the table" "$(awk 'NR == 1' "$_uj_j/read_binning/umi_joined.tsv" 2>/dev/null | tr '\t' ' ')" \
-    "umi sequence reads status joined_to joined_to_sequence joined_to_reads substitutions larger_neighbours candidate_bins"
+    "umi sequence reads status joined_to joined_to_sequence joined_to_reads substitutions larger_neighbours candidate_bins inserted_base_neighbours neighbours_refused length reads_at_length reads_with_length compared_with compared_reads compared_length_from compared_length_to"
 # read:substitutions from the UMI of its bin, for the reads that are not in a bin of their own UMI
 check_exact "Step 04, join: substitutions between a read's UMI and the UMI of its bin" \
     "$(awk '$3 > 0 { print $2 ":" $3 }' "$_uj_j/read_binning/umi_bin_map.txt" 2>/dev/null | LC_ALL=C sort | tr '\n' ' ')" \
@@ -789,7 +797,7 @@ check_exact "Step 04, no join: reads one substitution from two UMIs are ties, no
     "nearXY_1 CCTGGTCAAGTCGTA 2;sameposA_1 TCGTTGCAAGCTTAG 2; no-table"
 check_exact "Step 04: join lines of umi_cluster_stats.tsv (join / no join)" \
     "$(awk -F'\t' '$1 == "join" { printf "%s=%s ", $2, $3 }' "$_uj_j/read_binning/umi_cluster_stats.tsv" 2>/dev/null)/ $(grep -c '^join' "$_uj_n/read_binning/umi_cluster_stats.tsv" 2>/dev/null)" \
-    "join_ratio=5 umis_joined=4 umis_left_out=1 / 0"
+    "join_ratio=5 umis_joined=4 umis_left_out=1 umis_joined_inserted_base=0 join_length_tol=20 umis_kept_apart=0 / 0"
 # No read is lost from the record: a read that had a bin or was listed as a
 # tie without the join has a bin or is listed with it (here all 139 reads).
 check_exact "Step 04: reads in bins + reads listed as ties, without the join / with it" \
@@ -823,6 +831,285 @@ fi
 echo "  ⏱ Test 1h: $(( SECONDS - T_START ))s"
 echo ""
 fi  # should_run 1h
+
+# ---------------------------------------------------------------------------
+# Test 1i: step 04, a UMI with one inserted base, and the length rule of the join
+# ---------------------------------------------------------------------------
+# The UMI is the 15 bases behind the long flank. A read with one base too many
+# in the UMI has 16 bases between the flanks; it passes the short-flank check
+# when the 16th base is the first base of the short flank (G), and its window
+# of 15 bases is then another UMI. Read twice or more, that UMI was a second
+# bin of the molecule until v1.2.10. Now it joins the larger UMI when the
+# reads show it: the short flank one base late in most reads of the smaller
+# UMI, in its place in most reads of the larger one. And no UMI is joined
+# (by a substitution or by an inserted base) when its reads have a clearly
+# different length. Reads made here (name, bases between the flanks, reads,
+# bases behind the short flank; every third read as its reverse complement):
+#   M 12, Mi 2: M with a T inserted, 16 bases          -> Mi joined to M
+#   N 12, Nn 2: a UMI of 15 bases that is N with an A inserted by its
+#     sequence, but its reads have the short flank in place -> two bins
+#   Q 6: 16 bases, no partner                          -> a bin (a molecule
+#     whose adapter has one base more)
+#   R 10, Ri 3: R with an A inserted, less than 5 times -> two bins
+#   L 30, Lv 3: one substitution, reads 90 bases shorter -> kept apart
+#   K 30, Kv 3: one substitution, same length          -> joined
+#   S 20, Si 2: S with a T inserted, reads 90 bases shorter -> kept apart
+
+if should_run 1i; then
+T_START=$SECONDS
+echo "[TEST 1i] Step 04: a UMI with one inserted base; the length rule of the join"
+echo ""
+
+_ui="$OUTPUT_DIR/umi_insert"
+rm -rf "$_ui"
+mkdir -p "$_ui/in/barcode01"
+awk '
+    function revcomp(s,    i, o, c) {
+        o = ""
+        for (i = length(s); i >= 1; i--) { c = substr(s, i, 1); o = o (c == "A" ? "T" : c == "C" ? "G" : c == "G" ? "C" : "A") }
+        return o
+    }
+    BEGIN { srand(13) }
+    {
+        for (k = 1; k <= $3; k++) {
+            body = ""; for (i = 0; i < $4; i++) body = body substr("ACGT", int(rand() * 4) + 1, 1)
+            s = "TCCTTGGCACCCGAGAATTCCA" $2 "GTCAG" body      # long flank, UMI, short flank, RNA
+            if (++n % 3 == 0) s = revcomp(s)
+            q = s; gsub(/./, "I", q)
+            print "@" $1 "_" k "\n" s "\n+\n" q
+        }
+    }' > "$_ui/in/barcode01/barcode01_RPI_1.fastq" <<'UMI_READS'
+M ACGGTCATTGACCAG 12 150
+Mi ACGGTTCATTGACCAG 2 150
+N TTGCAACGTACCTAG 12 150
+Nn TTGCAAACGTACCTA 2 150
+Q CCATGGTTAACCGGTG 6 150
+R GATTCCGGAATCGTG 10 150
+Ri GATTCCGGAAATCGTG 3 150
+L CAGTTAGCCTAGGAC 30 150
+Lv CAGTTAGCCTAGGAT 3 60
+K GTCCAATGGCATTCA 30 150
+Kv GTCCAATGGCATTCC 3 150
+S TGACCTGAATGCAAG 20 150
+Si TGACCTTGAATGCAAG 2 60
+UMI_READS
+_ui_rc=0
+"$PIPELINE_DIR/L3Rseq" umi --input "$_ui/in" --outdir "$_ui/join" --method longread-umi --size-thresh 2 > "$_ui/join.log" 2>&1 || _ui_rc=$?
+printf 'umi_join_length_tol: 0\n' > "$_ui/nolength.yaml"
+"$PIPELINE_DIR/L3Rseq" --config-file "$_ui/nolength.yaml" umi --input "$_ui/in" --outdir "$_ui/nolength" --method longread-umi --size-thresh 2 > "$_ui/nolength.log" 2>&1 || _ui_rc=$?
+printf 'umi_flank3: TGGAATTCTCGGGTGCCAAGGC\n' > "$_ui/oldflank.yaml"
+"$PIPELINE_DIR/L3Rseq" --config-file "$_ui/oldflank.yaml" umi --input "$_ui/in" --outdir "$_ui/oldflank" --method longread-umi --size-thresh 2 > "$_ui/oldflank.log" 2>&1 || _ui_rc=$?
+check_exact "Step 04 finishes on the inserted-base reads (three settings)" "$_ui_rc" "0"
+_ui_j="$_ui/join/04_umi/barcode01/barcode01_RPI_1"
+_ui_n="$_ui/nolength/04_umi/barcode01/barcode01_RPI_1"
+_ui_bins() {
+    awk 'NR == FNR { if (/^>/) n = substr($1, 2); else umi[n] = $0; next } FNR > 1 { print umi[$1] ":" $2 }' \
+        "$1/umi_ref/umi_ref.fa" "$1/read_binning/umi_binning_stats.txt" 2>/dev/null | LC_ALL=C sort | tr '\n' ' '
+}
+check_exact "Step 04, inserted base: reads per bin" "$(_ui_bins "$_ui_j")" \
+    "ACGGTCATTGACCAG:14 CAGTTAGCCTAGGAC:30 CAGTTAGCCTAGGAT:3 CCATGGTTAACCGGT:6 GATTCCGGAAATCGT:3 GATTCCGGAATCGTG:10 GTCCAATGGCATTCA:33 TGACCTGAATGCAAG:20 TGACCTTGAATGCAA:2 TTGCAAACGTACCTA:2 TTGCAACGTACCTAG:12 "
+# sequence:reads:status:joined to:inserted-base neighbours:neighbours refused:length:range of the larger UMI
+check_exact "Step 04, inserted base: the table (joined by an inserted base, by a substitution, two kept apart by length)" \
+    "$(awk -F'\t' 'NR > 1 { print $2 ":" $3 ":" $4 ":" $6 ":" $11 ":" $12 ":" $13 ":" $18 "-" $19 }' "$_ui_j/read_binning/umi_joined.tsv" 2>/dev/null | LC_ALL=C sort | tr '\n' ' ')" \
+    "ACGGTTCATTGACCA:2:joined:ACGGTCATTGACCAG:1:0:150:150-150 CAGTTAGCCTAGGAT:3:kept_apart::0:1:60:150-150 GTCCAATGGCATTCC:3:joined:GTCCAATGGCATTCA:0:0:150:150-150 TGACCTTGAATGCAA:2:kept_apart::1:1:60:150-150 "
+check_exact "Step 04, inserted base: join lines of umi_cluster_stats.tsv" \
+    "$(awk -F'\t' '$1 == "join" { printf "%s=%s ", $2, $3 }' "$_ui_j/read_binning/umi_cluster_stats.tsv" 2>/dev/null)" \
+    "join_ratio=5 umis_joined=2 umis_left_out=0 umis_joined_inserted_base=1 join_length_tol=20 umis_kept_apart=2 "
+check_exact "Step 04, inserted base: reads with the short flank in place / one base late / other (umi_reads.tsv)" \
+    "$(awk -F'\t' '{ c[$4]++ } END { print c["n"] + 0, c["s"] + 0, c["o"] + 0 }' "$_ui_j/umi_ref/umi_reads.tsv" 2>/dev/null)" "122 13 0"
+check_exact "Step 04, umi_join_length_tol 0: reads per bin (the two UMIs with shorter reads are joined too)" "$(_ui_bins "$_ui_n")" \
+    "ACGGTCATTGACCAG:14 CAGTTAGCCTAGGAC:33 CCATGGTTAACCGGT:6 GATTCCGGAAATCGT:3 GATTCCGGAATCGTG:10 GTCCAATGGCATTCA:33 TGACCTGAATGCAAG:22 TTGCAAACGTACCTA:2 TTGCAACGTACCTAG:12 "
+check_exact "Step 04, umi_join_length_tol 0: join lines of umi_cluster_stats.tsv" \
+    "$(awk -F'\t' '$1 == "join" { printf "%s=%s ", $2, $3 }' "$_ui_n/read_binning/umi_cluster_stats.tsv" 2>/dev/null)" \
+    "join_ratio=5 umis_joined=4 umis_left_out=0 umis_joined_inserted_base=2 join_length_tol=0 umis_kept_apart=0 "
+# every bin has a line in the table of read lengths; the joined bin of M has one insert length of 150 bases
+check_exact "Step 04: umi_bin_lengths.tsv (bins / the line of the bin with the inserted-base reads)" \
+    "$(awk 'NR > 1' "$_ui_j/read_binning/umi_bin_lengths.tsv" 2>/dev/null | wc -l | tr -d ' ') $(awk -F'\t' -v b="$(awk 'NR == FNR { if (/^>/) n = substr($1, 2); else if ($0 == "ACGGTCATTGACCAG") { sub(/;.*/, "", n); print n }; next }' "$_ui_j/umi_ref/umi_ref.fa" /dev/null)bins" '$1 == b { print $2, $3, $4, $6, $9 }' "$_ui_j/read_binning/umi_bin_lengths.tsv" 2>/dev/null)" \
+    "11 14 150 14 0 main"
+# the default flank of v1.2.10 and earlier is read as the flank in the reads
+if grep -q 'NOTE: umi_flank3 TGGAATTCTCGGGTGCCAAGGC .* is read as TGGAATTCTCGGGTGCCAAGGA' "$_ui/oldflank.log" \
+   && diff -r "$_ui_j/read_binning" "$_ui/oldflank/04_umi/barcode01/barcode01_RPI_1/read_binning" > "$_ui/oldflank.diff" 2>&1; then
+    pass "Step 04: the old default umi_flank3 is read as the flank in the reads (same files, with a note)"
+else
+    fail "Step 04: the old default umi_flank3 gives other files or no note (see $_ui/oldflank.diff, $_ui/oldflank.log)"
+fi
+# Check terminal parents, both sides of the 20-base boundary, and an
+# insertion candidate refused while a substitution succeeds.
+mkdir -p "$_ui/boundary/barcode01"
+awk -v out="$_ui/boundary/barcode01" '
+    {
+        for (i=0; i<$3; i++) {
+            body = sprintf("%*s", $4, ""); gsub(/ /, "A", body)
+            s = "TCCTTGGCACCCGAGAATTCCA" $2 "GTCAG" body
+            q = s; gsub(/./,"I",q)
+            print "@r" ++n "\n" s "\n+\n" q > (out "/" $1 ".fastq")
+        }
+    }' <<'UMI_EDGES'
+chain ACGGTTCATTGACCA 2 100
+chain TCGGTTCATTGACCA 10 120
+chain CCGGTTCATTGACCA 50 140
+near ACGGTTCATTGACCAG 2 120
+near ACGGTCATTGACCAG 10 100
+far ACGGTTCATTGACCAG 2 79
+far ACGGTCATTGACCAG 10 100
+mixed ACGGTTCATTGACCAG 2 100
+mixed TCGGTTCATTGACCA 10 100
+mixed ACGGTCATTGACCAG 11 160
+UMI_EDGES
+if "$PIPELINE_DIR/L3Rseq" umi --input "$_ui/boundary" --outdir "$_ui/edge" --method longread-umi --size-thresh 2 > "$_ui/edge.log" 2>&1; then
+    _edge="$_ui/edge/04_umi/barcode01"
+    check_exact "Step 04: length guard at the final parent" "$(_ui_bins "$_edge/chain")" \
+        "ACGGTTCATTGACCA:2 CCGGTTCATTGACCA:60 "
+    check_exact "Step 04: true inserts at +20 and -21 bases" "$(_ui_bins "$_edge/near")/ $(_ui_bins "$_edge/far")" \
+        "ACGGTCATTGACCAG:12 / ACGGTCATTGACCAG:10 ACGGTTCATTGACCA:2 "
+    check_exact "Step 04: a refused insertion is excluded from insertion joins" \
+        "$(awk '$2 == "umis_joined" || $2 == "umis_joined_inserted_base" { printf "%s ", $3 }' "$_edge/mixed/read_binning/umi_cluster_stats.tsv")" "1 0 "
+    # An RPI removed by filtering must not leak from a previous run.
+    : > "$_ui/boundary/barcode01/far.fastq"
+    if "$PIPELINE_DIR/L3Rseq" umi --input "$_ui/boundary" --outdir "$_ui/edge" --method longread-umi > "$_ui/stale.log" 2>&1; then
+        fail "Step 04 accepted a stale skipped sample"
+    elif grep -q 'has barcode01/far, which is not in this run' "$_ui/stale.log"; then
+        pass "Step 04 names an earlier sample that is not in the run any more"
+    else
+        fail "Step 04 did not name the earlier sample (see $_ui/stale.log)"
+    fi
+else
+    fail "Step 04 stopped on the length boundary fixture (see $_ui/edge.log)"
+fi
+
+# An explicit C is a literal override. With zero errors this input will not
+# match if the wrapper rewrites the flank.
+mkdir -p "$_ui/literal/barcode01"
+sed 's/^TCCTTGGCACCCGAGAATTCCA/GCCTTGGCACCCGAGAATTCCA/' "$_ui/boundary/barcode01/near.fastq" > "$_ui/literal/barcode01/literal.fastq"
+if "$PIPELINE_DIR/L3Rseq" umi --input "$_ui/literal" --outdir "$_ui/exact" --method longread-umi \
+        --umi-flank3 TGGAATTCTCGGGTGCCAAGGC --umi-flank-errors 0 > "$_ui/exact.log" 2>&1; then
+    check_exact "Step 04: a literal C-ending flank is preserved" \
+        "$(cat "$_ui/exact/04_umi/barcode01/literal/umi_ref/effective_flank3.txt")" "TGGAATTCTCGGGTGCCAAGGC"
+else
+    fail "Step 04 rewrote an explicit C-ending flank (see $_ui/exact.log)"
+fi
+# Simulate a partial fallback copy that incorrectly reports success. The
+# staged set must contain exactly the bins the writer marked as kept.
+_stage="$_ui/staging"
+mkdir -p "$_stage/read_binning/bins/0"
+printf 'bin_name\treads\tstatus\numi1bins\t2\tkept\numi2bins\t2\tkept\n' > "$_stage/read_binning/umi_bin_size_dist.tsv"
+for _bin in umi1bins umi2bins; do
+    head -n 8 "$_ui/boundary/barcode01/near.fastq" > "$_stage/read_binning/bins/0/$_bin.fastq"
+done
+if (
+    source "$PIPELINE_DIR/scripts/04_umi.sh"
+    ln() { return 1; }
+    cp() { command cp "$1" "${!#}"; }
+    _step04_stage_bins "$_stage"
+) && [ -d "$_stage/UMIclusterfull" ]; then
+    fail "Step 04 accepted a partial fallback copy"
+elif [ -s "$_stage/UMIclusterfull/0/umi1bins.fastq" ] && [ ! -e "$_stage/UMIclusterfull/0/umi2bins.fastq" ]; then
+    pass "Step 04 rejects a partial fallback copy"
+else
+    fail "Step 04 did not exercise the partial copy check"
+fi
+echo "  ⏱ Test 1i: $(( SECONDS - T_START ))s"
+echo ""
+fi  # should_run 1i
+
+# ---------------------------------------------------------------------------
+# Test 1j: step 07, second mapping pass
+# ---------------------------------------------------------------------------
+# minimap2 -ax lr:hq needs three exact 19-base seeds. A short sequence with
+# several mismatches (4sU conversions, editing sites) has none and was left
+# unmapped. Step 07 maps the unmapped sequences a second time with shorter
+# seeds (map_second_pass) and puts the records into the same SAM file, marked
+# XP:i:2. Six sequences on the test gene (tests/data/step07_second_pass):
+#   plain_400         400 bases, no mismatch            -> first pass
+#   labelled_150      150 bases, every third T read as C -> second pass
+#   labelled_150_A20  the same with a tail of 20 A       -> second pass
+#   labelled_60       60 bases with conversions          -> second pass
+#   short_45          45 bases, no mismatch              -> second pass
+#   shuffled_150      shuffled bases                     -> unmapped
+
+if should_run 1j; then
+T_START=$SECONDS
+export L3RSEQ_UNCHECKED_INPUT=1   # made-up sequences: no record of step 06
+echo "[TEST 1j] Step 07: second mapping pass for the sequences left unmapped"
+echo ""
+
+_m2="$OUTPUT_DIR/second_pass"
+rm -rf "$_m2"
+mkdir -p "$_m2/in/barcode01/barcode01_RPI_1"
+cp "$DATA_DIR/step07_second_pass/reads.fa" "$_m2/in/barcode01/barcode01_RPI_1/barcode01_RPI_1_extracted_trimmed.fa"
+_m2_rc=0
+"$PIPELINE_DIR/L3Rseq" map --input "$_m2/in" --outdir "$_m2/on" --ref "$REF" > "$_m2/on.log" 2>&1 || _m2_rc=$?
+"$PIPELINE_DIR/L3Rseq" map --input "$_m2/in" --outdir "$_m2/off" --ref "$REF" --second-pass "" > "$_m2/off.log" 2>&1 || _m2_rc=$?
+check_exact "Step 07 finishes with and without the second pass" "$_m2_rc" "0"
+_m2_on="$_m2/on/07_map/barcode01/barcode01_RPI_1/barcode01_RPI_1"
+_m2_off="$_m2/off/07_map/barcode01/barcode01_RPI_1/barcode01_RPI_1"
+# sequences, mapped in the first pass, in the second pass, unmapped, empty
+check_exact "Step 07, second pass: counts of the sample (on / off)" \
+    "$(awk 'NR == 2 { print $3, $4, $5, $6, $7 }' "${_m2_on}_mapping_counts.tsv" 2>/dev/null) / $(awk 'NR == 2 { print $3, $4, $5, $6, $7 }' "${_m2_off}_mapping_counts.tsv" 2>/dev/null)" \
+    "6 1 4 1 0 / 6 1 0 5 0"
+# read:flag:position:CIGAR:mark of the second pass
+check_exact "Step 07, second pass: the records (start 101 for all, tails and ends clipped, mark XP:i:2)" \
+    "$(awk -F'\t' '!/^@/ { m = ""; for (i = 12; i <= NF; i++) if ($i == "XP:i:2") m = "XP"; print $1 ":" $2 ":" $4 ":" $6 ":" m }' "${_m2_on}_aligned.sam" 2>/dev/null | LC_ALL=C sort | tr '\n' ' ')" \
+    "labelled_150:0:101:150M:XP labelled_150_A20:0:101:150M20S:XP labelled_60:0:101:58M2S:XP plain_400:0:101:400M: short_45:0:101:45M:XP shuffled_150:4:0:*: "
+if [ "$(grep -c '^plain_400' "${_m2_on}_aligned.sam" 2>/dev/null)" = "1" ] \
+   && [ "$(grep '^plain_400' "${_m2_on}_aligned.sam")" = "$(grep '^plain_400' "${_m2_off}_aligned.sam" 2>/dev/null)" ]; then
+    pass "Step 07, second pass: the record of a sequence mapped in the first pass is the same with and without it"
+else
+    fail "Step 07, second pass: the record of plain_400 differs between the two runs (see $_m2)"
+fi
+check_exact "Step 07, second pass: rows of the table of its reads (on) / the table without it" \
+    "$(awk 'NR > 1' "${_m2_on}_second_pass.tsv" 2>/dev/null | wc -l | tr -d ' ') $([ -e "${_m2_off}_second_pass.tsv" ] && echo table || echo no-table)" "4 no-table"
+check_exact "Step 07, second pass: mapped reads in the sorted BAM of the viewer (on / off)" \
+    "$(conda run -n NanoporeMap samtools view -c -F 4 "${_m2_on}_primary.sort.bam" 2>/dev/null) $(conda run -n NanoporeMap samtools view -c -F 4 "${_m2_off}_primary.sort.bam" 2>/dev/null)" "5 1"
+# Inject a supplementary hit into the real second-pass output. The raw
+# alignment must retain it, while downstream input stays one row per read.
+(
+    conda activate NanoporeMap
+    source "$PIPELINE_DIR/scripts/07_map.sh"
+    minimap2() {
+        if [[ "${!#}" == *_second_pass.fa ]]; then
+            command minimap2 "$@" | awk 'BEGIN {FS=OFS="\t"}
+                {print}
+                $1=="labelled_150" && $2==0 {$2=2048; print}'
+        else
+            command minimap2 "$@"
+        fi
+    }
+    run_step_07 "$_m2/in" "$_m2/split" "$REF" lr:hq "-k11 -w5 -n2 -m20 -s40"
+) > "$_m2/split.log" 2>&1
+_m2_split="$_m2/split/07_map/barcode01/barcode01_RPI_1/barcode01_RPI_1"
+check_exact "Step 07: split rescue in complete / mapped primary / rescue table" \
+    "$(grep -c '^labelled_150[[:space:]]' "${_m2_split}_aligned.sam") $(grep -c '^labelled_150[[:space:]]' "${_m2_split}_mapped_only.sam") $(grep -c '^labelled_150[[:space:]]' "${_m2_split}_second_pass.tsv")" "2 1 1"
+# Calling the shell driver inside 'if' suppresses errexit. Use a fresh
+# shell to ensure this failure is detected by the same path as a real run.
+conda activate NanoporeMap
+if bash -c '
+    source "$1/scripts/07_map.sh"
+    mv() {
+        if [[ "$1" == *.sam.merged ]]; then echo "injected rename failure" >&2; return 42; fi
+        command mv "$@"
+    }
+    run_step_07 "$2/in" "$2/bad" "$3" lr:hq "-k11 -w5 -n2 -m20 -s40"
+' _ "$PIPELINE_DIR" "$_m2" "$REF" > "$_m2/rename.log" 2>&1; then
+    fail "Step 07: failed rename was ignored"
+else
+    check_exact "Step 07: rename failure detected / rescue and count tables left" \
+        "$(grep -c 'injected rename failure' "$_m2/rename.log") $(find "$_m2/bad" -name '*.tsv' | wc -l | tr -d ' ')" "1 0"
+fi
+rm -rf "$_m2/bad"   # has no alignments: the viewer tests load every run in tests/output
+conda deactivate
+for option in --eqx --sam-hit-only; do
+    if "$PIPELINE_DIR/L3Rseq" map --input "$_m2/in" --outdir "$_m2/incompatible" --ref "$REF" \
+        --preset "lr:hq $option" >"$_m2/$option.log" 2>&1; then
+        fail "Step 07 accepted $option"
+    else
+        check_exact "Step 07 rejects $option" "$(grep -c 'incompatible with molecule' "$_m2/$option.log")" "1"
+    fi
+done
+unset L3RSEQ_UNCHECKED_INPUT
+echo "  ⏱ Test 1j: $(( SECONDS - T_START ))s"
+echo ""
+fi  # should_run 1j
 
 # ---------------------------------------------------------------------------
 # Test 2: Steps 04-10 with CT pattern
@@ -931,6 +1218,13 @@ for bc in $TEST2_BARCODES; do
         if [ -f "$_vf" ]; then
             _vlines=$(wc -l < "$_vf")
             case "$rpi" in
+                # 44CT was in this list until v1.2.10: two molecules of 14
+                # reads, 11 of them with C there (the simulated molecules all
+                # have C), but whose seed read had T within the stretch at its
+                # end that no other read could correct.
+                barcode01_RPI_1)
+                    check_exact "Step 08 strand-sensitive CT list ($rpi)" \
+                        "$(paste -sd, "$_vf")" "84CT,262CT,441CT,581CT,607CT,608CT,819CT" ;;
                 *_RPI_1) # Has CT editing — must produce variants
                     if [ "$_vlines" -gt 0 ]; then
                         pass "Step 08 variants ($rpi): $_vlines positions"
@@ -985,7 +1279,7 @@ print(f'{total_pct / len(exp_seqs) * 100:.1f}')
                     fail "Step 05 sequence identity: ${match_pct}% (expected >=99%)"
                 fi
             else
-                warn "Step 05 sequence count mismatch (exp=$exp_seqs got=$got_seqs), skipping identity check"
+                fail "Step 05 sequence count mismatch (exp=$exp_seqs got=$got_seqs)"
             fi
         fi
     done
@@ -1004,29 +1298,22 @@ else
     fail "pipeline_summary.tsv missing"
 fi
 
-# Regression: step 08 must be re-runnable in place. LoFreq refuses to overwrite
-# an existing variants.vcf unless called with --force-overwrite. The dispatcher
-# swallows per-sample failures (iterate_samples ... || true), so the old
-# behavior was a silent no-op: exit 0, "lofreq failed" in the log, stale files.
-# Check the log and that every variants.vcf was actually rewritten.
+# Step 08 once more in the same folder: a list that is missing is made again (LoFreq
+# refuses to overwrite a variants.vcf that is still there), the others are kept.
 _vars_before=$(find "$OUT/08_variants" -name observed_variants.txt -exec md5sum {} + | sort | md5sum)
 _rerun_mark="$OUTPUT_DIR/.test2_rerun08_start"
+rm "$OUT/08_variants/barcode01/barcode01_RPI_1/observed_variants.txt"
 touch "$_rerun_mark"
 sleep 1
 if "$PIPELINE_DIR/L3Rseq" variants --input "$OUT/07_map" --outdir "$OUT" --ref "$REF" \
-        --pattern CT > "$OUTPUT_DIR/test2_rerun08.log" 2>&1 \
-   && ! grep -q 'lofreq failed' "$OUTPUT_DIR/test2_rerun08.log"; then
-    _stale=$(find "$OUT/08_variants" -name variants.vcf ! -newer "$_rerun_mark" | wc -l)
-    _vars_after=$(find "$OUT/08_variants" -name observed_variants.txt -exec md5sum {} + | sort | md5sum)
-    if [ "$_stale" -ne 0 ]; then
-        fail "Step 08 re-run in place: $_stale variants.vcf not rewritten"
-    elif [ "$_vars_before" != "$_vars_after" ]; then
-        fail "Step 08 re-run in place: observed variants changed"
-    else
-        pass "Step 08 re-run in place: all variants.vcf rewritten, variants identical"
-    fi
+        --pattern CT > "$OUTPUT_DIR/test2_rerun08.log" 2>&1; then
+    check_exact "Step 08 again in the same folder: the result that was missing is made" \
+        "$(find "$OUT/08_variants" -name variants.vcf -newer "$_rerun_mark" -printf '%P ')" \
+        "barcode01/barcode01_RPI_1/variants.vcf "
+    check_exact "Step 08 again in the same folder: the lists of all samples are those of before" \
+        "$(find "$OUT/08_variants" -name observed_variants.txt -exec md5sum {} + | sort | md5sum)" "$_vars_before"
 else
-    fail "Step 08 re-run in place failed (see $OUTPUT_DIR/test2_rerun08.log)"
+    fail "Step 08 again in the same folder failed (see $OUTPUT_DIR/test2_rerun08.log)"
 fi
 rm -f "$_rerun_mark"
 
@@ -1059,7 +1346,8 @@ rm -rf "$_la_out" "$_la_out.bogus.log" "$_la_out.nobaq.log"
 # `callback ... || true`: the failure was dropped, bash ignored `set -e` in
 # the callback (so it carried on after the failed command), the files of an
 # earlier run stayed, and `L3Rseq` ended with exit status 0.
-# Each case has one good sample and one that fails; inputs are Test 2's files.
+# Each case has one good sample and one that fails; inputs are Test 2's files,
+# copied without their records and used as they are (L3RSEQ_UNCHECKED_INPUT).
 _fs="$OUTPUT_DIR/failed_sample"
 rm -rf "$_fs"
 _fs_g1="barcode01/barcode01_RPI_1"
@@ -1067,7 +1355,7 @@ _fs_g2="barcode01/barcode01_RPI_2"
 _fs_run() {   # _fs_run <label> <L3Rseq arguments...>: prints the exit status
     local _label="$1"; shift
     local _rc=0
-    "$PIPELINE_DIR/L3Rseq" "$@" > "$_fs/$_label.log" 2>&1 || _rc=$?
+    L3RSEQ_UNCHECKED_INPUT=1 "$PIPELINE_DIR/L3Rseq" "$@" > "$_fs/$_label.log" 2>&1 || _rc=$?
     echo "$_rc"
 }
 _fs_listed() {  # 0 if the log lists the sample as failed
@@ -1091,43 +1379,40 @@ check_exact "Step 06: the other sample is still processed" \
 check_exact "Step 06: no FASTA is left for the failed sample" \
     "$(find "$_fs/out/06_extract/barcode09" -name '*.fa' | wc -l | tr -d ' ')" "0"
 
-# Step 07: one sample's BAM cannot be written (its path is a directory), and
-# a BAM of an "earlier run" is in its folder.
-mkdir -p "$_fs/in07/barcode01" "$_fs/out/07_map/$_fs_g2/barcode01_RPI_2_aligned.bam"
+# Step 07: samtools fails for one sample (a function is found before the program).
+mkdir -p "$_fs/in07/barcode01"
 cp -r "$OUT/06_extract/$_fs_g1" "$OUT/06_extract/$_fs_g2" "$_fs/in07/barcode01/"
-echo "earlier run" > "$_fs/out/07_map/$_fs_g2/barcode01_RPI_2_primary.sort.bam"
+samtools() { [[ "$*" != *RPI_2* ]] || return 1; command samtools "$@"; }
+export -f samtools
 check_exact "Step 07: exit status when one sample fails" \
-    "$(_fs_run 07 map --input "$_fs/in07" --outdir "$_fs/out" --ref "$REF")" "1"
+    "$(_fs_run 07 map --input "$_fs/in07" --outdir "$_fs/map" --ref "$REF")" "1"
+unset -f samtools
 if _fs_listed 07 "$_fs_g2"; then
     pass "Step 07: the failed sample is named at the end of the step"
 else
     fail "Step 07: the failed sample is not named (see $_fs/07.log)"
 fi
-if [ -s "$_fs/out/07_map/$_fs_g1/barcode01_RPI_1_primary.sort.bam.bai" ]; then
+if [ -s "$_fs/map/07_map/$_fs_g1/barcode01_RPI_1_primary.sort.bam.bai" ]; then
     pass "Step 07: the other sample is still processed"
 else
     fail "Step 07: the other sample has no indexed BAM"
 fi
-check_exact "Step 07: no BAM, new or old, is left for the failed sample" \
-    "$(find "$_fs/out/07_map/$_fs_g2" -type f -name '*.bam' | wc -l | tr -d ' ')" "0"
+check_exact "Step 07: no BAM is left for the failed sample" \
+    "$(find "$_fs/map/07_map/$_fs_g2" -type f -name '*.bam' | wc -l | tr -d ' ')" "0"
 
-# Step 07 with a preset minimap2 does not know, into a folder that holds an
-# earlier complete run: every sample fails and the old BAMs must not stay.
-mkdir -p "$_fs/out_preset/07_map"
-cp -r "$OUT/07_map/barcode01" "$_fs/out_preset/07_map/"
+# Then with a preset minimap2 does not know, in the same folder: every sample
+# fails and the earlier BAMs must not stay.
 check_exact "Step 07: exit status with an unknown --preset" \
-    "$(_fs_run 07_preset map --input "$_fs/in07" --outdir "$_fs/out_preset" --ref "$REF" --preset no-such-preset)" "1"
-check_exact "Step 07: BAMs of the earlier run left after the failed re-run" \
-    "$(find "$_fs/out_preset/07_map" -name '*.bam' | wc -l | tr -d ' ')" "0"
+    "$(_fs_run 07_preset map --input "$_fs/in07" --outdir "$_fs/map" --ref "$REF" --preset no-such-preset)" "1"
+check_exact "Step 07: BAMs of the earlier call left after the failed one" \
+    "$(find "$_fs/map/07_map" -name '*.bam' | wc -l | tr -d ' ')" "0"
 
 # Step 08: a BAM that LoFreq cannot read.
-mkdir -p "$_fs/in08/barcode01" "$_fs/in08/barcode09/barcode09_RPI_9" \
-    "$_fs/out/08_variants/barcode09/barcode09_RPI_9"
+mkdir -p "$_fs/in08/barcode01" "$_fs/in08/barcode09/barcode09_RPI_9"
 cp -r "$OUT/07_map/$_fs_g1" "$_fs/in08/barcode01/"
-echo "not a BAM" > "$_fs/in08/barcode09/barcode09_RPI_9/barcode09_RPI_9_aligned.sort.bam"
-echo "100CT" > "$_fs/out/08_variants/barcode09/barcode09_RPI_9/observed_variants.txt"   # earlier run
+echo "not a BAM" > "$_fs/in08/barcode09/barcode09_RPI_9/barcode09_RPI_9_primary.sort.bam"
 check_exact "Step 08: exit status when one sample fails" \
-    "$(_fs_run 08 variants --input "$_fs/in08" --outdir "$_fs/out" --ref "$REF" --pattern CT)" "1"
+    "$(_fs_run 08 variants --input "$_fs/in08" --outdir "$_fs/sites" --ref "$REF" --pattern CT)" "1"
 if _fs_listed 08 "barcode09/barcode09_RPI_9"; then
     pass "Step 08: the failed sample is named at the end of the step"
 else
@@ -1138,34 +1423,32 @@ if grep -q '^    lofreq: ' "$_fs/08.log"; then
 else
     fail "Step 08: LoFreq's error message is not in the log"
 fi
-if cmp -s "$_fs/out/08_variants/$_fs_g1/observed_variants.txt" "$OUT/08_variants/$_fs_g1/observed_variants.txt"; then
+if cmp -s "$_fs/sites/08_variants/$_fs_g1/observed_variants.txt" "$OUT/08_variants/$_fs_g1/observed_variants.txt"; then
     pass "Step 08: the other sample is still processed"
 else
     fail "Step 08: the other sample's variants differ from Test 2's"
 fi
-check_exact "Step 08: variant files left for the failed sample" \
-    "$(find "$_fs/out/08_variants/barcode09" -type f | wc -l | tr -d ' ')" "0"
+check_exact "Step 08: files left for the failed sample" \
+    "$(find "$_fs/sites/08_variants/barcode09" -type f -printf '%f ')" ""
 
 # Step 10: a corrected SAM that cannot be read (a directory).
 mkdir -p "$_fs/in10/barcode01" "$_fs/in10/$_fs_g2/barcode01_RPI_2_corrected.sam"
 cp -r "$OUT/09_correct/$_fs_g1" "$_fs/in10/barcode01/"
 check_exact "Step 10: exit status when one sample fails" \
-    "$(_fs_run 10 export --input "$_fs/in10" --outdir "$_fs/out")" "1"
+    "$(_fs_run 10 export --input "$_fs/in10" --outdir "$_fs/csv")" "1"
 check_exact "Step 10: only the good sample has a CSV" \
-    "$(cd "$_fs/out/10_csv" && ls *.csv | tr '\n' ' ')" "barcode01_barcode01_RPI_1.csv "
+    "$(cd "$_fs/csv/10_csv" && ls *.csv | tr '\n' ' ')" "barcode01_barcode01_RPI_1.csv "
 
 # Step 10: a SAM the quality report cannot be made from (an EC tag that is not
 # a number). Until v1.2.3 the report code ran with its error output discarded:
 # the CSV was written, the report was not, the only trace was "python3
 # required", and the step ended with exit status 0. Now the sample fails with
-# the reason, and files of an earlier run for it are removed.
-mkdir -p "$_fs/in10b/barcode01" "$_fs/in10b/barcode09/barcode09_RPI_9" "$_fs/out10b/10_csv"
+# the reason, and has neither file.
+mkdir -p "$_fs/in10b/barcode01" "$_fs/in10b/barcode09/barcode09_RPI_9"
 cp -r "$OUT/09_correct/$_fs_g1" "$_fs/in10b/barcode01/"
 sed '0,/EC:i:[0-9]*/s//EC:i:many/' \
     "$OUT/09_correct/$_fs_g1/barcode01_RPI_1_corrected.sam" \
     > "$_fs/in10b/barcode09/barcode09_RPI_9/barcode09_RPI_9_corrected.sam"
-echo "from an earlier run" > "$_fs/out10b/10_csv/barcode09_barcode09_RPI_9.csv"
-echo "from an earlier run" > "$_fs/out10b/10_csv/barcode09_barcode09_RPI_9_quality_report.txt"
 check_exact "Step 10: exit status when the report cannot be made" \
     "$(_fs_run 10b export --input "$_fs/in10b" --outdir "$_fs/out10b")" "1"
 if grep -q 'barcode09_RPI_9_corrected.sam: line [0-9]*: EC tag is not an integer' "$_fs/10b.log" \
@@ -1174,7 +1457,7 @@ if grep -q 'barcode09_RPI_9_corrected.sam: line [0-9]*: EC tag is not an integer
 else
     fail "Step 10: no usable message for a SAM that cannot be exported (see $_fs/10b.log)"
 fi
-check_exact "Step 10: files left in 10_csv (good sample only, nothing of the earlier run)" \
+check_exact "Step 10: files in 10_csv (good sample only)" \
     "$(cd "$_fs/out10b/10_csv" && ls | tr '\n' ' ')" \
     "barcode01_barcode01_RPI_1.csv barcode01_barcode01_RPI_1_quality_report.txt "
 
@@ -1220,46 +1503,42 @@ check_exact "Step 04: bins whose file, folder or read count disagrees with the t
 check_exact "Step 04: block folders and work files left behind" \
     "$(find "$_sp_umi/read_binning" \( -name 'job*' -o -name '.bin_*' \) | wc -l | tr -d ' ')" "0"
 
-# Step 04: reads that arrive in several blocks (a new block every 300 MB of
-# input) end up in the same bins. The block size is set to 500 kB in a copy of
-# the script, which splits the 3 MB test sample into about six blocks; up to
-# nine blocks the bins must be identical to those of one block.
+# Step 04: the bins are written by umi_write_bins.py, the reads of a bin in
+# the order of the reads file. L3RSEQ_BIN_ORDER=v1.2.10 gives the order of
+# v1.2.10 and earlier, which is the same order for a sample of one input
+# block (up to 300 MB of reads): both must give the same files here. (How
+# the reads of larger samples were ordered until v1.2.10, block by block, is
+# tested in tests/python/test_umi_write_bins.py.)
 _sp_fq="$DATA_DIR/demux/barcode01/barcode01_RPI_1.fastq"
-sed -e 's/--block 300M/--block 500k/' \
-    -e 's|^# Clean up job directories$|ls -d $BINNING_DIR/bins/job* \| wc -l > $BINNING_DIR/.blocks|' \
-    "$PIPELINE_DIR/longread_umi_L3Rseq/scripts/umi_binning_single.sh" > "$_sp/umi_small_blocks.sh"
-if grep -q -- '--block 500k' "$_sp/umi_small_blocks.sh" && grep -q '\.blocks$' "$_sp/umi_small_blocks.sh"; then
-    for _sp_v in one_block small_blocks; do
-        _sp_script="$PIPELINE_DIR/longread_umi_L3Rseq/scripts/umi_binning_single.sh"
-        [ "$_sp_v" = "small_blocks" ] && _sp_script="$_sp/umi_small_blocks.sh"
-        (
-            conda activate longread_umi
-            LONGREAD_UMI_PATH="$PIPELINE_DIR/longread_umi_L3Rseq" bash "$_sp_script" \
-                -d "$_sp_fq" -o "$_sp/$_sp_v" -f CTGAC -r TGGAATTCTCGGGTGCCAAGGC -l 15 -n 3 -t 2
-        ) > "$_sp/$_sp_v.log" 2>&1 || true
-    done
-    _sp_blocks=$(cat "$_sp/small_blocks/read_binning/.blocks" 2>/dev/null || echo 0)
-    if [ "$_sp_blocks" -ge 2 ] && [ "$_sp_blocks" -le 9 ]; then
-        pass "Step 04: the test sample was read in $_sp_blocks blocks"
-    else
-        fail "Step 04: expected 2 to 9 input blocks, got $_sp_blocks (see $_sp/small_blocks.log)"
-    fi
-    if [ -s "$_sp/one_block/read_binning/umi_bin_size_dist.tsv" ] \
-       && diff -r -x .blocks "$_sp/one_block/read_binning" "$_sp/small_blocks/read_binning" > "$_sp/blocks.diff" 2>&1; then
-        pass "Step 04: same bins from one block and from several ($(find "$_sp/one_block/read_binning" -name '*bins.fastq' | wc -l | tr -d ' ') bin files)"
-    else
-        fail "Step 04: bins differ between one block and several (see $_sp/blocks.diff)"
-    fi
+for _sp_v in order_input order_v1210; do
+    (
+        conda activate longread_umi
+        [ "$_sp_v" = "order_v1210" ] && export L3RSEQ_BIN_ORDER=v1.2.10
+        LONGREAD_UMI_PATH="$PIPELINE_DIR/longread_umi_L3Rseq" \
+            bash "$PIPELINE_DIR/longread_umi_L3Rseq/scripts/umi_binning_single.sh" \
+            -d "$_sp_fq" -o "$_sp/$_sp_v" -f CTGAC -r TGGAATTCTCGGGTGCCAAGGA -l 15 -n 3 -t 2
+    ) > "$_sp/$_sp_v.log" 2>&1 || true
+done
+if [ -s "$_sp/order_input/read_binning/umi_bin_size_dist.tsv" ] \
+   && diff -r "$_sp/order_input/read_binning" "$_sp/order_v1210/read_binning" > "$_sp/order.diff" 2>&1; then
+    pass "Step 04: same bins with the reads in input order and in the order of v1.2.10 ($(find "$_sp/order_input/read_binning" -name '*bins.fastq' | wc -l | tr -d ' ') bin files)"
 else
-    fail "Step 04: could not prepare the small-block copy of umi_binning_single.sh (its text changed)"
-    fail "Step 04: same bins from one block and from several (not run)"
+    fail "Step 04: bins differ between input order and the order of v1.2.10 (see $_sp/order.diff)"
 fi
+if diff -r "$_sp_umi/read_binning/bins" "$_sp/order_input/read_binning/bins" > "$_sp/order_run.diff" 2>&1; then
+    pass "Step 04: the script alone writes the bins of L3Rseq run"
+else
+    fail "Step 04: the bins of the script alone differ from those of L3Rseq run (see $_sp/order_run.diff)"
+fi
+check_exact "Step 04: the link to the reads names the real file" \
+    "$(readlink "$_sp/order_input/trim/reads_tf.fq")" "$(readlink -f "$_sp_fq")"
 
 # Step 05: stopping when a round changes nothing gives the consensus of all
 # rounds. Both runs log the rounds they ran for each bin.
 mkdir -p "$_sp/in05/barcode01/barcode01_RPI_1"
 cp -r "$_sp_umi/UMIclusterfull" "$_sp/in05/barcode01/barcode01_RPI_1/"
 _sp_bins=$(find "$_sp/in05" -name '*bins.fastq' | wc -l | tr -d ' ')
+export L3RSEQ_UNCHECKED_INPUT=1   # copied without the records of step 04
 L3RSEQ_RACON_ROUNDS_LOG="$_sp/early.rounds" \
     "$PIPELINE_DIR/L3Rseq" consensus --input "$_sp/in05" --outdir "$_sp/early" --threads 4 > "$_sp/early.log" 2>&1 || true
 L3RSEQ_RACON_ALL_ROUNDS=1 L3RSEQ_RACON_ROUNDS_LOG="$_sp/all.rounds" \
@@ -1305,8 +1584,10 @@ fi
 
 # Step 05 with a stand-in for racon whose output is not one header line and
 # one sequence line: every header line must still be renamed (as sed did for
-# all outputs until v1.2.3), and a tool that writes nothing gives no sequence
-# without stopping the others.
+# all outputs until v1.2.3), and a racon that finds no overlap (exit status 1,
+# "empty overlap set") gives no sequence without stopping the others; the
+# bins are then listed in bins_no_consensus.tsv. (A tool that fails in any
+# other way ends the sample: tests/test_step05_failures.sh.)
 mkdir -p "$_sp/shim" "$_sp/shim_none" "$_sp/shim_bins/0"
 # (awk, not head: head closes the pipe early and `sort` would end with SIGPIPE)
 find "$_sp/in05" -name '*bins.fastq' | sort | awk 'NR <= 3' | while read -r _sp_f; do cp "$_sp_f" "$_sp/shim_bins/0/"; done
@@ -1314,7 +1595,7 @@ cat > "$_sp/shim/racon" <<'SHIM'
 #!/bin/bash
 printf '>first tag\nACGT\nACGT\n>second\nTTTT\n'
 SHIM
-printf '#!/bin/bash\nexit 1\n' > "$_sp/shim_none/racon"
+printf '#!/bin/bash\necho "[racon::Polisher::initialize] error: empty overlap set!" >&2\nexit 1\n' > "$_sp/shim_none/racon"
 chmod +x "$_sp/shim/racon" "$_sp/shim_none/racon"
 for _sp_v in shim shim_none; do
     (
@@ -1331,9 +1612,44 @@ check_exact "Step 05: two-record racon output: header lines renamed / other line
     "6 9 0"
 check_exact "Step 05: an output that repeats stops after the round that repeats it" \
     "$(awk '{print $2}' "$_sp/shim.rounds" 2>/dev/null | sort -u | tr '\n' ' ')" "2 "
-check_exact "Step 05: a racon that writes nothing: sequences / files in the result folder" \
-    "$(grep -c '^>' "$_sp/shim_none_out/consensus_shim_none_out.fa" 2>/dev/null) $(find "$_sp/shim_none_out" -maxdepth 1 -type f | wc -l | tr -d ' ')" \
-    "0 1"
+check_exact "Step 05: a racon that finds no overlap: sequences / files in the result folder / bins listed as without consensus" \
+    "$(grep -c '^>' "$_sp/shim_none_out/consensus_shim_none_out.fa" 2>/dev/null) $(find "$_sp/shim_none_out" -maxdepth 1 -type f | wc -l | tr -d ' ') $(awk 'NR > 1' "$_sp/shim_none_out/bins_no_consensus.tsv" 2>/dev/null | wc -l | tr -d ' ')" \
+    "0 2 3"
+
+# Step 05: the window plan (consensus_window: auto). Twelve made-up bins
+# (tests/generators/generate_window_bins.py lists them): molecules of 800 to
+# 1,329 bases in exact copies, plus one read with one more base at base 500,
+# or reads with one more base at every 20th base, or reads that begin a base
+# early; two of the molecules lose their last bases with windows of 500, or
+# without extended overlaps. The consensus of every bin must be the molecule, with
+# racon's default trimming and with --no-trimming. With windows of 500 as
+# until v1.2.10, nine of the twelve are wrong.
+mkdir -p "$_sp/window"
+python3 "$SCRIPT_DIR/generators/generate_window_bins.py" "$_sp/window" > "$_sp/window/generate.log" 2>&1 || true
+for _sp_v in auto auto_notrim w500_notrim; do
+    case $_sp_v in
+        auto)        _sp_w=auto; _sp_a="" ;;
+        auto_notrim) _sp_w=auto; _sp_a="--no-trimming" ;;
+        *)           _sp_w=500;  _sp_a="--no-trimming" ;;
+    esac
+    (
+        conda activate longread_umi
+        LONGREAD_UMI_PATH="$PIPELINE_DIR/longread_umi_L3Rseq" \
+            bash "$PIPELINE_DIR/longread_umi_L3Rseq/scripts/consensus_racon.sh" \
+            -d "$_sp/window/bins" -o "$_sp/window/out_$_sp_v" -t 2 -r 4 -p "lr:hq -f 50" -w "$_sp_w" ${_sp_a:+-a "$_sp_a"}
+    ) > "$_sp/window/$_sp_v.log" 2>&1 || true
+done
+# number of bins whose consensus is not the molecule (12 when there is no file)
+_sp_wrong() {
+    awk 'NR == FNR { if (/^>/) { k = substr($1, 2); sub(/;.*/, "", k) } else want[k] = $0; next }
+         /^>/ { k = substr($1, 2); sub(/;.*/, "", k); next }
+         { got[k] = $0 }
+         END { n = 0; for (k in want) if (got[k] != want[k]) n++; print n }' "$_sp/window/expected.fa" "$1" 2>/dev/null || echo 12
+}
+check_exact "Step 05, window plan: bins whose consensus is not the molecule (auto / auto with --no-trimming)" \
+    "$(_sp_wrong "$_sp/window/out_auto/consensus_out_auto.fa") $(_sp_wrong "$_sp/window/out_auto_notrim/consensus_out_auto_notrim.fa")" "0 0"
+check_exact "Step 05, window plan: the same bins with windows of 500 (extra bases at the borders, ends eaten)" \
+    "$(_sp_wrong "$_sp/window/out_w500_notrim/consensus_out_w500_notrim.fa")" "9"
 
 # Step 05: the minimap2 settings. The default is "lr:hq -f 50": the preset,
 # then an option that leaves out seeds occurring more than 50 times in the
@@ -1349,6 +1665,7 @@ check_exact "Step 05: the default minimap2 settings reach the step" \
     "$(grep -c '^  minimap2 settings: -x lr:hq -f 50$' "$_sp/early.log" 2>/dev/null)" "1"
 "$PIPELINE_DIR/L3Rseq" consensus --input "$_sp/in05" --outdir "$_sp/preset_only" --threads 4 --preset lr:hq \
     > "$_sp/preset_only.log" 2>&1 || true
+unset L3RSEQ_UNCHECKED_INPUT
 _sp_cp="$_sp/preset_only/05_consensus/barcode01/barcode01_RPI_1/consensus_barcode01_RPI_1.fa"
 if [ -s "$_sp_cp" ] && cmp -s "$_sp_ce" "$_sp_cp" && grep -q '^  minimap2 settings: -x lr:hq$' "$_sp/preset_only.log"; then
     pass "Step 05: \"lr:hq -f 50\" and \"lr:hq\" give the same consensus file for bins without a long single-base run"
@@ -1378,9 +1695,9 @@ done
 # every call of the stand-in must have got the setting as four words, and
 # there must have been calls (one per polishing round that ran)
 _sp_calls=$(wc -l < "$_sp/polya_f50.args" 2>/dev/null | tr -d ' ')
-_sp_good=$(grep -c '^\[-t\]\[1\]\[-x\]\[lr:hq\]\[-f\]\[50\]\[[^]]*_sr\.fa\]\[[^]]*umi1bins\.fastq\]$' "$_sp/polya_f50.args" 2>/dev/null || true)
+_sp_good=$(grep -c '^\[-t\]\[1\]\[-x\]\[lr:hq\]\[-f\]\[50\]\[[^]]*_\(sr\|tmp\)\.fa\]\[[^]]*umi1bins\.fastq\]$' "$_sp/polya_f50.args" 2>/dev/null || true)
 if [ "${_sp_calls:-0}" -ge 1 ] && [ "${_sp_calls:-0}" -le 4 ] && [ "$_sp_good" = "$_sp_calls" ] \
-   && [ "$(grep -c '^\[-t\]\[1\]\[-x\]\[lr:hq\]\[[^]]*_sr\.fa\]' "$_sp/polya_preset.args" 2>/dev/null || true)" -ge 1 ]; then
+   && [ "$(grep -c '^\[-t\]\[1\]\[-x\]\[lr:hq\]\[[^]]*_\(sr\|tmp\)\.fa\]' "$_sp/polya_preset.args" 2>/dev/null || true)" -ge 1 ]; then
     pass "Step 05: minimap2 got -x lr:hq -f 50 as four words in all $_sp_calls call(s), and -x lr:hq alone when that is the setting"
 else
     fail "Step 05: minimap2 calls ${_sp_calls:-0}, with -x lr:hq -f 50 as four words ${_sp_good:-0} (see $_sp/polya_f50.args, $_sp/polya_preset.args)"
@@ -1495,14 +1812,9 @@ if [ "$QUICK" -eq 0 ] && should_run 2b; then
     OUT_CTAG="$OUTPUT_DIR/pipeline_CTAG"
     mkdir -p "$OUT_CTAG"
 
-    # Symlink pattern-independent steps from pipeline_CT
-    ln -sfn "$(cd "$OUT" && pwd)/04_umi" "$OUT_CTAG/04_umi"
-    ln -sfn "$(cd "$OUT" && pwd)/05_consensus" "$OUT_CTAG/05_consensus"
-    ln -sfn "$(cd "$OUT" && pwd)/06_extract" "$OUT_CTAG/06_extract"
-    ln -sfn "$(cd "$OUT" && pwd)/07_map" "$OUT_CTAG/07_map"
-
+    # Link the actual upstream outputs through the same path as a user restart.
     "$PIPELINE_DIR/L3Rseq" run \
-        --input "$DATA_DIR/demux" \
+        --input "$OUT" \
         --outdir "$OUT_CTAG" \
         --ref "$REF" \
         --method longread-umi \
@@ -1607,7 +1919,7 @@ if [ -n "$LARGEST_BIN" ] && [ "$MAX_READS" -gt 0 ]; then
     python3 "$SCRIPT_DIR/generators/generate_demo_data.py" "$DEMO_DIR"
 
     # Run the actual walk correction program (step 09) on the demo data
-    "$PIPELINE_DIR/L3Rseq" run \
+    L3RSEQ_UNCHECKED_INPUT=1 "$PIPELINE_DIR/L3Rseq" run \
         --input "$DEMO_DIR" \
         --outdir "$DEMO_DIR" \
         --ref "$REF" \
@@ -1675,6 +1987,7 @@ fi  # should_run demo
 
 if should_run 3; then
 T_START=$SECONDS
+export L3RSEQ_UNCHECKED_INPUT=1   # alignments of a generator: no records
 echo "[TEST 3] Synthetic SLAM-seq validation (steps 09-10)"
 echo ""
 
@@ -1789,6 +2102,7 @@ else
     fail "SLAM --keep-chimeric: step 09 did not report the option"
 fi
 
+unset L3RSEQ_UNCHECKED_INPUT
 echo "  ⏱ Test 3: $(( SECONDS - T_START ))s"
 echo ""
 fi  # should_run 3
@@ -1799,6 +2113,7 @@ fi  # should_run 3
 
 if should_run 4; then
 T_START=$SECONDS
+export L3RSEQ_UNCHECKED_INPUT=1   # alignments of a generator: no records
 echo "[TEST 4] Splicing annotation + discovery"
 echo ""
 
@@ -1875,6 +2190,7 @@ if [ -f "$DISCOVER_BED" ] && [ -s "$DISCOVER_BED" ]; then
 else
     fail "Discovery BED file missing or empty"
 fi
+unset L3RSEQ_UNCHECKED_INPUT
 echo "  ⏱ Test 4: $(( SECONDS - T_START ))s"
 echo ""
 fi  # should_run 4
@@ -1885,6 +2201,7 @@ fi  # should_run 4
 
 if should_run 5; then
 T_START=$SECONDS
+export L3RSEQ_UNCHECKED_INPUT=1   # alignments of a generator: no records
 echo "========================================"
 echo "[TEST 5] BLAST + walk correction"
 echo "========================================"
@@ -1989,6 +2306,7 @@ fi
 control_count=$(grep -c 'control_' "$BLAST_SAM" || true)
 check_exact "Control reads in corrected" "$control_count" "8"
 
+unset L3RSEQ_UNCHECKED_INPUT
 echo "  ⏱ Test 5: $(( SECONDS - T_START ))s"
 echo ""
 fi  # should_run 5
@@ -2148,15 +2466,16 @@ T_START=$SECONDS
 echo "[TEST 9] Shell function unit tests"
 echo ""
 
-_sf_output=$(bash "$SCRIPT_DIR/test_shell_functions.sh" 2>&1)
+_sf_rc=0
+_sf_output=$(bash "$SCRIPT_DIR/test_shell_functions.sh" 2>&1) || _sf_rc=$?
 _sf_pass=$(echo "$_sf_output" | grep -c '\[PASS\]' || true)
 _sf_fail=$(echo "$_sf_output" | grep -c '\[FAIL\]' || true)
 
-if [ "$_sf_fail" -eq 0 ]; then
+if [ "$_sf_fail" -eq 0 ] && [ "$_sf_rc" -eq 0 ]; then
     pass "Shell functions: $_sf_pass passed"
 else
     fail "Shell functions: $_sf_fail failed ($_sf_pass passed)"
-    echo "$_sf_output" | grep '\[FAIL\]' | head -5
+    echo "$_sf_output" | tail -20
 fi
 
 # Python unit tests that import the tool scripts, so they need the tools' own

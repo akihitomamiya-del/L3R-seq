@@ -1,0 +1,249 @@
+diff -ruN a/src/bounded_engine.hpp b/src/bounded_engine.hpp
+--- a/src/bounded_engine.hpp	1970-01-01 00:00:00.000000000 +0000
++++ b/src/bounded_engine.hpp	2026-12-31 04:59:46.710380824 +0000
+@@ -0,0 +1,210 @@
++/*!
++ * @file bounded_engine.hpp
++ *
++ * @brief Global alignment to a partial order graph that leaves out cells which cannot matter (L3Rseq, not part of racon 1.5.0)
++ */
++
++#pragma once
++
++#include <algorithm>
++#include <cstdint>
++#include <memory>
++#include <vector>
++
++#include "spoa/spoa.hpp"
++
++namespace racon {
++
++constexpr int32_t kInfinity = 1 << 29;
++
++// Returns the same alignment as spoa's own engine for global alignment with linear gaps, from less work when the read is
++// close to the graph. A read that is not costs more: every bound is tried before the full matrix.
++//
++// The cost of an alignment is what it scores less than a match at every base of the read: 0 for a match, m - n for a
++// mismatch, m - g for a base without a node, -g for a node without a base. No cost is negative, so a cell above a bound
++// is on no alignment that ends within the bound. Those cells are left out. When an end within the bound is found it is
++// the best one, every cell on every equally good alignment has its exact cost, and the way back, which tries the steps in
++// the order of spoa, is the same as in the full matrix. When there is none the bound is raised, at last to the full matrix.
++//
++// Scores with which a cost could be negative go to spoa at once. So do those with a match worth more than two gaps
++// (m > -2 * g): there spoa's vector code can pick 16-bit numbers although a score passes 32,767, and then it does not return
++// the best alignment. racon 1.5.0 has these results, and the patch must not change them.
++class BoundedEngine : public spoa::AlignmentEngine {
++public:
++    BoundedEngine(int8_t m, int8_t n, int8_t g)
++            : AlignmentEngine(spoa::AlignmentType::kNW, spoa::AlignmentSubtype::kLinear, m, n, g, g, g, g),
++            full_(spoa::AlignmentEngine::Create(spoa::AlignmentType::kNW, m, n, g)) {
++    }
++
++    void Prealloc(uint32_t max_sequence_len, uint8_t alphabet_size) override {
++        full_->Prealloc(max_sequence_len, alphabet_size);
++    }
++
++    spoa::Alignment Align(const char* sequence, uint32_t length, const spoa::Graph& graph, int32_t* score) override {
++        if (g_ < 0 && g_ < m_ && n_ <= m_ && m_ <= -2 * g_ && length != 0 && !graph.nodes().empty()) {
++            for (int32_t gaps: {2, 8, 32, 128}) {
++                spoa::Alignment alignment;
++                if (align_within(-g_ * gaps, sequence, length, graph, score, alignment)) {
++                    ++bounded;
++                    return alignment;
++                }
++            }
++        }
++        ++full;
++        return full_->Align(sequence, length, graph, score);
++    }
++
++    uint64_t bounded = 0, full = 0;  // alignments found within a bound, and by spoa: for racon's log
++
++private:
++    // Costs of a node for the bases begin..end-1 of the read already used, kept from cells_[at] on
++    struct Row {
++        int32_t begin, end;
++        uint64_t at;
++    };
++
++    int32_t cost(uint32_t i, int32_t j) const {
++        return j < rows_[i].begin || j >= rows_[i].end ? kInfinity : cells_[rows_[i].at + (j - rows_[i].begin)];
++    }
++
++    bool align_within(int32_t bound, const char* sequence, int32_t length, const spoa::Graph& graph, int32_t* score,
++        spoa::Alignment& alignment) {
++
++        const int32_t mismatch = m_ - n_, insertion = m_ - g_, deletion = -g_;
++        const auto& nodes = graph.rank_to_node();
++        rank_.resize(nodes.size());
++        rows_.resize(nodes.size() + 1);
++
++        // row 0: before the first node
++        rows_[0] = {0, std::min(bound / insertion, length) + 1, 0};
++        uint64_t used = rows_[0].end;
++        if (cells_.size() < used) {
++            cells_.resize(used);
++        }
++        for (int32_t j = 0; j < rows_[0].end; ++j) {
++            cells_[j] = j * insertion;
++        }
++
++        int32_t best = kInfinity;
++        uint32_t best_i = 0;
++        for (uint32_t i = 1; i <= nodes.size(); ++i) {
++            const auto& node = *nodes[i - 1];
++            rank_[node.id] = i;
++            predecessors(node);
++
++            int32_t begin = length + 1, end = 0;
++            for (uint32_t p: predecessors_) {
++                if (rows_[p].begin < rows_[p].end) {
++                    begin = std::min(begin, rows_[p].begin);
++                    end = std::max(end, rows_[p].end + 1);
++                }
++            }
++            if (begin >= end) {
++                rows_[i] = {0, 0, 0};
++                continue;
++            }
++            end = std::min(end + bound / insertion, length + 1);
++
++            if (cells_.size() < used + (end - begin)) {
++                cells_.resize(2 * (used + (end - begin)));
++            }
++            int32_t* row = &cells_[used];  // row[j - begin]
++            std::fill(row, row + (end - begin), kInfinity);
++            const char base = graph.decoder(node.code);
++            for (uint32_t p: predecessors_) {
++                const int32_t* before = &cells_[rows_[p].at];
++                const int32_t n = rows_[p].end - rows_[p].begin, shift = rows_[p].begin - begin;
++                for (int32_t k = 0; k < n; ++k) {
++                    row[k + shift] = std::min(row[k + shift], before[k] + deletion);
++                }
++                const char* read = sequence + rows_[p].begin;
++                const int32_t n_diagonal = std::min(n, length - rows_[p].begin);
++                for (int32_t k = 0; k < n_diagonal; ++k) {
++                    row[k + shift + 1] = std::min(row[k + shift + 1], before[k] + (read[k] == base ? 0 : mismatch));
++                }
++            }
++            for (int32_t k = 1; k < end - begin; ++k) {
++                row[k] = std::min(row[k], row[k - 1] + insertion);
++            }
++
++            // keep the part that is within the bound
++            int32_t from = 0, to = end - begin;
++            while (from < to && row[from] > bound) {
++                ++from;
++            }
++            while (from < to && row[to - 1] > bound) {
++                --to;
++            }
++            rows_[i] = {begin + from, begin + to, used + from};
++            used += to;
++            if (node.outedges.empty() && cost(i, length) < best) {
++                best = cost(i, length);
++                best_i = i;
++            }
++        }
++        if (best > bound) {
++            return false;
++        }
++        if (score) {
++            *score = m_ * length - best;
++        }
++
++        // the way back: first a base on the node, then a node without a base, then a base without a node
++        uint32_t i = best_i;
++        int32_t j = length;
++        while (i != 0 || j != 0) {
++            const spoa::Graph::Node* node = i == 0 ? nullptr : nodes[i - 1];
++            uint32_t previous_i = i;
++            int32_t previous_j = j;
++            if (node) {
++                predecessors(*node);
++                const int32_t here = cost(i, j);
++                if (j > 0) {
++                    const int32_t step = sequence[j - 1] == graph.decoder(node->code) ? 0 : mismatch;
++                    for (uint32_t p: predecessors_) {
++                        if (here == cost(p, j - 1) + step) {
++                            previous_i = p;
++                            previous_j = j - 1;
++                            break;
++                        }
++                    }
++                }
++                if (previous_i == i) {
++                    for (uint32_t p: predecessors_) {
++                        if (here == cost(p, j) + deletion) {
++                            previous_i = p;
++                            break;
++                        }
++                    }
++                }
++            }
++            if (previous_i == i) {
++                previous_j = j - 1;
++            }
++            alignment.emplace_back(previous_i == i ? -1 : static_cast<int32_t>(node->id), previous_j == j ? -1 : j - 1);
++            i = previous_i;
++            j = previous_j;
++        }
++        std::reverse(alignment.begin(), alignment.end());
++        return true;
++    }
++
++    // Rows of the nodes before this one, in the order of the edges; row 0 when there is none
++    void predecessors(const spoa::Graph::Node& node) {
++        predecessors_.clear();
++        for (const auto& edge: node.inedges) {
++            predecessors_.emplace_back(rank_[edge->tail->id]);
++        }
++        if (predecessors_.empty()) {
++            predecessors_.emplace_back(0);
++        }
++    }
++
++    std::unique_ptr<spoa::AlignmentEngine> full_;
++    std::vector<uint32_t> rank_;
++    std::vector<uint32_t> predecessors_;
++    std::vector<Row> rows_;
++    std::vector<int32_t> cells_;
++};
++
++}
+diff -ruN a/src/polisher.cpp b/src/polisher.cpp
+--- a/src/polisher.cpp	2026-12-31 04:52:30.499783662 +0000
++++ b/src/polisher.cpp	2026-12-31 04:52:30.516153348 +0000
+@@ -13,6 +13,7 @@
+ #include "window.hpp"
+ #include "logger.hpp"
+ #include "polisher.hpp"
++#include "bounded_engine.hpp"
+ #ifdef CUDA_ENABLED
+ #include "cuda/cudapolisher.hpp"
+ #endif
+@@ -177,8 +178,7 @@
+         logger_(new Logger()) {
+ 
+     for (uint32_t i = 0; i < num_threads; ++i) {
+-        alignment_engines_.emplace_back(spoa::AlignmentEngine::Create(
+-            spoa::AlignmentType::kNW, match, mismatch, gap));
++        alignment_engines_.emplace_back(new BoundedEngine(match, mismatch, gap));
+         alignment_engines_.back()->Prealloc(window_length_, 5);
+     }
+ }
+@@ -542,6 +542,13 @@
+         logger_->log("[racon::Polisher::polish] generated consensus");
+     }
+ 
++    uint64_t bounded = 0, full = 0;
++    for (const auto& it: alignment_engines_) {
++        bounded += static_cast<const BoundedEngine&>(*it).bounded;
++        full += static_cast<const BoundedEngine&>(*it).full;
++    }
++    fprintf(stderr, "[racon::Polisher::polish] alignments: %lu bounded, %lu full\n", bounded, full);
++
+     std::vector<std::shared_ptr<Window>>().swap(windows_);
+     std::vector<std::unique_ptr<Sequence>>().swap(sequences_);
+ }

@@ -12,6 +12,10 @@
 !longread_umi_L3Rseq/**
 !UMIC-seq_L3Rseq/
 !UMIC-seq_L3Rseq/**
+# The check of the new racon
+!tests/check_racon.sh
+!tests/data/racon/
+!tests/data/racon/**
 
 # Pipeline runtime code
 !L3Rseq

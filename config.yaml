@@ -27,10 +27,13 @@
 # ref:        reference FASTA used by step 07 (minimap2) and step 09 (walk).
 # rpi_fasta:  RPI barcode FASTA used by step 03 (demultiplex). Header names
 #             become the `{rpi}` wildcard downstream.
+# concat_prefix: text put before every barcode in the output, with a "_" between
+#             ("" = none), as `--prefix`: keeps two runs with the same barcodes apart.
 input_dir:  tests/data/raw_fastq
 output_dir: tests/output/snake_quick
 ref:        resources/references/test_gene.fasta
 rpi_fasta:  resources/rpi_barcodes/RPI_Barcode_20nt.fasta
+concat_prefix: ""
 
 # ---------------------------------------------------------------------------
 # Run parameters
@@ -42,8 +45,8 @@ umi_method:    longread-umi   # longread-umi | umic-seq
 
 # When true, the DAG runs steps 1→7 then jumps directly to step 11 (gene counting),
 # skipping 8/9/10 entirely. Useful for mapping + qPCR-style transcript counting
-# without editing analysis. Requires `regions:` to be set; count.py auto-falls-back
-# from 09_correct/ to 07_map/ for its BAM source.
+# without editing analysis. Requires regions. Counts the 07_map BAMs. An output
+# folder that already has results of steps 09, 10 or 12 is refused.
 skip_correct:  false
 
 # ---------------------------------------------------------------------------
@@ -71,18 +74,34 @@ demux_drop_ambiguous: false
 # ---------------------------------------------------------------------------
 umi_len:             15
 umi_flank5:          CTGAC
-umi_flank3:          TGGAATTCTCGGGTGCCAAGGC
+# This library's PCR primer usually writes ...AAGGA. Historical YAML
+# ending in the exact legacy oligo ...AAGGC is migrated to the primer
+# sequence. A literal CLI flank or umi_flank3_literal preserves the oligo.
+umi_flank3:          TGGAATTCTCGGGTGCCAAGGA
+umi_flank3_literal: false
+# Maximum errors in the long flank (cutadapt -e, fractions below 1 are
+# rates). Three gives a different read set from the old oligo and 0.2.
+# Check recovery against internal priming on each library.
+umi_flank_errors:    3
 umi_size_thresh:     3     # minimum reads per UMI group (both UMI methods)
-# longread-umi method: UMIs one substitution apart. A UMI that differs by one
-# substitution from a UMI with at least umi_join_ratio times its reads gets no
-# bin of its own: its reads go to the bin of that UMI (a UMI is changed now
-# and then when it is copied or read; such a variant has far fewer reads than
-# its original). Without this a variant that was read twice or more is counted
-# as a second molecule. The joined UMIs are listed in
+# longread-umi method: UMIs one substitution or one inserted base apart. A UMI
+# that differs by one substitution from a UMI with at least umi_join_ratio
+# times its reads gets no bin of its own: its reads go to the bin of that UMI
+# (a UMI is changed now and then when it is copied or read; such a variant has
+# far fewer reads than its original). The same holds for a UMI that is such a
+# UMI with one inserted base, when its reads show it (one base more between
+# the two flanks in most of its reads, none in most reads of the other UMI).
+# Without this a variant that was read twice or more is counted as a second
+# molecule. The joined UMIs are listed in
 # 04_umi/<barcode>/<sample>/read_binning/umi_joined.tsv. 0 = no join, as until
 # v1.2.9. Keep the ratio at 5 or above: two UMIs one substitution apart with
 # similar read numbers are mostly two molecules (docs/troubleshooting.md).
 umi_join_ratio:      5
+# Veto a length discrepancy against each candidate and its final root.
+# The insert length accounts for the observed offset between flanks.
+# Compares a majority of the smaller family with the middle 80% of the
+# bigger family. A discrepancy suggests distinct molecules. 0 = off.
+umi_join_length_tol: 20
 umi_cluster_steps:   "15 29 1"
 umi_sample_size:     50
 # UMIC-seq-only params (used when umi_method == umic-seq)
@@ -95,27 +114,25 @@ umi_probe:           ""    # probe FASTA (required iff umi_method == umic-seq)
 # Step 05 — consensus calling
 # ---------------------------------------------------------------------------
 consensus_rounds: 4
-# What minimap2 gets after "-x" when the reads of a bin are mapped onto the
-# bin's seed sequence: the preset, optionally followed by further minimap2
-# options (the words are passed on as written).
-# "-f 50": seeds that occur more than 50 times in the seed sequence are not
-# used. That only concerns a single-base run of about 69 bases or more, in
-# practice a long poly(A) tail. Without it minimap2 pairs every position of
-# such a run with every other; a bin of hundreds of reads with a tail of
-# 300-450 A's then takes minutes to hours, on one core. Bins without such a
-# run are processed exactly as with "lr:hq" alone (the preset's own limit is
-# 50 as well), and in the runs checked the consensus of the bins with such a
-# run was the same too (docs/troubleshooting.md). A bin that gives no
-# consensus with the options is polished again with the preset alone, so
-# the options cannot cost a molecule. The default until v1.2.9 was "lr:hq".
+# Minimap2 settings during polishing. The frequency filter limits work on
+# repetitive templates. No-consensus bins retry with the bare preset.
 consensus_preset: "lr:hq -f 50"
-# Extra arguments for racon in every polishing round, e.g. "--no-trimming".
-# "" = racon defaults. By default racon trims consensus ends with low read
-# support; because read-to-seed overlaps start at the first shared minimizer,
-# each round can cut a sequence-dependent stretch off the 5' end, including
-# the target_fwd primer, after which step 06 (^target_fwd anchor) discards
-# the molecule. "--no-trimming" keeps the ends (see docs/troubleshooting.md).
 consensus_racon_args: ""
+# Auto orders PAF overlaps by read name, extends overlaps to both ends of the
+# seed where the leftovers are alike (50 bases; up to 200 within 10%) and
+# uses one untrimmed window up to 8,000 nt. This can cost more time and RAM.
+# Larger inputs still have boundaries. Numeric windows retain input order.
+# For a historical comparison use 500, the original racon_args and vote off.
+consensus_window: auto
+# Runs of >=10 bases anywhere in the pre-extraction sequence get the middle
+# length of the reads, where more than half of ALL reads of the bin (at least
+# two) have nothing but the base of the run between the 12 bases on its two
+# sides (runs_set_to_read_median.tsv). The vote leaves all others as racon
+# wrote them, in all their parts, lists them with the reason
+# (runs_left_open.tsv), and writes no other base into a run or out of one.
+# Then the first and last bases of a sequence are set to those of more than
+# half of the reads, whatever they are (ends_set_to_reads.tsv).
+consensus_run_vote: true
 
 # ---------------------------------------------------------------------------
 # Step 06 — target sequence extraction
@@ -128,42 +145,49 @@ target_min_overlap: 52
 # Step 07 — mapping
 # ---------------------------------------------------------------------------
 map_preset: "lr:hq"
+# Remap unmapped nonempty inserts with shorter seeds. XP:i:2 and
+# <sample>_second_pass.tsv identify rescues in step 07. Only mapped
+# primaries contribute to downstream molecule counts. --eqx and
+# --sam-hit-only are incompatible with these inputs.
+# This default was tested on amplicons. Calibrate with negative controls
+# for a larger reference or disable with "". -s is an alignment score.
+map_second_pass: "-k11 -w5 -n2 -m20 -s40"
 
 # ---------------------------------------------------------------------------
 # Step 08 — variant calling
 # ---------------------------------------------------------------------------
 min_af: 0.01
-# Extra arguments for `lofreq call`, e.g. "--no-baq". "" = LoFreq defaults.
-# LoFreq's BAQ (base alignment quality) step can miss frequent editing sites
-# on spliced alignments (CIGAR with N: intron-containing genes mapped with
-# splice:hq). "--no-baq" recovers them and is near-neutral for unspliced genes.
-# Only step 09's tail correction uses these site lists (to tolerate edited
-# bases in the 3' clip); per-molecule editing counts come from the alignments.
+# Extra arguments for lofreq call. Investigate --no-baq on spliced data
+# against matched controls. Only primary alignments supply variant depth.
 lofreq_args: ""
+# For a directional library, strand bias can exclude expected editing
+# sites. Validate additional calls on your library. True requests the
+# historical filter on the current alignments.
+lofreq_strand_filter: false
 
 # ---------------------------------------------------------------------------
 # Step 09 — tail correction (Python, pysam-backed)
 # ---------------------------------------------------------------------------
 clip_thresh: 50
 # Optional BLAST DBs for chimera detection (prefix of the database files).
-# Snakemake: empty strings mean no BLAST. `L3Rseq --config-file ... run`: an
-# empty string means "use the default database in resources/blast/ if it has
-# been built" (scripts/setup_blast_db.sh), so BLAST can be on there with these
-# two lines left empty. Step 09 prints a warning whenever BLAST is off.
+# Both launchers disable an empty database option. For BLAST, give actual
+# database prefixes. The cDNA search also requires the chromosome database.
 blast_db:    ""   # chromosome DB (translocation detection)
 blast_db2:   ""   # cDNA DB (PCR chimera detection)
-# For runs with 4sU labelling (count_pattern: "TC") only. Where an editing site
-# neighbours a U, a molecule that is edited AND has that U converted reads like
-# the reference shifted by 1-2 bases; minimap2 then writes an insertion plus a
-# deletion instead of mismatches, so the edited sites read as unedited and the
-# conversion is lost (the more conversions a molecule has, the more often).
-# true = step 09 re-reads such pairs without gaps and keeps the new reading
-# when every mismatch in it is a count_pattern conversion or an editing site
-# of the step-08 list (plus the sites that at least half of the samples of the
-# run list); the corrected BAM, the tags and the CSV then carry the
-# repaired alignment, and <sample>_indel_repair.tsv in 09_correct/ lists the
-# repaired reads. false = alignments as mapped. See docs/troubleshooting.md.
+# Optional indel-pair repair on 4sU runs uses per-sample sites plus
+# editing sites in at least half the nonempty lists. See indel_repair.tsv.
 repair_indel_pairs: false
+# Experimental forward-strand end restoration. A conversion requires
+# non-A support and the walk cannot enter an annotated intron. Shared sites
+# use at least half of all mapped sample files, including empty site lists.
+# Inspect <sample>_restored_ends.tsv for the ordinary correction, SC change
+# and ambiguities. Reverse r5/r3 are -1. Use with matched controls.
+restore_clipped_ends: false
+
+# Optional file of independently established natural substitutions to exclude
+# from conversion evidence and SC, one contig<TAB>1251TC per line (1-based).
+# Requires count_pattern. Leave empty when no validated mask is available.
+exclude_conversions: ""
 
 # Step 09 — reads whose 3' clip is found in the cDNA database (blast_db2): the
 # reverse transcriptase switched onto another RNA, so the molecule is a
@@ -189,13 +213,11 @@ keep_chimeric: false
 # each library are spread over its molecules. See docs/troubleshooting.md.
 flag_bins: false
 # With flag_bins: a third mark, low_reads, for a bin with fewer than 1/8 of
-# the reads that are typical for a molecule of its length in its sample
-# (`L3Rseq flag-bins --low-reads`). In libraries where molecules get tens to
-# thousands of reads, most such bins are copies that the two other marks
-# cannot prove. A mark only, like the others; bin_flags.tsv and
-# bin_flags_summary.tsv get further columns at the end. Where bins have about
-# 16 reads or fewer, no bin can be marked. See docs/troubleshooting.md.
+# the typical reads for a molecule of similar length on this reference in
+# the sample. Treat this as a sensitivity flag. A local typical count <=16
+# cannot flag a bin containing at least two reads. See docs/troubleshooting.md.
 flag_low_reads: false
+low_reads_span: 25   # half-width in nt, used when flag_low_reads is true
 
 # ---------------------------------------------------------------------------
 # Step 11 — gene counting
@@ -215,7 +237,9 @@ min_mapq:     0
 # Per-step thread allocation (Snakemake will not run more jobs than --cores)
 # ---------------------------------------------------------------------------
 threads:
-  umi:       4    # step 04 — UMI binning (cutadapt, vsearch, gawk, GNU parallel)
+  trim:      8    # step 02 — cutadapt cores per library (until v1.2.10: every CPU of the machine). More than about 8 gain little: one process reads and one writes.
+  demux:     8    # step 03 — cutadapt cores per library (same)
+  umi:       4    # step 04 — UMI binning (cutadapt, vsearch, gawk, python)
   consensus: 4    # step 05 — racon polishing, one bin per thread
   map:       4    # step 07 — minimap2 (scheduler reservation; the jobs take seconds)
   correct:   4    # step 09 — scheduler reservation only: step 09 runs on one core

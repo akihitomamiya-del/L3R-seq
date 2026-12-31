@@ -189,6 +189,41 @@ class TestWriteCsv:
     def test_empty_file(self) -> None:
         assert _csv([]) == (csv_header("") + "\n", 0)
 
+    def test_file_without_reads_gets_the_columns_of_the_run(self) -> None:
+        # count_pattern set: every CSV of the run has secondary_editing_count,
+        # also the CSV of a sample without reads (such files had 20 columns,
+        # the others 21).
+        out = io.StringIO()
+        rows = write_csv(["@HD\tVN:1.6\n"], out, secondary_count=True)
+        with_sc = sam("a", tags="3E:i:7\tRC:i:0\tRS:Z:\tTL:i:0\tDS:i:70000\tEC:i:1\tSC:i:2")
+        assert (out.getvalue(), rows) == (csv_header(with_sc) + "\n", 0)
+        assert "secondary_editing_count" in out.getvalue()
+        out = io.StringIO()
+        write_csv([], out, secondary_count=True, splice_columns=True)
+        assert out.getvalue().rstrip("\n").split(",")[-3:] == [
+            "splice_pattern",
+            "introns_spliced",
+            "introns_retained",
+        ]
+
+    def test_file_without_reads_gets_the_restored_end_columns_of_the_run(self) -> None:
+        # restore_clipped_ends on: every CSV of the run ends with the two
+        # restored_* columns, also the CSV of a sample without reads.
+        out = io.StringIO()
+        write_csv([], out, secondary_count=True, restored_columns=True)
+        header = out.getvalue().rstrip("\n").split(",")
+        assert header[-2:] == ["restored_5prime", "restored_3prime"]
+        assert "secondary_editing_count" in header
+        out = io.StringIO()
+        write_csv([], out, secondary_count=True)
+        assert "restored_5prime" not in out.getvalue()
+
+    def test_with_reads_the_first_read_decides_whatever_the_options(self) -> None:
+        out = io.StringIO()
+        write_csv([sam() + "\n"], out, secondary_count=True, splice_columns=True)
+        assert out.getvalue() == csv_header(sam()) + "\n" + sam().replace("\t", ",") + "\n"
+        assert "secondary_editing_count" not in out.getvalue()
+
     def test_last_line_without_newline(self) -> None:
         text, rows = _csv([sam("a") + "\n", sam("b")])
         assert text.endswith(sam("b").replace("\t", ",") + "\n")

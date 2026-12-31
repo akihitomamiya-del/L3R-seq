@@ -19,30 +19,26 @@ _process_sample_06() {
         fi
     done
 
-    if [ -z "$consensus_fa" ]; then
-        echo "  WARNING: No consensus fasta in $bname/$rpi_name, skipping (run step 05 first)"
-        return 0
-    fi
-
     echo "  Processing $bname / $rpi_name ..."
     local odir="$output_dir/06_extract/$bname/$rpi_name"
-    mkdir -p "$odir"
-
     local prefix="${rpi_name}_"
 
+    # cutadapt on one core: a consensus FASTA has thousands of records, and
+    # starting a worker per CPU (--cores=0, until v1.2.10) took longer than
+    # the search itself. The output is the same for any number of cores.
     if [ -n "$target_fwd" ]; then
         # Linked adapter: both forward and reverse primers required
         local adapter_spec="^${target_fwd}...${target_rev};min_overlap=${min_overlap}"
 
         # Extract with adapters retained (uncut)
-        cutadapt --cores=0 --action=none --rc -e "$error_rate" --discard-untrimmed \
+        cutadapt --cores=1 --action=none --rc -e "$error_rate" --discard-untrimmed \
             -g "$adapter_spec" \
             -o "$odir/${prefix}extracted_uncut.fa" \
             "$consensus_fa" \
             > "$odir/${prefix}extracted_uncut.log"
 
         # Extract with adapters trimmed
-        cutadapt --cores=0 --rc -e "$error_rate" --discard-untrimmed \
+        cutadapt --cores=1 --rc -e "$error_rate" --discard-untrimmed \
             -g "$adapter_spec" \
             -o "$odir/${prefix}extracted_trimmed.fa" \
             "$consensus_fa" \
@@ -54,12 +50,13 @@ _process_sample_06() {
 
         cp "$consensus_fa" "$odir/${prefix}extracted_uncut.fa"
 
-        cutadapt --cores=0 --rc -e "$error_rate" \
+        cutadapt --cores=1 --rc -e "$error_rate" \
             -a "${target_rev}" \
             -o "$odir/${prefix}extracted_trimmed.fa" \
             "$consensus_fa" \
             > "$odir/${prefix}extracted_trimmed.log"
     fi
+    finish_unit 06 "$output_dir" "$bname/$rpi_name"
 }
 
 # After a failed sample: remove what step 07 would read (the logs stay).
@@ -77,7 +74,8 @@ run_step_06() {
     local error_rate="$5"
     local min_overlap="$6"
 
-    mkdir -p "$output_dir/06_extract"
+    begin_step 06 "$output_dir" 05="$input_dir" -- target_fwd="$target_fwd" target_rev="$target_rev" \
+        error_rate="$error_rate" target_min_overlap="$min_overlap" || return 1
 
     echo "[Step 06] Extracting target region ..."
 
@@ -85,11 +83,10 @@ run_step_06() {
         "$output_dir" "$target_fwd" "$target_rev" "$error_rate" "$min_overlap"
 
     # Summary: count extracted sequences per RPI
-    for _edir in "$output_dir"/06_extract/*/*; do
-        [ -d "$_edir" ] || continue
-        local _bname _rname
-        _bname=$(basename "$(dirname "$_edir")")
-        _rname=$(basename "$_edir")
+    local _unit _edir _bname _rname
+    for _unit in ${L3R_UNITS[@]+"${L3R_UNITS[@]}"}; do
+        _bname=${_unit%%/*} _rname=${_unit#*/}
+        _edir="$output_dir/06_extract/$_unit"
         local _rpi_prefix="${_rname}_"
         if [ -f "$_edir/${_rpi_prefix}extracted_trimmed.fa" ]; then
             local _n

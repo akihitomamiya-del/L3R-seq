@@ -43,20 +43,21 @@ def _runtime_paths() -> set[str]:
     return paths
 
 
-def _copied_paths() -> set[str]:
-    """Sources of the COPY instructions in the pipeline-code layer.
+def _copied_paths(start: str = "WORKDIR /workspace") -> set[str]:
+    """Sources of the COPY instructions after the line that begins with ``start``.
 
-    That layer starts at ``WORKDIR /workspace``; earlier COPYs (e.g. the
-    longread_umi scripts installed into a conda env) are not part of it.
+    The pipeline-code layer starts at ``WORKDIR /workspace``; earlier COPYs (e.g. the
+    longread_umi scripts installed into a conda env) are not part of it. What comes from
+    another stage of the build (``--from``) is not in the repository.
     """
     copied: set[str] = set()
     in_layer = False
     for raw in DOCKERFILE.read_text().splitlines():
         line = raw.strip()
-        if line.startswith("WORKDIR /workspace"):
+        if line.startswith(start):
             in_layer = True
             continue
-        if in_layer and line.startswith("COPY "):
+        if in_layer and line.startswith("COPY ") and "--from=" not in line:
             args = [a for a in line.split()[1:] if not a.startswith("--")]
             copied.update(src.rstrip("/") for src in args[:-1])
     return copied
@@ -128,7 +129,7 @@ def test_dispatcher_runtime_paths_are_copied_into_image() -> None:
     )
 
 
-@pytest.mark.parametrize("path", sorted(_copied_paths()))
+@pytest.mark.parametrize("path", sorted(_copied_paths("FROM ")))
 def test_copied_paths_pass_dockerignore(path: str) -> None:
     sample = _sample_file(path)
     assert _dockerignore_allows(sample), (

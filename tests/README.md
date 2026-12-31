@@ -5,9 +5,9 @@ Automated tests for verifying the L3Rseq pipeline on synthetic data.
 ## Quick start
 
 ```bash
-bash tests/run_tests.sh --quick           # smoke test (~60s, 166 checks)
+bash tests/run_tests.sh --quick           # smoke test (~3 min, 233 checks)
 bash tests/run_tests.sh --skip-preprocess  # steps 04-10 only (~40s)
-bash tests/run_tests.sh                    # all steps 01-10 + gene counting (247 checks)
+bash tests/run_tests.sh                    # all steps 01-10 + gene counting (314 checks)
 bash tests/run_tests.sh --no-viewer        # skip IGV viewer after tests
 ```
 
@@ -82,9 +82,10 @@ The synthetic tests use these files from `resources/`:
 
 The pipeline is fully deterministic: racon runs single-threaded (`-t 1`) with
 deterministic seed selection (median-length read). Consensus sequences are
-identical across runs on the same container. Tool binaries are pre-compiled
-by conda, so pinned versions (`racon=1.5.0`, `vsearch=2.30.4`) produce
-identical output regardless of the host OS.
+identical across runs on the same container. Tools have pinned versions
+(`vsearch=2.30.4` from conda, racon 1.5.0 compiled when the image is built),
+so the same image gives the same output on every host. The images for amd64 and
+arm64 have not been compared on whole runs.
 
 ## Real data tests
 

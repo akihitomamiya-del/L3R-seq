@@ -56,13 +56,17 @@ _fallback_defaults() {
 
     # Step 04 — longread-umi method only (the default method)
     DEFAULT_UMI_FLANK5=CTGAC
-    DEFAULT_UMI_FLANK3=TGGAATTCTCGGGTGCCAAGGC
-    DEFAULT_UMI_JOIN_RATIO=5       # 0 = UMIs one substitution apart are not joined
+    DEFAULT_UMI_FLANK3=TGGAATTCTCGGGTGCCAAGGA
+    DEFAULT_UMI_FLANK_ERRORS=3     # errors allowed in the long flank
+    DEFAULT_UMI_JOIN_RATIO=5       # 0 = UMIs one substitution or one inserted base apart are not joined
+    DEFAULT_UMI_JOIN_LENGTH_TOL=20 # 0 = joined whatever the read lengths
 
     # Step 05 — consensus (racon)
     DEFAULT_CONSENSUS_ROUNDS=4
     DEFAULT_CONSENSUS_PRESET='lr:hq -f 50'   # minimap2: preset, then further options
     DEFAULT_CONSENSUS_RACON_ARGS=""
+    DEFAULT_CONSENSUS_WINDOW=auto   # or a number of bases; 500 = v1.2.10 and earlier
+    DEFAULT_CONSENSUS_RUN_VOTE=1    # runs of one base: median length of the reads
 
     # Step 06 — target extraction (cutadapt)
     DEFAULT_TARGET_FWD=CTACGCGCAAATTCTCATTGG
@@ -71,10 +75,12 @@ _fallback_defaults() {
 
     # Step 07 — mapping (minimap2)
     DEFAULT_MAP_PRESET=lr:hq
+    DEFAULT_MAP_SECOND_PASS='-k11 -w5 -n2 -m20 -s40'   # "" = no second pass
 
     # Step 08 — variants (LoFreq)
     DEFAULT_MIN_AF=0.01
     DEFAULT_LOFREQ_ARGS=""
+    DEFAULT_LOFREQ_STRAND_FILTER=0   # 1 = keep LoFreq's strand-bias filter (v1.2.10)
     DEFAULT_PATTERN=CT
 
     # Step 09 — tail correction

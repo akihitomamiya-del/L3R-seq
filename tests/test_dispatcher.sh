@@ -86,14 +86,33 @@ fi
 # Failure cases: missing required arguments
 # ---------------------------------------------------------------------------
 echo ""
+echo "--- Restart inputs ---"
+_restart=$(mktemp -d)
+mkdir -p "$_restart"/{a,b,out}
+ln -s "$_restart/a" "$_restart/out/03_demux"
+if "$L3RSEQ" run --input "$SCRIPT_DIR/data/demux" --outdir "$_restart/out" --start-at 4 --stop-at 4 >"$_restart/log" 2>&1 ||
+    ! grep -q 'is there already and is not' "$_restart/log"; then
+    fail "A different prior input link must prevent restart"
+else
+    pass "Rejects a conflicting input link"
+fi
+if "$L3RSEQ" run --input "$_restart/b" --outdir "$_restart/out" --start-at 3 --stop-at 3 \
+    --rpi-fasta "$SCRIPT_DIR/../resources/rpi_barcodes/RPI_Barcode_20nt.fasta" >"$_restart/log" 2>&1 ||
+    ! grep -q 'Refusing to write through the link' "$_restart/log"; then
+    fail "Restart must protect linked data from writes"
+else
+    pass "Protects linked sources from writes on restart"
+fi
+rm -rf "$_restart"
+
 echo "--- Missing arguments ---"
 
 # run without --input/--outdir
-if ! "$L3RSEQ" run --input /nonexistent --outdir /tmp/l3rseq_test_$$ 2>/dev/null; then
+if ! "$L3RSEQ" run --input /nonexistent --outdir "${TMPDIR:-/tmp}/l3rseq_test_$$" 2>/dev/null; then
     pass "run with missing input dir exits non-zero"
 else
     fail "run with missing input dir exits non-zero"
-    rm -rf /tmp/l3rseq_test_$$
+    rm -rf "${TMPDIR:-/tmp}/l3rseq_test_$$"
 fi
 
 # concat without --input
@@ -104,7 +123,7 @@ else
 fi
 
 # map without --ref
-if ! "$L3RSEQ" map --input /tmp --outdir /tmp 2>/dev/null; then
+if ! "$L3RSEQ" map --input "${TMPDIR:-/tmp}" --outdir "${TMPDIR:-/tmp}" 2>/dev/null; then
     pass "map without --ref exits non-zero"
 else
     fail "map without --ref exits non-zero"

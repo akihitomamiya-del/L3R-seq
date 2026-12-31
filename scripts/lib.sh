@@ -4,10 +4,38 @@
 # Source from step scripts:
 #   source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-# Iterate barcode/RPI directories (2-level: barcode → RPI).
+# Records of the results (src/l3rseq/records.py): what every step read and wrote. The
+# module needs only the standard library and runs with the python3 of any environment.
+export _L3RSEQ_SRC
+_L3RSEQ_SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/../src" && pwd)"
+_records() { PYTHONPATH="$_L3RSEQ_SRC${PYTHONPATH:+:$PYTHONPATH}" python3 -m l3rseq.records "$@"; }
+
+# Before the first change of a step: is what it will read finished, unchanged and of one
+# run, and what is there already of the same run? Sets L3R_UNITS to the barcodes or
+# samples to do; the others are there already.
+# Usage: begin_step <step> <output folder> <step before>=<folder>... -- <setting>=<value>...
+L3R_UNITS=()
+begin_step() {
+    local _units
+    _units=$(_records begin "$@") || return 1
+    L3R_UNITS=()
+    [ -n "$_units" ] || return 0
+    mapfile -t L3R_UNITS <<< "$_units"
+    # No record names the racon that was used, so the log does. Not in 05_consensus.sh:
+    # a changed step script makes all earlier results of the step "another version".
+    if [ "$1" = 05 ]; then
+        local _racon
+        _racon=$(readlink -f "$(command -v racon)")
+        echo "[Step 05] racon $(racon --version): $_racon, SHA-256 $(sha256sum < "$_racon" | cut -d' ' -f1)"
+    fi
+}
+
+# When a result is complete. Usage: finish_unit <step> <output folder> <barcode or sample>
+finish_unit() { _records finish "$@"; }
+
+# Do the samples that begin_step listed.
 # Calls: callback bname rpi_name rpi_dir [extra_args...]
-# The callback should `return 0` to skip a sample (replaces `continue` in a
-# loop). A sample is FAILED when a command in the callback fails: the callback
+# A sample is FAILED when a command in the callback fails: the callback
 # stops there, `<callback>_on_failure` (if defined, same arguments) removes the
 # sample's output files, the other samples are still processed, and the names
 # are kept in L3R_FAILED_SAMPLES. iterate_samples itself returns 0; the step
@@ -19,13 +47,11 @@
 # with exit status 0. The callback therefore runs in a subshell with `set -e`,
 # as a plain command. For the same reason iterate_samples must not be called
 # inside `if`, `!`, `&&` or `||`; it checks this and refuses.
-#
-# Future: add --flat / --no-rpi modes here to support non-standard barcoding.
 L3R_FAILED_SAMPLES=()
 iterate_samples() {
     local input_dir="$1"; shift
     local callback="$1"; shift
-    local bname rpi_name _rc _had_e=0
+    local unit bname rpi_name _rc _had_e=0
     case $- in *e*) _had_e=1 ;; esac
     L3R_FAILED_SAMPLES=()
 
@@ -42,24 +68,20 @@ iterate_samples() {
         return 2
     fi
 
-    for barcode_dir in "$input_dir"/*/; do
-        [ -d "$barcode_dir" ] || continue
-        bname=$(basename "$barcode_dir")
-        for rpi_dir in "$barcode_dir"/*/; do
-            [ -d "$rpi_dir" ] || continue
-            rpi_name=$(basename "$rpi_dir")
-            set +e
-            ( set -e; "$callback" "$bname" "$rpi_name" "$rpi_dir" "$@" )
-            _rc=$?
-            [ "$_had_e" -eq 1 ] && set -e
-            if [ "$_rc" -ne 0 ]; then
-                echo "  ERROR: $bname/$rpi_name failed (exit status $_rc)" >&2
-                L3R_FAILED_SAMPLES+=("$bname/$rpi_name")
-                if declare -F "${callback}_on_failure" > /dev/null; then
-                    "${callback}_on_failure" "$bname" "$rpi_name" "$rpi_dir" "$@" || true
-                fi
+    for unit in ${L3R_UNITS[@]+"${L3R_UNITS[@]}"}; do
+        bname=${unit%%/*}
+        rpi_name=${unit#*/}
+        set +e
+        ( set -e; "$callback" "$bname" "$rpi_name" "$input_dir/$unit" "$@" )
+        _rc=$?
+        [ "$_had_e" -eq 1 ] && set -e
+        if [ "$_rc" -ne 0 ]; then
+            echo "  ERROR: $unit failed (exit status $_rc)" >&2
+            L3R_FAILED_SAMPLES+=("$unit")
+            if declare -F "${callback}_on_failure" > /dev/null; then
+                "${callback}_on_failure" "$bname" "$rpi_name" "$input_dir/$unit" "$@" || true
             fi
-        done
+        fi
     done
     return 0
 }
@@ -77,18 +99,38 @@ report_failed_samples() {
         echo "    $_s" >&2
     done
     echo "  Their output files of this step were removed. The other samples are" >&2
-    echo "  complete; fix the cause and run step ${step#0} again." >&2
+    echo "  complete; fix the cause and run step ${step#0} again, or the step that a" >&2
+    echo "  message above names." >&2
     return 1
 }
 
-# Check a prerequisite file or directory exists. Returns 1 with warning if missing.
-# Usage: require_input "$file" "$bname" "$rpi" "step_hint" || return 0
-require_input() {
-    local file="$1" bname="$2" rpi="$3" step_hint="$4"
-    if [ ! -f "$file" ] && [ ! -d "$file" ]; then
-        echo "  WARNING: Missing $(basename "$file") in $bname/$rpi, skipping (run step $step_hint first)"
-        return 1
-    fi
+# Reads without an RPI are written by step 03 to <barcode>_unclassified.fastq
+# and <barcode>_unclassified_ambiguous.fastq. Only these names (with or without
+# the barcode in front) are not samples; until v1.2.10 every name that held the
+# word anywhere was left out of steps 04 to 11 without a message.
+# Usage: is_unassigned_fastq <barcode> <file name>
+is_unassigned_fastq() {
+    local _stem="${2%.fastq}"
+    case "${_stem#"$1"_}" in
+        unclassified|unclassified_ambiguous) return 0 ;;
+    esac
+    return 1
+}
+
+# Number of cores for cutadapt in steps 02 and 03.
+# THREADS when the caller set it to a whole number above 0 (`L3Rseq run
+# --threads N`, or `THREADS={threads}` in a Snakemake rule); otherwise what
+# `nproc` reports: all CPUs of the machine, or OMP_NUM_THREADS when that is
+# set, which Snakemake does for every job (to the job's threads).
+# Until v1.2.10 these steps called cutadapt with --cores=0 (every CPU of the
+# machine), whatever --threads or the Snakemake rule said.
+cutadapt_cores() {
+    local _n="${THREADS:-}"
+    case "$_n" in
+        ''|*[!0-9]*) _n=$(nproc 2>/dev/null || echo 1) ;;
+    esac
+    [ "$_n" -ge 1 ] 2>/dev/null || _n=1
+    echo "$_n"
 }
 
 # cutadapt for raw reads, which can be longer than cutadapt's input buffer.
@@ -116,6 +158,24 @@ cutadapt_long_reads() {
     cat "$_out"; cat "$_err" >&2
     rm -f "$_out" "$_err"
     return "$_rc"
+}
+
+# Stop when every sample of the run is an empty sample (no UMI bin: step 04
+# left no_umi_bins.txt in its folder). One such sample is a thin library or an
+# RPI that is not in the run; all of them means wrong UMI settings.
+# Usage: check_not_all_empty <output_dir>   (returns 1 with a message)
+check_not_all_empty() {
+    local output_dir="$1" n_all=0 n_empty=0 d
+    for d in "$output_dir"/04_umi/*/*/; do
+        [ -d "$d" ] || continue
+        n_all=$((n_all + 1))
+        [ -f "$d/no_umi_bins.txt" ] && n_empty=$((n_empty + 1))
+    done
+    if [ "$n_all" -gt 0 ] && [ "$n_empty" -eq "$n_all" ]; then
+        echo "ERROR: no UMI bins for any of the $n_all sample(s). Check the UMI settings (flanking sequences or probe) and that the RPI file lists the RPIs used in this library." >&2
+        return 1
+    fi
+    return 0
 }
 
 # Step logging helpers.

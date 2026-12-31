@@ -55,14 +55,15 @@ END_TOLERANCE = 2
 #: Low reads: a bin is marked when it has fewer reads than the typical number
 #: for its length divided by this.
 LOW_READS_RATIO = 8.0
-#: Low reads: the typical number for a length is taken from at least this many
-#: bins, the nearest in length. A sample with fewer bins is not tested.
+#: Low reads: the typical number for a length is taken from all bins whose
+#: length differs from it by at most this many bases ...
+LOW_READS_SPAN = 25
+#: ... and from at least this many bins: where the span holds fewer, the
+#: nearest further lengths are added. A sample with fewer bins is not tested.
 LOW_READS_WINDOW = 61
-#: Low reads: the start value is the read number up to which the bins hold
-#: this share of the reads (see :func:`typical_reads`).
+#: Low reads: the level of the molecules is the read number up to which the
+#: bins hold this share of the reads (see :func:`typical_reads`).
 LOW_READS_START_SHARE = 0.25
-#: Low reads: the typical number is recomputed at most this many times.
-LOW_READS_ROUNDS = 8
 
 #: Library check: a bin with at least this many reads is "heavily read".
 HEAVY_READS = 100
@@ -400,31 +401,30 @@ def _median_reads(items: Sequence[tuple[int, int]]) -> float:
     raise ValueError("no bins")
 
 
-def _typical_of_window(
-    counts: Mapping[int, int], *, ratio: float, start_share: float, rounds: int
-) -> float:
-    """Typical read number of the bins of one window (``{reads: bins}``).
+def _typical_of_window(counts: Mapping[int, int], *, ratio: float, start_share: float) -> float:
+    """Typical read number of the bins of one neighbourhood (``{reads: bins}``).
 
     See :func:`typical_reads`, steps 2 and 3.
     """
     items = sorted(counts.items())
     total_reads = sum(reads * n for reads, n in items)
-    start = items[-1][0]
+    level = items[-1][0]
     below = 0
     for reads, n in items:
         below += reads * n
         if below >= start_share * total_reads:
-            start = reads
+            level = reads
             break
-    kept = [(reads, n) for reads, n in items if reads * 2 * ratio >= start]
-    typical = _median_reads(kept)
-    for _ in range(rounds):
-        again = [(reads, n) for reads, n in items if reads * ratio >= typical]
-        if again == kept:
-            break
-        kept = again
-        typical = _median_reads(kept)
-    return typical
+    return _median_reads([(reads, n) for reads, n in items if reads * ratio >= level])
+
+
+def _take_out(counts: Counter[int], part: Mapping[int, int]) -> None:
+    """Remove the bins of ``part`` from ``counts``; no entry is left at zero."""
+    for reads, n in part.items():
+        if counts[reads] == n:
+            del counts[reads]
+        else:
+            counts[reads] -= n
 
 
 def typical_reads(
@@ -432,8 +432,8 @@ def typical_reads(
     *,
     ratio: float = LOW_READS_RATIO,
     window: int = LOW_READS_WINDOW,
+    span: int = LOW_READS_SPAN,
     start_share: float = LOW_READS_START_SHARE,
-    rounds: int = LOW_READS_ROUNDS,
 ) -> dict[int, float]:
     """Typical number of reads of a bin, for every length that occurs.
 
@@ -444,48 +444,77 @@ def typical_reads(
     with far fewer reads. The typical number is meant to be that of the
     molecules. For a length ``l``:
 
-    1. Take the bins nearest in length to ``l``, all bins at the same
-       distance together, until there are at least ``window`` of them. For a
-       length that many bins share, these are the bins of that length.
-    2. Start value: the read number up to which the bins hold a quarter
-       (``start_share``) of the reads of these bins. Bins with few reads hold
-       few reads however many they are, so they do not lower it; one bin
-       with a very large number of reads does not raise it as long as the
-       other bins hold a quarter of the reads.
+    1. Neighbourhood: all bins whose length is within ``span`` bases of
+       ``l``. If these are fewer than ``window`` bins, the nearest further
+       lengths are added, all bins at the same distance together, until
+       there are at least ``window``.
+    2. Level of the molecules: the read number up to which the bins of the
+       neighbourhood hold a quarter (``start_share``) of its reads. Bins
+       with few reads hold few reads however many they are, so they do not
+       lower it; one bin with a very large number of reads does not raise it
+       as long as the other bins hold a quarter of the reads.
     3. Typical number: the median reads of the bins with at least
-       ``start / (2 * ratio)`` reads; then the median of the bins with at
-       least ``typical / ratio`` reads, repeated until it no longer changes
-       (at most ``rounds`` times). These are the bins that the mark leaves
-       alone, so the value is the median of the unmarked bins.
+       ``level / ratio`` reads, that is, of the bins that are not far below
+       the molecules.
 
     The result depends on the lengths and read numbers only, not on the
     order of the bins. Where bins with few reads are the rule (a typical
-    number below ``2 * ratio`` for bins of two reads or more), no bin can be
-    marked.
+    number of ``2 * ratio`` or below for bins of two reads or more), no bin
+    can be marked.
+
+    Why a span of lengths, and no longer the bins of the same length first
+    (the neighbourhood of v1.2.10, ``span=0``): a copy is often a base or two
+    shorter or longer than the molecule it comes from (the consensus of a bin
+    with thousands of reads and that of a bin with three reads can differ by
+    a base), and bins carried over from another sample lie where that sample
+    has its molecules. A length shared by ``window`` or more such bins was
+    compared with itself and none of its bins was marked; with one bin fewer
+    all of them were. Now a length is always judged together with the
+    lengths around it, so one small bin more or fewer, or a bin whose length
+    changes by a base, changes the typical number little. For the same
+    reason the typical number is no longer recomputed until it stops
+    changing: that could end at the molecules or at the small bins.
 
     The typical number is not a fitted curve, and the rule is not a proof:
     it assumes that molecules of similar length get similar numbers of reads
     (within ``ratio``-fold below the typical one). Where a few bins hold more
     than three quarters of the reads of their neighbourhood, the others are
-    marked whatever they are.
+    marked whatever they are; where one molecule is the only one near them,
+    they are judged by it alone. A group of ``window`` or more bins with few
+    reads and no molecule within ``span`` bases is compared with itself: no
+    such bin is marked.
     """
     if not (math.isfinite(ratio) and ratio > 1):
         raise ValueError(f"ratio must be a number above 1, not {ratio!r}")
     if window < 1:
         raise ValueError(f"window must be 1 or more, not {window!r}")
+    if span < 0:
+        raise ValueError(f"span must be 0 or more, not {span!r}")
     hist: dict[int, Counter[int]] = defaultdict(Counter)
     for length, reads in bins:
         hist[length][reads] += 1
     lengths = sorted(hist)
     size = [sum(hist[length].values()) for length in lengths]
     out: dict[int, float] = {}
-    for i, length in enumerate(lengths):
-        n = size[i]
-        if n >= window:
-            merged: Mapping[int, int] = hist[length]
+    # the bins within ``span`` of the current length: those of lengths[first:last]
+    near: Counter[int] = Counter()
+    n_near = 0
+    first = last = 0
+    for length in lengths:
+        while last < len(lengths) and lengths[last] - length <= span:
+            near.update(hist[lengths[last]])
+            n_near += size[last]
+            last += 1
+        while length - lengths[first] > span:
+            _take_out(near, hist[lengths[first]])
+            n_near -= size[first]
+            first += 1
+        if n_near >= window:
+            merged: Mapping[int, int] = near
         else:
-            counts = Counter(hist[length])
-            low, high = i - 1, i + 1
+            counts = Counter(near)
+            n = n_near
+            low, high = first - 1, last
             while n < window and (low >= 0 or high < len(lengths)):
                 d_low = length - lengths[low] if low >= 0 else math.inf
                 d_high = lengths[high] - length if high < len(lengths) else math.inf
@@ -499,9 +528,7 @@ def typical_reads(
                     n += size[high]
                     high += 1
             merged = counts
-        out[length] = _typical_of_window(
-            merged, ratio=ratio, start_share=start_share, rounds=rounds
-        )
+        out[length] = _typical_of_window(merged, ratio=ratio, start_share=start_share)
     return out
 
 
@@ -510,6 +537,7 @@ def find_low_reads(
     *,
     ratio: float = LOW_READS_RATIO,
     window: int = LOW_READS_WINDOW,
+    span: int = LOW_READS_SPAN,
 ) -> LowReadsResult:
     """Mark bins with far fewer reads than is typical for their length.
 
@@ -524,11 +552,12 @@ def find_low_reads(
 
     What the mark means depends on the library. Where molecules get tens to
     thousands of reads, a bin with a few reads is mostly a copy of another
-    molecule: in five genes of a PacBio run 61 to 86% of the marked bins
-    whose content could be tested (4sU-labelled molecules) were copies of a
-    larger bin, against 0.4 to 7% of the bins that were not marked. The
-    marked bins that also carry a copy or carry-over mark show how this is
-    in a run: ``flag_bins`` writes their number per sample.
+    molecule, of its own or of another sample: in five genes of a PacBio run
+    66 to 85% of the marked bins whose content could be tested (4sU-labelled
+    molecules) had the content of a larger bin of the run, against 0.4 to
+    3.2% of the bins that were not marked. The marked bins that also carry a
+    copy or carry-over mark show how this is in a run: ``flag_bins`` writes
+    their number per sample.
     """
     groups: dict[tuple[str, str, str], list[Bin]] = defaultdict(list)
     for b in bins:
@@ -543,7 +572,7 @@ def find_low_reads(
             not_tested[key] = f"{len(members)} bins (needed: {window})"
             continue
         by_length = typical_reads(
-            ((b.length, b.reads) for b in members), ratio=ratio, window=window
+            ((b.length, b.reads) for b in members), ratio=ratio, window=window, span=span
         )
         typical[key] = by_length
         marks.extend(

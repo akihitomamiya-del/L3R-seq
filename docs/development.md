@@ -75,14 +75,14 @@ snakemake --cores 4 --configfile config.yaml
 | `--cores N` | Max parallel jobs (set to your CPU count) |
 | `--dry-run` | Show what would run without executing |
 | `--forcerun <rule>` | Re-run a specific rule even if outputs exist |
-| `--until <rule>` | Stop after a specific rule (e.g. `--until map`) |
+| `--until <rule>` | Stop after a specific rule. The samples are known only after `demux`: in a fresh output folder start with `--until demux`, then for example `--until map`. Without the first command the second one does nothing |
 | `--config key=value` | Override any config.yaml value (e.g. `--config pattern=CT,AG`) |
 | `--configfile <path>` | Use an alternate YAML (e.g. `experiments/slam.yaml`) |
 | `--rerun-incomplete` | Restart only the jobs that didn't finish cleanly |
 
 ### Resume-from-failure
 
-Snakemake automatically tracks which outputs exist and re-runs only the missing jobs. Killing a run with Ctrl-C and re-launching the same command will pick up where it left off. To force a clean restart, delete the output directory.
+Snakemake automatically tracks which outputs exist and re-runs only the missing jobs. Killing a run with Ctrl-C and re-launching the same command will pick up where it left off. Use a fresh output folder for other raw reads, other settings or another version of the pipeline (see [run folders](run-folders.md)).
 
 ### Step 11 (gene counting) requires explicit opt-in
 
@@ -93,14 +93,14 @@ snakemake --cores 4 --configfile config.yaml \
           --config regions=tests/data/test_regions.tsv min_frac=0.3
 ```
 
-The `min_frac=0.3` override is needed for the synthetic test fixture (whose consensus reads are ~500bp fragments of a 1300bp region); production data should keep the default `min_frac=0.95`.
+The `min_frac=0.3` override is needed for the synthetic test fixture (whose consensus reads are ~500bp fragments of a 1300bp region); for amplicons keep the default `min_frac=0.95`. Reads that cover only a small part of a region, as with a whole genome as reference, need a lower value (see `config.yaml`).
 
 ### Single source of truth (config.yaml)
 
 As of Phase 4 (config centralization), `config.yaml` is canonical for all pipeline step defaults. Both execution paths read from it:
 
 - **Snakefile** — reads `config.yaml` natively via `snakemake --configfile config.yaml`.
-- **Bash dispatcher** — loads `config.yaml` via `scripts/load_config.sh`, which shells out to `python -m l3rseq.config` (in the `l3rseq_py` env) and emits bash assignments. The dispatcher also keeps a pure-bash `_fallback_defaults` block in `load_config.sh` as a safety net for when `config.yaml` or `l3rseq_py` isn't available. `scripts/check_config_sync.py` runs in CI to guarantee the fallback block stays identical to `config.yaml` for the 24 overlap keys.
+- **Bash dispatcher** — loads `config.yaml` via `scripts/load_config.sh`, which shells out to `python -m l3rseq.config` (in the `l3rseq_py` env) and emits bash assignments. The dispatcher also keeps a pure-bash `_fallback_defaults` block in `load_config.sh` as a safety net for when `config.yaml` or `l3rseq_py` isn't available. `scripts/check_config_sync.py` runs in CI to guarantee the fallback block stays identical to `config.yaml` for the keys that both have.
 
 Precedence in the dispatcher: **CLI flag > config.yaml (via `--config-file`) > fallback defaults**.
 
@@ -129,9 +129,10 @@ The same file works for the Snakemake path: `snakemake --configfile experiments/
 1. Add the key to `config.yaml` with its default value.
 2. Add the matching bash assignment to `_fallback_defaults()` in `scripts/load_config.sh`.
 3. Extend `YAML_TO_BASH` in `src/l3rseq/config.py` to register the mapping.
-4. Run `PYTHONPATH=src python3 scripts/check_config_sync.py` locally to confirm sync.
+4. If the parameter decides the output of a step, add it to the entry of that step in `STEPS` (`src/l3rseq/records.py`) and to the `begin_step` call in the script of the step. Without this, results made with the old value pass as up to date.
+5. Run `PYTHONPATH=src python3 scripts/check_config_sync.py` locally to confirm sync.
 
-CI fails the PR if any of those steps is missed.
+CI runs the same check. It compares only the keys registered in step 3, so it does not notice a missing step 3 or 4.
 
 ---
 

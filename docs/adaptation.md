@@ -134,7 +134,7 @@ L3Rseq supports qPCR-style molecule counting from UMI-consensus BAMs. Since each
 
 Like qPCR, expression is quantified by normalizing target gene counts against a housekeeping gene. Unlike qPCR, each "measurement" also carries isoform identity (from CIGAR N operations), so you get both gene-level totals and splice-variant breakdown in a single experiment.
 
-This is a standalone post-analysis workflow (not part of `L3Rseq run`). Two subcommands:
+With `regions` set in the config file, `L3Rseq run` and Snakemake count at the end of the run (step 11). To prepare the regions, or to count afterwards, use these two subcommands:
 
 ### Defining gene regions
 
@@ -180,7 +180,8 @@ L3Rseq count --input results/ --outdir results/ --regions regions.tsv \
 L3Rseq count --input results/ --outdir results/ --regions regions.tsv \
     --min-frac 0.95
 
-# Filter ambiguous multi-mappers (useful for homologue gene families)
+# Filter ambiguous multi-mappers (useful for homologue gene families). This can also
+# remove short molecules: compare with and without it (docs/troubleshooting.md, step 07)
 L3Rseq count ... --min-mapq 20
 ```
 
@@ -240,8 +241,8 @@ without a cDNA database.
 BLAST: it says so in a warning, `TL` is 0 for every read and chimeric reads
 are not set aside. `bash scripts/setup_blast_db.sh` downloads and builds the
 *Arabidopsis thaliana* databases (TAIR10 ChrM and cDNA) in `resources/blast/`,
-where `L3Rseq run` and `L3Rseq correct` look for them by default. For other
-organisms, build your own:
+which you can select by supplying their prefixes. For other organisms,
+build your own with this command.
 
 ```bash
 bash scripts/setup_blast_db.sh \
@@ -250,8 +251,8 @@ bash scripts/setup_blast_db.sh \
 ```
 
 Then pass `--blast-db <path>` and `--blast-db2 <path>` to `L3Rseq correct` or
-`L3Rseq run`. With Snakemake, set `blast_db` and `blast_db2` in the config;
-there BLAST is off unless they are set.
+`L3Rseq run`. Both launchers accept `blast_db` and `blast_db2` in YAML.
+Empty settings disable the searches. A cDNA database requires the first database.
 
 > **When can you skip BLAST?** If your target gene is short and you do not
 > expect 3' extensions longer than 50 bp (e.g. short poly(A) tails only),

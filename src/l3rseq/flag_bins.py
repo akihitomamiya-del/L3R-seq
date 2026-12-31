@@ -28,7 +28,8 @@ barcode, sample and read name.
 
 ``--low-reads`` (off by default) adds a third mark, ``low_reads``: a bin with
 fewer than 1/8 of the reads that are typical for a molecule of its length in
-its sample. The tables then have further columns, at the end:
+its sample (typical: among the bins within 25 bases of its length, at least
+61 bins). The tables then have further columns, at the end:
 ``bin_flags.tsv`` gets ``typical_reads`` (the typical number for the length of
 the bin), ``bin_flags_summary.tsv`` gets ``low_reads``,
 ``low_reads_also_copy_or_carryover`` (how many of them the two other rules
@@ -51,10 +52,12 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 
+from l3rseq import records
 from l3rseq.bin_flags import (
     COPY_READ_RATIO,
     END_TOLERANCE,
     LOW_READS_RATIO,
+    LOW_READS_SPAN,
     LOW_READS_WINDOW,
     MAX_EXPECTED,
     MIN_POOL_BINS,
@@ -295,7 +298,7 @@ def _summary_low_reads(
 
 
 def _write(path: Path, header: Sequence[str], rows: Iterable[str]) -> None:
-    with path.open("w") as fh:
+    with records.replacing(path) as fh:
         fh.write("\t".join(header) + "\n")
         for row in rows:
             fh.write(row + "\n")
@@ -313,6 +316,7 @@ def flag_run(
     low_reads: bool = False,
     low_reads_ratio: float = LOW_READS_RATIO,
     low_reads_window: int = LOW_READS_WINDOW,
+    low_reads_span: int = LOW_READS_SPAN,
 ) -> tuple[int, int]:
     """Mark the bins of the run in ``input_dir``; tables go to ``output_dir/12_flags``.
 
@@ -326,13 +330,14 @@ def flag_run(
     if not correct_root.is_dir():
         raise FlagBinsError(f"{correct_root} not found: run step 09 first")
 
+    out = output_dir / "12_flags"
     by_barcode: dict[str, dict[str, list[Bin]]] = defaultdict(dict)
     samples_without_umi: list[str] = []
-    for barcode_dir in sorted(p for p in correct_root.iterdir() if p.is_dir()):
-        for sample_dir in sorted(p for p in barcode_dir.iterdir() if p.is_dir()):
+    for barcode_dir in records.folders(correct_root):
+        for sample_dir in records.folders(barcode_dir):
             sam = sample_dir / f"{sample_dir.name}_corrected.sam"
             if not sam.is_file():
-                continue
+                raise FlagBinsError(f"Missing corrected sample: {sam}")
             umi_fasta = (
                 input_dir / "04_umi" / barcode_dir.name / sample_dir.name
                 / "umi_ref" / "umi_ref.fa"
@@ -352,17 +357,27 @@ def flag_run(
                     sample_dir.name,
                     unnamed,
                 )
+            # Without its UMI a bin is left out of the search for carry-over.
+            nameless = sum(not b.umi for b in bins) if umi_fasta.is_file() else 0
+            if nameless:
+                _LOG.warning(
+                    "    %s: %s has no UMI for %d of the %d bins (cut short, or of another "
+                    "run?): these bins are not searched for carry-over",
+                    sample_dir.name, umi_fasta, nameless, len(bins),
+                )
             by_barcode[barcode_dir.name][sample_dir.name] = bins
     n_samples = sum(len(s) for s in by_barcode.values())
     if n_samples == 0:
         raise FlagBinsError(f"no <sample>_corrected.sam under {correct_root}")
     if samples_without_umi:
+        earlier = _carryover_marks(out / "bin_flags.tsv")
         _LOG.warning(
-            "    No 04_umi/<barcode>/<sample>/umi_ref/umi_ref.fa for %d of %d sample(s) "
-            "(e.g. %s): their bins are not tested for carry-over",
+            "    WARNING: no 04_umi/<barcode>/<sample>/umi_ref/umi_ref.fa for %d of %d sample(s) "
+            "(e.g. %s; were the folders deleted?): their bins are not tested for carry-over%s",
             len(samples_without_umi),
             n_samples,
             samples_without_umi[0],
+            f". The earlier table, with {earlier} such mark(s), is replaced" if earlier else "",
         )
 
     copies: list[Flag] = []
@@ -383,10 +398,28 @@ def flag_run(
 
     low: LowReadsResult | None = None
     if low_reads:
-        low = find_low_reads(all_bins, ratio=low_reads_ratio, window=low_reads_window)
+        low = find_low_reads(
+            all_bins, ratio=low_reads_ratio, window=low_reads_window, span=low_reads_span
+        )
 
-    out = output_dir / "12_flags"
-    out.mkdir(parents=True, exist_ok=True)
+    # Options without a key in config.yaml, when they are not the default ones.
+    others = {
+        "max_expected": (max_expected, MAX_EXPECTED),
+        "min_pool_bins": (min_pool_bins, MIN_POOL_BINS),
+        "copy_read_ratio": (copy_read_ratio, COPY_READ_RATIO),
+        "read_ratio": (read_ratio, READ_RATIO),
+        "end_tolerance": (end_tolerance, END_TOLERANCE),
+        "low_reads_ratio": (low_reads_ratio, LOW_READS_RATIO),
+        "low_reads_window": (low_reads_window, LOW_READS_WINDOW),
+    }
+    settings = {
+        "flag_low_reads": low_reads,
+        "low_reads_span": low_reads_span,
+        "flag_options": " ".join(f"{k}={v:g}" for k, (v, usual) in others.items() if v != usual),
+    }
+    sources = {"09": correct_root, "04": input_dir / "04_umi"}
+    if not records.begin("12", output_dir, sources, settings):
+        return len(copies), len(carryover)
     flags_all = sorted(
         copies + carryover, key=lambda f: (f.bin.barcode, f.bin.sample, f.bin.read, f.kind)
     )
@@ -496,8 +529,18 @@ def flag_run(
                 "of bin_flags_summary.tsv gives the reason)",
                 len(untested),
             )
+    records.finish("12", output_dir, "all")
     _LOG.info("    Tables in %s", out)
     return len(copies), len(carryover)
+
+
+def _carryover_marks(table: Path) -> int:
+    """The marks for carry-over in the table of an earlier run."""
+    try:
+        head, *rows = (line.split("\t") for line in table.read_text().splitlines())
+        return sum(row[head.index("flag")] == "carryover" for row in rows)
+    except (OSError, ValueError, IndexError):
+        return 0
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -551,9 +594,15 @@ def _build_parser() -> argparse.ArgumentParser:
         f"(default: {LOW_READS_RATIO:g})",
     )
     parser.add_argument(
+        "--low-reads-span", type=int, default=LOW_READS_SPAN,
+        help="Low reads: the typical read number for a length comes from the bins "
+        f"within this many bases of it (default: {LOW_READS_SPAN}; 0 = the bins of "
+        "the same length first, the neighbourhood of v1.2.10)",
+    )
+    parser.add_argument(
         "--low-reads-window", type=int, default=LOW_READS_WINDOW,
-        help="Low reads: the typical read number for a length comes from at least "
-        f"this many bins, the nearest in length (default: {LOW_READS_WINDOW})",
+        help="Low reads: ... and from at least this many bins: where the span holds "
+        f"fewer, the nearest further lengths are added (default: {LOW_READS_WINDOW})",
     )
     return parser
 
@@ -565,6 +614,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--low-reads-ratio must be a number above 1")
     if args.low_reads_window < 2:
         parser.error("--low-reads-window must be 2 or more")
+    if args.low_reads_span < 0:
+        parser.error("--low-reads-span must be 0 or more")
     logging.basicConfig(level=logging.INFO, format="[%(name)s] %(message)s")
     _LOG.info("[flag-bins] Copies and carry-over among the UMI bins of %s", args.input)
     try:
@@ -579,8 +630,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             low_reads=args.low_reads,
             low_reads_ratio=args.low_reads_ratio,
             low_reads_window=args.low_reads_window,
+            low_reads_span=args.low_reads_span,
         )
-    except FlagBinsError as exc:
+    except (FlagBinsError, records.RecordError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
     return 0

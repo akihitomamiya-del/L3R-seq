@@ -1,201 +1,278 @@
 # L3Rseq pipeline — Snakemake orchestration
 #
-# Wraps the existing bash pipeline steps (scripts/01_*.sh .. scripts/11_*.sh)
-# and the Python-backed step 09 (src/l3rseq/tail_correct.py) as per-sample
-# Snakemake rules. The goal is resume-from-failure, DAG parallelism across
-# {barcode, rpi} pairs, and per-rule conda env isolation — NOT a rewrite.
-# Step bodies are unchanged; only inlined per-sample loops have been hoisted
-# into `_process_sample_NN` functions so they can be called from `shell:`.
+# Each rule calls the function of its step (scripts/0?_*.sh, src/l3rseq/*.py) for one
+# barcode or sample: resume-from-failure and parallel jobs across {barcode, rpi}.
+#
+# Every finished result has a record in <output_dir>/.l3rseq/ (src/l3rseq/records.py),
+# which is an output of its rule beside the files. Its name holds a key of the settings,
+# lists, reference and code of the step and of all steps before it. With another setting the
+# record of that name is not there, so the step is run again, also in a copied run folder.
+# What Snakemake cannot see by names and times (files that were exchanged or edited, results
+# of another run) is refused before it makes its plan, with a sentence on what to do.
+#
+# Use a fresh output folder for other raw reads or another version of the pipeline.
 #
 # Usage (from repo root):
 #   conda activate l3rseq_py
-#   snakemake --cores 4 --use-conda --configfile config.yaml
+#   snakemake --cores 4 --configfile config.yaml
 #
 # Dry-run the DAG without executing:
 #   snakemake --cores 1 --configfile config.yaml --dry-run -p
 #
-# Run just through step 07:
-#   snakemake --cores 4 --configfile config.yaml --until map
-#
-# Resume an interrupted run:
-#   snakemake --cores 4 --configfile config.yaml  # same command, reuses checkpoints
+# Resume an interrupted run: the same command again.
 
-from glob import glob
-from itertools import islice
+import json
+import re
+import shlex
+import sys
 from pathlib import Path
+
+from snakemake.exceptions import IncompleteCheckpointException
 
 configfile: "config.yaml"
 
-# ---------------------------------------------------------------------------
-# Wildcard constraints — keep `{barcode}` and `{rpi}` from matching slashes,
-# dots, or each other's underscores. Without these, `{barcode}_{rpi}` would
-# greedy-match `barcode02_RPI_14.fastq` as `bc=barcode02_RPI, rpi=14` and
-# break every downstream path.
-# ---------------------------------------------------------------------------
-wildcard_constraints:
-    barcode=r"barcode[0-9]+",
-    # `{rpi}` in this Snakefile is the full bash `rpi_name`
-    # (e.g., "barcode01_RPI_1"), matching what the step scripts use as
-    # the per-sample directory and file prefix.
-    rpi=r"barcode[0-9]+_RPI_[0-9]+",
-
-# ---------------------------------------------------------------------------
-# Paths + derived constants
-# ---------------------------------------------------------------------------
 REPO_DIR    = Path(workflow.basedir).resolve()
 SCRIPTS_DIR = REPO_DIR / "scripts"
 SRC_DIR     = REPO_DIR / "src"
+sys.path.insert(0, str(SRC_DIR))
+from l3rseq import records
+from l3rseq.config import normalize_options
 
-INPUT_DIR  = config["input_dir"]
-OUTPUT_DIR = config["output_dir"]
-REF        = config["ref"]
-RPI_FASTA  = config["rpi_fasta"]
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
+# Keys that a config file written for an earlier version may not have.
+for _key, _value in {
+    "concat_prefix": "", "demux_drop_ambiguous": False,
+    "umi_probe": "", "umi_join_ratio": 5, "umi_join_length_tol": 20, "umi_flank_errors": 3,
+    "consensus_racon_args": "", "consensus_window": "auto", "consensus_run_vote": True,
+    "map_second_pass": "-k11 -w5 -n2 -m20 -s40", "lofreq_args": "", "lofreq_strand_filter": False,
+    "count_pattern": "", "introns": "", "repair_indel_pairs": False, "restore_clipped_ends": False,
+    "keep_chimeric": False, "exclude_conversions": "", "blast_db": "", "blast_db2": "",
+    "skip_correct": False, "flag_bins": False, "flag_low_reads": False, "low_reads_span": 25,
+    "regions": "", "housekeeping": "",
+}.items():
+    config.setdefault(_key, _value)
+config.update({_key: "" for _key, _value in config.items() if _value is None})
+config.update(normalize_options(config))
 
-def _on(key):
-    """True if the on/off option `key` is switched on.
+INPUT_DIR    = config["input_dir"]
+OUTPUT_DIR   = config["output_dir"]
+REF          = config["ref"]
+RPI_FASTA    = config["rpi_fasta"]
+SKIP_CORRECT = config["skip_correct"]
+FLAG_BINS    = config["flag_bins"] and not SKIP_CORRECT
 
-    A value from the configfile is a YAML boolean, but `--config key=false`
-    on the command line can arrive as the text "false", which Python counts
-    as true. Both are read here; anything else is an error.
-    """
-    value = config.get(key, False)
-    if isinstance(value, bool):
-        return value
-    text = str(value).strip().lower()
-    if text in ("true", "yes", "on", "1"):
-        return True
-    if text in ("false", "no", "off", "0", "", "none"):
-        return False
-    raise ValueError(f"config key '{key}' must be true or false, not {value!r}")
+# Prefix is part of the output barcode, never part of the input directory.
+PREFIX = config["concat_prefix"]
+if PREFIX and not re.fullmatch(r"[A-Za-z0-9_-]+", PREFIX):
+    raise ValueError("Invalid concat_prefix")
+LEAD = PREFIX + "_" if PREFIX else ""
+BARCODE_RE = re.escape(LEAD) + r"barcode[0-9]+"
+SAMPLE_RE = BARCODE_RE + r"_[A-Za-z0-9_.-]+"
 
+wildcard_constraints:
+    barcode=BARCODE_RE,
+    rpi=SAMPLE_RE,
 
-# When true, the DAG runs steps 1→7 then jumps directly to step 11 (gene counting),
-# skipping 8/9/10 entirely. count.py auto-detects 07_map/ when 09_correct/ is absent.
-# Useful for mapping + qPCR-style transcript counting without editing analysis.
-SKIP_CORRECT = _on("skip_correct")
-# When true, UMI bins that are copies or carry-over are marked after step 09
-# (tables in 12_flags/; no bin is removed).
-FLAG_BINS = _on("flag_bins")
-# With flag_bins: also mark bins with far fewer reads than is typical for
-# their length (mark low_reads; further columns in the tables of marks).
-FLAG_LOW_READS = _on("flag_low_reads")
+if config["umi_method"] not in ("longread-umi", "umic-seq"):
+    raise ValueError("Unknown umi_method")
+if config["umi_method"] == "umic-seq" and not config["umi_probe"]:
+    raise ValueError("umic-seq requires umi_probe")
+for _word in f"{config['map_preset']} {config['map_second_pass']}".split():
+    if _word in ("--eqx", "--sam-hit-only"):
+        raise ValueError(f"{_word} is incompatible with molecule counting or end correction")
+if SKIP_CORRECT and not config["regions"]:
+    raise ValueError("skip_correct requires a regions file")
+if SKIP_CORRECT and any((Path(OUTPUT_DIR) / name).exists() for name in ("09_correct", "10_csv", "12_flags")):
+    raise ValueError(f"{OUTPUT_DIR} has results of steps 9 to 12, which skip_correct would leave "
+                     "there beside counts of the mapped reads. Use a fresh output folder.")
 
-# Conda env name map — mirrors config.sh ENV_*.
-# Rule `conda:` directives use these names. Snakemake resolves them to
-# /opt/miniforge/envs/<name> because these envs are pre-built in the
-# devcontainer image (not created from an environment.yml at runtime).
+# Conda env name map — mirrors config.sh ENV_*. The environments are in the image
+# (/opt/miniforge/envs/<name>), not created from an environment.yml at runtime.
 ENVS = {
     "cutadapt":     "cutadaptenv",
-    "umic_seq":     "UMIC-seq",
-    "longread_umi": "longread_umi",
+    "umic-seq":     "UMIC-seq",
+    "longread-umi": "longread_umi",
     "map":          "NanoporeMap",
     "lofreq":       "LoFreq",
     "python":       "l3rseq_py",
 }
 
-def _variant_regex_and_label(pattern):
-    """Reproduce the regex + label build logic from scripts/08_variants.sh
-    `run_step_08`, so rule variants can call `_process_sample_08` directly
-    without going through `run_step_08`'s summary loop."""
-    patterns = [p.strip() for p in pattern.split(",") if p.strip()]
-    var_regex = "|".join(f"[0-9]+{p[0]}{p[1]}" for p in patterns)
-    pattern_label = ", ".join(f"{p[0]}>{p[1]}" for p in patterns)
-    return var_regex, pattern_label
-
-def umi_env(wildcards=None):
-    """Pick the step-04 env based on config['umi_method']."""
-    return ENVS["longread_umi"] if config["umi_method"] == "longread-umi" else ENVS["umic_seq"]
+def _threads(rule_name, default):
+    """Threads of a rule: `threads: <rule_name>:` of the configfile, else
+    `default`. Configfiles written for v1.2.10 or earlier have no `trim` and
+    `demux` there (some have no block at all for these two rules)."""
+    return int((config.get("threads") or {}).get(rule_name, default))
 
 # ---------------------------------------------------------------------------
-# Sample discovery
+# The records of this run
 # ---------------------------------------------------------------------------
-# Barcodes are known upfront from the input FASTQ tree.
-# RPI names exist only AFTER step 03 has run — see `checkpoint demux` below.
-# Discover barcodes by listing the input directory directly. `glob_wildcards`
-# with a trailing-slash pattern misses directories on some filesystems; a
-# plain listdir is deterministic and obvious.
-import os as _os
-BARCODES = sorted(
-    d for d in _os.listdir(INPUT_DIR)
-    if _os.path.isdir(f"{INPUT_DIR}/{d}") and not d.startswith(".")
-) if _os.path.isdir(INPUT_DIR) else []
+STEPS = ["01", "02", "03", "04", "05", "06", "07"]
+STEPS += [] if SKIP_CORRECT else ["08", "09", "10"]
+STEPS += ["11"] if config["regions"] else []
+STEPS += ["12"] if FLAG_BINS else []
 
-def rpis_for(barcode):
-    """Return list of RPI names for a given barcode, triggering the demux
-    checkpoint if needed. Filters out the special 'unclassified' bin which
-    cutadapt produces alongside the real RPI bins (step 04 has the same
-    skip-on-unclassified guard inline)."""
-    ck = checkpoints.demux.get(barcode=barcode).output[0]
-    # Match files like `barcode01_RPI_1.fastq`. The full basename (sans
-    # `.fastq`) becomes the `{rpi}` wildcard — same convention the step
-    # scripts use internally as `rpi_name`. The constraint excludes
-    # cutadapt's `barcode01_unclassified.fastq` sentinel.
-    rpis = glob_wildcards(f"{ck}/{{rpi,barcode[0-9]+_RPI_[0-9]+}}.fastq").rpi
-    # Cutadapt writes a sentinel fastq for every header in the RPI fasta,
-    # even for RPIs with only 1–2 spurious matches. Step 04 (UMI binning)
-    # needs at least ~10 reads to produce any clusters, so filter to samples
-    # that have a realistic number of reads. The test fixture
-    # (`tests/data/demux/`) is pre-filtered to exactly RPI_1 + RPI_2, which
-    # is what the bash --quick run sees.
-    #
-    # Only the first 40 lines of a file are read, as step 04 does with `head`
-    # (STEP04_MIN_READS in scripts/04_umi.sh; keep the two numbers equal).
-    # Until v1.2.9 every line of every demultiplexed FASTQ was counted here,
-    # and this function runs several times each time the job graph is built:
-    # seconds for a run of 14 GB, minutes for one of 100 GB.
-    _min_reads_for_umi = 10  # 40 fastq lines
-    def _has_min_reads(path):
-        _lines = 4 * _min_reads_for_umi
-        with open(path, "rb") as _fh:
-            return sum(1 for _ in islice(_fh, _lines)) >= _lines
-    return sorted({
-        r for r in set(rpis)
-        if _has_min_reads(f"{ck}/{r}.fastq")
-    })
+# Until this process and all of its jobs have ended. The jobs of a killed Snakemake go on,
+# and would put their results into those of the next command.
+records.refuse_space(OUTPUT_DIR, STEPS)
+if not workflow.output_settings.dryrun:
+    if (_lock := records.lock(OUTPUT_DIR)) is not None:
+        shell._process_args["pass_fds"] = (_lock,)
+    records.forget(Path(OUTPUT_DIR))
 
-def all_sample_pairs(wildcards=None):
-    """Return dict of parallel lists {'barcode': [...], 'rpi': [...]} covering
-    every (barcode, rpi) pair in the run. Used by `expand(..., zip, **)`."""
-    pairs = [(b, r) for b in BARCODES for r in rpis_for(b)]
-    return {"barcode": [p[0] for p in pairs], "rpi": [p[1] for p in pairs]}
+# Reads of steps 01 to 03 without a record were put there by the user (joined, trimmed or
+# demultiplexed elsewhere). They are taken as they are, and the step is not run.
+READS = {step: records.Stage(step, f"{OUTPUT_DIR}/{records.STEPS[step].folder}") for step in ("01", "02", "03")}
+GIVEN = {step: records.reads_of_user(stage) for step, stage in READS.items()}
 
-def _per_sample_targets(template):
-    """Expand a path template over every (barcode, rpi) pair in the run."""
-    p = all_sample_pairs()
-    return expand(template, zip, barcode=p["barcode"], rpi=p["rpi"])
+def raw_files(barcode):
+    return records.visible(Path(INPUT_DIR) / barcode[len(LEAD):], "*fastq.gz")
 
-def mapped_bams(wildcards=None):
-    return _per_sample_targets(
-        f"{OUTPUT_DIR}/07_map/{{barcode}}/{{rpi}}/{{rpi}}_primary.sort.bam"
+def _barcodes():
+    """The folders of input_dir with reads, or whose reads are (or were) in the run folder."""
+    found, there = [], set().union(*GIVEN.values(), *(stage.known for stage in READS.values()))
+    for folder in records.folders(Path(INPUT_DIR)):
+        barcode = LEAD + folder.name
+        if folder.name == "01_concat":
+            continue  # the raw reads lie in the run folder itself
+        if records.unassigned_folder(folder.name):
+            print(f"WARNING: {folder} is not the folder of a barcode, left out", file=sys.stderr)
+        elif not raw_files(barcode) and barcode not in there:
+            print(f"WARNING: no *fastq.gz file in {folder}, skipped", file=sys.stderr)
+        else:
+            found.append(barcode)
+    return found
+
+BARCODES = _barcodes()
+
+def _made(step):
+    """Not for steps 01 to 03 when the user brought the reads of all barcodes at that step or later."""
+    given = set().union(*(names for name, names in GIVEN.items() if name >= step))
+    return not BARCODES or bool(set(BARCODES) - given)
+
+def _plan(step):
+    """What a step of this run is made with, as in its records."""
+    given = {**config, "reference": REF, "variants": "", "flag_options": ""}
+    return records.entry(step, {name: given[name] for name in records.STEPS[step].settings})
+
+PLAN = {step: _plan(step) for step in STEPS if _made(step)}
+RECORD = {step: records.record_path(
+              OUTPUT_DIR, step, {"{b}": "{barcode}", "all": "all"}.get(records.STEPS[step].unit, "{barcode}/{rpi}"), PLAN)
+          for step in STEPS}
+records.check_plan(Path(OUTPUT_DIR), PLAN)
+records.check_raw(Path(OUTPUT_DIR), INPUT_DIR, PREFIX)
+records.refuse_stale(Path(OUTPUT_DIR), "01", BARCODES)
+
+# Read once: a job of this run can make the reads again, but not other samples.
+SAMPLES = {b: record["samples"] for b, record in READS["03"].records.items() if records.fits(PLAN, "03", record)}
+
+def samples_of(barcode):
+    """The samples <barcode>/<sample> with enough reads. Known when step 03 has run."""
+    if barcode in GIVEN["03"]:
+        found = records.samples_in(Path(OUTPUT_DIR) / "03_demux" / barcode)
+    elif barcode in SAMPLES:
+        found = SAMPLES[barcode]
+    else:
+        record = checkpoints.demux.get(barcode=barcode).output.record
+        found = json.loads(Path(record).read_text())["samples"]
+    for name in found:
+        if not re.fullmatch(SAMPLE_RE, name.partition("/")[2]) or not name.startswith(f"{barcode}/{barcode}_"):
+            raise ValueError(f"Unexpected sample name {name} in {OUTPUT_DIR}/03_demux")
+    return found
+
+def samples():
+    found, waiting = [], None
+    for barcode in BARCODES:
+        try:
+            found += samples_of(barcode)
+        except IncompleteCheckpointException as exc:
+            # Not raised at once: what is wrong with a barcode that has its reads is said
+            # before the jobs of this one have changed the run folder.
+            waiting = waiting or exc
+    if waiting:
+        raise waiting
+    if not found:
+        raise ValueError("No sample has enough reads for UMI binning")
+    records.refuse_stale(Path(OUTPUT_DIR), "04", found)
+    return found
+
+def every(*names):
+    """These files for every sample of the run."""
+    pairs = [name.split("/") for name in samples()]
+    return [name.format(barcode=b, rpi=r) for b, r in pairs for name in names]
+
+# ---------------------------------------------------------------------------
+# Rules: what they have in common
+# ---------------------------------------------------------------------------
+# input:  the files of the step before as ancient(), because their times say nothing, and its
+#         record. Snakemake compares small files by content: a step that was run again starts
+#         the next one, a file that was only touched does not. Between two rules there is
+#         always a file that is not ancient(): behind a job that it runs, Snakemake does not
+#         look for other reasons, and with ancient() files alone it leaves the next job out.
+# output: the files that show the result is there, and its record.
+def record_of(step):
+    """The record of a step for a rule that reads it. Reads of the user have none."""
+    return lambda wc: [] if wc.barcode in GIVEN[step] else RECORD[step]
+
+def _not(names):
+    """Barcodes that a rule does not make."""
+    return "".join(rf"(?!{re.escape(name)}\b)" for name in sorted(names)) + BARCODE_RE
+
+def _args(*keys):
+    """Values of the configuration, each as one word for the shell, also an empty one."""
+    values = [config[key] for key in keys]
+    return " ".join(shlex.quote(str(int(v) if isinstance(v, bool) else v)) for v in values)
+
+def _flags(**keys):
+    """As --<flag> <value>, without the empty ones. A switch has no value."""
+    words = []
+    for flag, key in keys.items():
+        if config[key] is True:
+            words.append("--" + flag.replace("_", "-"))
+        elif config[key] != "" and config[key] is not False:
+            words += ["--" + flag.replace("_", "-"), shlex.quote(str(config[key]))]
+    return " ".join(words)
+
+def _in(env, command):
+    """A shell command in an environment.
+
+    (Braces are doubled so that Snakemake's {}-format pass leaves them. The summary table is
+    written by `L3Rseq run` only: jobs at the same time would mix their lines.)
+    """
+    return (
+        "set -euo pipefail; _summary_append() {{ :; }}; export -f _summary_append; "
+        f"source /opt/miniforge/etc/profile.d/conda.sh; conda activate {ENVS[env]}; {command}"
     )
 
-def variant_files(wildcards=None):
-    return _per_sample_targets(
-        f"{OUTPUT_DIR}/08_variants/{{barcode}}/{{rpi}}/observed_variants.txt"
-    )
+def _job(step, env, unit, command):
+    """The shell command of a step for one barcode, one sample or all of them."""
+    return _in(env, f"export L3RSEQ_ONLY={unit} L3RSEQ_KEY={records.key(step, PLAN)}; {command}")
 
-def corrected_bams(wildcards=None):
-    return _per_sample_targets(
-        f"{OUTPUT_DIR}/09_correct/{{barcode}}/{{rpi}}/{{rpi}}_corrected.sort.bam"
-    )
-
-def csv_outputs(wildcards=None):
-    return _per_sample_targets(f"{OUTPUT_DIR}/10_csv/{{barcode}}_{{rpi}}.csv")
+BARCODE, SAMPLE = "{wildcards.barcode}", "{wildcards.barcode}/{wildcards.rpi}"
 
 # ---------------------------------------------------------------------------
-# Top-level targets
+# Top-level target
 # ---------------------------------------------------------------------------
-# `rule all`'s input list determines what a bare `snakemake` invocation builds.
-# We include the step-10 CSVs (per-sample terminal artifact) and, if a regions
-# file is configured, the step-11 merged gene counts (run-wide terminal).
-def all_targets(wildcards=None):
-    # When skip_correct is set, step 10 has no meaning (no corrected BAMs to
-    # export from), so drop the per-sample CSVs from the default goal.
-    targets = [] if SKIP_CORRECT else list(csv_outputs())
-    if config.get("regions"):
-        targets.append(f"{OUTPUT_DIR}/11_count/gene_counts_all.tsv")
-    if FLAG_BINS and not SKIP_CORRECT:
-        targets.append(f"{OUTPUT_DIR}/12_flags/bin_flags.tsv")
+STAGED_REF = f"{OUTPUT_DIR}/reference/l3rseq-{PLAN['07']['reference']}.fa"
+if Path(STAGED_REF).exists() and records.digest(STAGED_REF, fasta=True) != PLAN["07"]["reference"]:
+    raise ValueError(f"{STAGED_REF} was changed. Delete the folder and start again.")
+_MAPPED = f"{OUTPUT_DIR}/07_map/{{barcode}}/{{rpi}}/{{rpi}}_"
+MAPPED = [_MAPPED + name for name in ("primary.sort.bam", "primary.sort.bam.bai", "mapped_only.sam", "mapping_counts.tsv")]
+MAPPED += [_MAPPED + "second_pass.tsv"] if config["map_second_pass"] else []
+TABLES = [f"{OUTPUT_DIR}/12_flags/{name}.tsv" for name in ("bin_flags", "bin_flags_summary", "carryover_check", "library_check")]
+
+def all_targets(wildcards):
+    """The results of the steps from 05 on. (Reads and bins may be deleted when these are there.)"""
+    targets = every(rules.consensus.output.data, RECORD["05"], rules.extract.output.data, RECORD["06"],
+                    *MAPPED, RECORD["07"])
+    if not SKIP_CORRECT:
+        targets += every(rules.variants.output.data, RECORD["08"], rules.export_csv.output.data, RECORD["10"])
+        targets += [rules.correct.output.data, RECORD["09"]]
+    if config["regions"]:
+        targets += [rules.count.output.data, RECORD["11"]]
+    if FLAG_BINS:
+        targets += [*TABLES, RECORD["12"]]
     return targets
 
 rule all:
@@ -204,376 +281,262 @@ rule all:
         # checkpoints be scheduled in parallel rather than sequentially
         # discovered (Snakemake's `checkpoints.X.get()` short-circuits the
         # first time it hits an unresolved checkpoint in a list comprehension).
-        expand(f"{OUTPUT_DIR}/03_demux/{{barcode}}", barcode=BARCODES),
+        [RECORD["03"].format(barcode=b) for b in BARCODES if b not in GIVEN["03"] and b not in SAMPLES],
         # Then the actual terminal targets — these defer through the
         # checkpoints that just ran above.
         all_targets,
 
 # ---------------------------------------------------------------------------
-# Conda env activation helper
+# Reference preparation
 # ---------------------------------------------------------------------------
-# The pre-built conda envs in this container live under /opt/miniforge/envs/.
-# Snakemake's `conda:` directive expects a YAML file or prefix path, so we
-# activate envs manually inside `shell:` blocks using the same pattern as the
-# dispatcher's `_conda_run`. The `_summary_append` no-op stub suppresses the
-# "command not found" warnings from step scripts that normally see the
-# dispatcher's summary-writer function.
-def _shell_preamble(env):
-    # Braces are doubled so Snakemake's {}-format pass leaves them literal.
-    return (
-        "set -euo pipefail; "
-        "_summary_append() {{ :; }}; "
-        "export -f _summary_append; "
-        "source /opt/miniforge/etc/profile.d/conda.sh; "
-        f"conda activate {env}; "
-    )
+# One private copy and index shared by map, variants and correct. Its name holds the checksum of
+# the reference, so the time and the path of the user's file say nothing: it is not named as input.
+rule stage_reference:
+    output: fa=STAGED_REF, fai=STAGED_REF + ".fai"
+    shell:
+        _in("map", r"""
+        source {SCRIPTS_DIR}/07_map.sh
+        cp -- {REF:q} {output.fa:q}
+        chmod u+w {output.fa:q}
+        sanitize_fasta {output.fa:q}
+        """)
 
 # ---------------------------------------------------------------------------
 # Step 01 — concat per-barcode fastq.gz
 # ---------------------------------------------------------------------------
 rule concat:
     input:
-        lambda wc: sorted(glob(f"{INPUT_DIR}/{wc.barcode}/*.fastq.gz")),
+        lambda wc: ancient(raw_files(wc.barcode)),
     output:
-        f"{OUTPUT_DIR}/01_concat/{{barcode}}.fastq.gz",
-    params:
-        prefix=config.get("concat_prefix", ""),
+        data=f"{OUTPUT_DIR}/01_concat/{{barcode}}.fastq.gz",
+        record=RECORD["01"],
+    wildcard_constraints:
+        # Not planned where the raw reads are gone and the joined file is there: Snakemake
+        # removes the old output first, and there would be nothing to make the new one from.
+        barcode=_not(GIVEN["01"] | {b for b in BARCODES if not raw_files(b)}),
     shell:
-        r"""
-        set -euo pipefail
-        _summary_append() {{ :; }}; export -f _summary_append
-        tmp_in=$(mktemp -d)
-        tmp_out=$(mktemp -d)
-        trap "rm -rf $tmp_in $tmp_out" EXIT
-        mkdir -p "$tmp_in/{wildcards.barcode}"
-        for f in {input}; do ln -sf "$(readlink -f "$f")" "$tmp_in/{wildcards.barcode}/"; done
-        source {SCRIPTS_DIR}/01_concat.sh
-        run_step_01 "$tmp_in" "$tmp_out" "{params.prefix}"
-        mkdir -p "{OUTPUT_DIR}/01_concat"
-        mv "$tmp_out/01_concat/{wildcards.barcode}.fastq.gz" "{output}"
-        """
+        _job("01", "python", BARCODE, "source {SCRIPTS_DIR}/01_concat.sh; "
+             'run_step_01 {INPUT_DIR:q} "{OUTPUT_DIR}" "{PREFIX}"')
 
 # ---------------------------------------------------------------------------
 # Step 02 — 3-pass cutadapt adapter trimming
 # ---------------------------------------------------------------------------
 rule trim:
     input:
-        rules.concat.output,
+        data=ancient(rules.concat.output.data),
+        record=record_of("01"),
     output:
-        f"{OUTPUT_DIR}/02_trim/{{barcode}}/{{barcode}}_trim3.fastq.gz",
+        data=f"{OUTPUT_DIR}/02_trim/{{barcode}}/{{barcode}}_trim3.fastq.gz",
+        record=RECORD["02"],
     params:
-        fwd=config["adapter_fwd"],
-        rev=config["adapter_rev"],
-        trim3=config["adapter_trim3"],
-        er=config["error_rate"],
+        args=_args("adapter_fwd", "adapter_rev", "adapter_trim3", "error_rate"),
+    wildcard_constraints:
+        barcode=_not(GIVEN["02"]),
+    threads: _threads("trim", 8)
     shell:
-        _shell_preamble(ENVS["cutadapt"]) + r"""
-        tmp_in=$(mktemp -d)
-        tmp_out=$(mktemp -d)
-        trap "rm -rf $tmp_in $tmp_out" EXIT
-        ln -sf "$(readlink -f {input})" "$tmp_in/{wildcards.barcode}.fastq.gz"
-        source {SCRIPTS_DIR}/02_trim.sh
-        run_step_02 "$tmp_in" "$tmp_out" '{params.fwd}' '{params.rev}' '{params.trim3}' '{params.er}'
-        mkdir -p "{OUTPUT_DIR}/02_trim"
-        rm -rf "{OUTPUT_DIR}/02_trim/{wildcards.barcode}"
-        mv "$tmp_out/02_trim/{wildcards.barcode}" "{OUTPUT_DIR}/02_trim/{wildcards.barcode}"
-        """
+        _job("02", "cutadapt", BARCODE, "source {SCRIPTS_DIR}/02_trim.sh; "
+             'run_step_02 "{OUTPUT_DIR}/01_concat" "{OUTPUT_DIR}" {params.args}')
 
 # ---------------------------------------------------------------------------
 # Step 03 — RPI demultiplexing (CHECKPOINT — fans out {rpi} wildcard)
 # ---------------------------------------------------------------------------
 checkpoint demux:
     input:
-        rules.trim.output,
+        data=ancient(rules.trim.output.data),
+        record=record_of("02"),
     output:
-        directory(f"{OUTPUT_DIR}/03_demux/{{barcode}}"),
+        data=directory(f"{OUTPUT_DIR}/03_demux/{{barcode}}"),
+        record=RECORD["03"],
     params:
-        rpi_fasta=RPI_FASTA,
-        er=config["demux_error_rate"],
-        mo=config["demux_min_overlap"],
-        drop_ambiguous=1 if _on("demux_drop_ambiguous") else 0,
+        args=_args("rpi_fasta", "demux_error_rate", "demux_min_overlap", "demux_drop_ambiguous"),
+    wildcard_constraints:
+        barcode=_not(GIVEN["03"]),
+    threads: _threads("demux", 8)
     shell:
-        _shell_preamble(ENVS["cutadapt"]) + r"""
-        tmp_in=$(mktemp -d)
-        tmp_out=$(mktemp -d)
-        trap "rm -rf $tmp_in $tmp_out" EXIT
-        mkdir -p "$tmp_in/{wildcards.barcode}"
-        ln -sf "$(readlink -f {input})" "$tmp_in/{wildcards.barcode}/{wildcards.barcode}_trim3.fastq.gz"
-        source {SCRIPTS_DIR}/03_demultiplex.sh
-        run_step_03 "$tmp_in" "$tmp_out" "{params.rpi_fasta}" "{params.er}" "{params.mo}" "{params.drop_ambiguous}"
-        mkdir -p "{OUTPUT_DIR}/03_demux"
-        rm -rf "{output}"
-        mv "$tmp_out/03_demux/{wildcards.barcode}" "{output}"
-        """
+        _job("03", "cutadapt", BARCODE, "source {SCRIPTS_DIR}/03_demultiplex.sh; "
+             'run_step_03 "{OUTPUT_DIR}/02_trim" "{OUTPUT_DIR}" {params.args}')
 
 # ---------------------------------------------------------------------------
-# Step 04 — UMI extraction/clustering (internally parallel via starcode)
+# Step 04 — UMI extraction and clustering
 # ---------------------------------------------------------------------------
+# A sample without UMI bins is an empty sample (no_umi_bins.txt), not an error of its job:
+# rule correct (or count) stops the run if every sample is empty.
 rule umi:
     input:
-        f"{OUTPUT_DIR}/03_demux/{{barcode}}/{{rpi}}.fastq",
+        data=ancient(rules.demux.output.data),
+        record=record_of("03"),
     output:
-        directory(f"{OUTPUT_DIR}/04_umi/{{barcode}}/{{rpi}}/UMIclusterfull"),
+        data=directory(f"{OUTPUT_DIR}/04_umi/{{barcode}}/{{rpi}}/UMIclusterfull"),
+        record=RECORD["04"],
     params:
-        method=config["umi_method"],
-        umi_len=config["umi_len"],
-        flank5=config["umi_flank5"],
-        flank3=config["umi_flank3"],
-        size_thresh=config["umi_size_thresh"],
-        cluster_steps=config["umi_cluster_steps"],
-        sample_size=config["umi_sample_size"],
-        umi_loc=config["umi_loc"],
-        min_probe=config["umi_min_probe_score"],
-        aln_thresh=config["umi_aln_thresh"],
-        probe=config.get("umi_probe", ""),
-        # 5 when the configfile was written for v1.2.9 or earlier and has no
-        # such key (the join is the default; 0 = no join).
-        join_ratio=config.get("umi_join_ratio", 5),
+        args=_args("umi_probe", "umi_len", "umi_loc", "umi_min_probe_score", "umi_aln_thresh",
+                   "umi_size_thresh", "umi_cluster_steps", "umi_sample_size", "umi_method",
+                   "umi_flank5", "umi_flank3", "umi_join_ratio", "umi_join_length_tol",
+                   "umi_flank_errors"),
     threads: config["threads"]["umi"]
     shell:
-        # env selected at runtime based on method
-        r"""
-        set -euo pipefail
-        _summary_append() {{ :; }}; export -f _summary_append
-        source /opt/miniforge/etc/profile.d/conda.sh
-        if [ "{params.method}" = "longread-umi" ]; then
-            conda activate longread_umi
-        else
-            conda activate UMIC-seq
-        fi
-        tmp_in=$(mktemp -d)
-        tmp_out=$(mktemp -d)
-        trap "rm -rf $tmp_in $tmp_out" EXIT
-        mkdir -p "$tmp_in/{wildcards.barcode}"
-        ln -sf "$(readlink -f {input})" "$tmp_in/{wildcards.barcode}/{wildcards.rpi}.fastq"
-        source {SCRIPTS_DIR}/04_umi.sh
-        run_step_04 "$tmp_in" "$tmp_out" \
-            "{params.probe}" "{params.umi_len}" "{params.umi_loc}" \
-            "{params.min_probe}" "{params.aln_thresh}" "{params.size_thresh}" \
-            "{params.cluster_steps}" "{params.sample_size}" "{params.method}" \
-            "{params.flank5}" "{params.flank3}" "{params.join_ratio}"
-        mkdir -p "{OUTPUT_DIR}/04_umi/{wildcards.barcode}"
-        rm -rf "{OUTPUT_DIR}/04_umi/{wildcards.barcode}/{wildcards.rpi}"
-        mv "$tmp_out/04_umi/{wildcards.barcode}/{wildcards.rpi}" "{OUTPUT_DIR}/04_umi/{wildcards.barcode}/{wildcards.rpi}"
-        """
+        _job("04", config["umi_method"], SAMPLE, "source {SCRIPTS_DIR}/04_umi.sh; "
+             'run_step_04 "{OUTPUT_DIR}/03_demux" "{OUTPUT_DIR}" {params.args}')
 
 # ---------------------------------------------------------------------------
 # Step 05 — racon consensus calling
 # ---------------------------------------------------------------------------
+# When a tool fails for a bin the job fails with the reasons. Snakemake then removes the
+# folder of the sample, with the full list (bins_failed.tsv): --keep-incomplete keeps it.
 rule consensus:
     input:
-        rules.umi.output,
+        data=ancient(rules.umi.output.data),
+        record=RECORD["04"],
     output:
-        touch(f"{OUTPUT_DIR}/05_consensus/{{barcode}}/{{rpi}}/.done"),
+        data=directory(f"{OUTPUT_DIR}/05_consensus/{{barcode}}/{{rpi}}"),
+        record=RECORD["05"],
     params:
-        rounds=config["consensus_rounds"],
-        preset=config["consensus_preset"],
-        racon_args=config.get("consensus_racon_args", ""),
+        polish=_args("consensus_rounds", "consensus_preset"),
+        more=_args("consensus_racon_args", "consensus_window", "consensus_run_vote"),
     threads: config["threads"]["consensus"]
     shell:
-        _shell_preamble(ENVS["longread_umi"]) + r"""
-        tmp_in=$(mktemp -d)
-        tmp_out=$(mktemp -d)
-        trap "rm -rf $tmp_in $tmp_out" EXIT
-        mkdir -p "$tmp_in/{wildcards.barcode}/{wildcards.rpi}"
-        # cp -r, not a symlink — consensus_racon.sh uses `find $IN` without
-        # -L, which doesn't traverse symlinked directories (see CLAUDE.md
-        # "longread_umi_L3Rseq" notes). Hard-linking files + replicating
-        # directory structure would avoid the copy but this is a small tree.
-        cp -r "$(readlink -f {input})" "$tmp_in/{wildcards.barcode}/{wildcards.rpi}/UMIclusterfull"
-        source {SCRIPTS_DIR}/05_consensus.sh
-        run_step_05 "$tmp_in" "$tmp_out" "{threads}" "{params.rounds}" "{params.preset}" \
-            0 {params.racon_args:q}
-        mkdir -p "{OUTPUT_DIR}/05_consensus/{wildcards.barcode}"
-        rm -rf "{OUTPUT_DIR}/05_consensus/{wildcards.barcode}/{wildcards.rpi}"
-        mv "$tmp_out/05_consensus/{wildcards.barcode}/{wildcards.rpi}" "{OUTPUT_DIR}/05_consensus/{wildcards.barcode}/{wildcards.rpi}"
-        """
+        _job("05", "longread-umi", SAMPLE, "source {SCRIPTS_DIR}/05_consensus.sh; "
+             'run_step_05 "{OUTPUT_DIR}/04_umi" "{OUTPUT_DIR}" {threads} {params.polish} 0 {params.more}')
 
 # ---------------------------------------------------------------------------
-# Step 06 — target sequence extraction (has existing _process_sample_06 hook)
+# Step 06 — target sequence extraction
 # ---------------------------------------------------------------------------
 rule extract:
     input:
-        rules.consensus.output,
+        data=ancient(rules.consensus.output.data),
+        record=RECORD["05"],
     output:
-        f"{OUTPUT_DIR}/06_extract/{{barcode}}/{{rpi}}/{{rpi}}_extracted_trimmed.fa",
+        data=f"{OUTPUT_DIR}/06_extract/{{barcode}}/{{rpi}}/{{rpi}}_extracted_trimmed.fa",
+        record=RECORD["06"],
     params:
-        fwd=config["target_fwd"],
-        rev=config["target_rev"],
-        er=config["error_rate"],
-        mo=config["target_min_overlap"],
-        cons_dir=lambda wc: f"{OUTPUT_DIR}/05_consensus/{wc.barcode}/{wc.rpi}",
+        args=_args("target_fwd", "target_rev", "error_rate", "target_min_overlap"),
     shell:
-        _shell_preamble(ENVS["cutadapt"]) + r"""
-        source {SCRIPTS_DIR}/06_extract.sh
-        _process_sample_06 "{wildcards.barcode}" "{wildcards.rpi}" "{params.cons_dir}" \
-            "{OUTPUT_DIR}" '{params.fwd}' '{params.rev}' "{params.er}" "{params.mo}"
-        """
+        _job("06", "cutadapt", SAMPLE, "source {SCRIPTS_DIR}/06_extract.sh; "
+             'run_step_06 "{OUTPUT_DIR}/05_consensus" "{OUTPUT_DIR}" {params.args}')
 
 # ---------------------------------------------------------------------------
-# Step 07 — minimap2 mapping (has existing _process_sample_07 hook)
+# Step 07 — minimap2 mapping
 # ---------------------------------------------------------------------------
 rule map:
     input:
-        fa=rules.extract.output,
-        ref=REF,
+        data=ancient(rules.extract.output.data),
+        record=RECORD["06"],
+        ref=rules.stage_reference.output,
     output:
-        f"{OUTPUT_DIR}/07_map/{{barcode}}/{{rpi}}/{{rpi}}_primary.sort.bam",
+        data=MAPPED,
+        record=RECORD["07"],
     params:
-        preset=config["map_preset"],
-        extract_dir=lambda wc: f"{OUTPUT_DIR}/06_extract/{wc.barcode}/{wc.rpi}",
+        args=_args("map_preset", "map_second_pass"),
     threads: config["threads"]["map"]
     shell:
-        _shell_preamble(ENVS["map"]) + r"""
-        source {SCRIPTS_DIR}/07_map.sh
-        _process_sample_07 "{wildcards.barcode}" "{wildcards.rpi}" "{params.extract_dir}" \
-            "{OUTPUT_DIR}" "{input.ref}" "{params.preset}"
-        """
+        _job("07", "map", SAMPLE, "source {SCRIPTS_DIR}/07_map.sh; "
+             'run_step_07 "{OUTPUT_DIR}/06_extract" "{OUTPUT_DIR}" "{STAGED_REF}" {params.args}')
 
 # ---------------------------------------------------------------------------
-# Step 08 — LoFreq variant calling (has existing _process_sample_08 hook)
+# Step 08 — LoFreq variant calling
 # ---------------------------------------------------------------------------
 rule variants:
     input:
-        bam=rules.map.output,
-        ref=REF,
+        data=ancient(rules.map.output.data),
+        record=RECORD["07"],
+        ref=rules.stage_reference.output,
     output:
-        f"{OUTPUT_DIR}/08_variants/{{barcode}}/{{rpi}}/observed_variants.txt",
+        data=f"{OUTPUT_DIR}/08_variants/{{barcode}}/{{rpi}}/observed_variants.txt",
+        record=RECORD.get("08", []),
     params:
-        min_af=config["min_af"],
-        lofreq_args=config.get("lofreq_args", ""),
-        var_regex=lambda wc: _variant_regex_and_label(config["pattern"])[0],
-        pattern_label=lambda wc: _variant_regex_and_label(config["pattern"])[1],
-        map_dir=lambda wc: f"{OUTPUT_DIR}/07_map/{wc.barcode}/{wc.rpi}",
+        args=_args("min_af", "pattern", "lofreq_args", "lofreq_strand_filter"),
     shell:
-        _shell_preamble(ENVS["lofreq"]) + r"""
-        source {SCRIPTS_DIR}/08_variants.sh
-        _process_sample_08 "{wildcards.barcode}" "{wildcards.rpi}" "{params.map_dir}" \
-            "{OUTPUT_DIR}" "{input.ref}" "{params.min_af}" '{params.var_regex}' '{params.pattern_label}' {params.lofreq_args:q}
-        """
+        _job("08", "lofreq", SAMPLE, "source {SCRIPTS_DIR}/08_variants.sh; "
+             'run_step_08 "{OUTPUT_DIR}/07_map" "{OUTPUT_DIR}" "{STAGED_REF}" {params.args}')
 
 # ---------------------------------------------------------------------------
-# Step 09 — Python-backed tail correction (no shell wrapper; direct module call)
+# Step 09 — tail correction
 # ---------------------------------------------------------------------------
 rule correct:
-    # Whole-run aggregation rule. Step 09's tail_correct.py is already
-    # internally parallel and designed to process every sample in one
-    # invocation (it walks 07_map/ and auto-detects per-sample variants
-    # from 08_variants/), so there is no benefit to per-sample Snakemake
-    # parallelism here — we'd just be paying process-startup tax. Upstream
-    # rules (map, variants) are still per-sample and will parallelize.
+    # Whole-run aggregation rule. Step 09's tail_correct.py is designed to process every
+    # sample in one invocation: some editing sites are shared among the samples.
     input:
-        bams=mapped_bams,
-        vars=variant_files,
-        ref=REF,
+        data=lambda wc: ancient(every(*MAPPED, rules.variants.output.data)),
+        record=lambda wc: every(RECORD["07"], RECORD["08"]),
+        ref=rules.stage_reference.output,
     output:
-        touch(f"{OUTPUT_DIR}/09_correct/.done"),
+        data=directory(f"{OUTPUT_DIR}/09_correct"),
+        record=RECORD.get("09", []),
     params:
-        pattern=config["pattern"],
-        count_pattern=config.get("count_pattern", ""),
-        repair_indels=1 if _on("repair_indel_pairs") else 0,
-        keep_chimeric=1 if _on("keep_chimeric") else 0,
-        introns=config.get("introns", ""),
-        clip_thresh=config["clip_thresh"],
-        blast_db=config.get("blast_db", ""),
-        blast_db2=config.get("blast_db2", ""),
+        args=_flags(pattern="pattern", clip_thresh="clip_thresh", count_pattern="count_pattern",
+                    repair_indel_pairs="repair_indel_pairs", restore_clipped_ends="restore_clipped_ends",
+                    exclude_conversions="exclude_conversions", keep_chimeric="keep_chimeric",
+                    introns="introns", blast_db="blast_db", blast_db2="blast_db2"),
     threads: config["threads"]["correct"]
     shell:
-        _shell_preamble(ENVS["python"]) + r"""
-        extra=""
-        [ -n "{params.count_pattern}" ] && extra="$extra --count-pattern {params.count_pattern}"
-        [ "{params.repair_indels}" = 1 ] && extra="$extra --repair-indel-pairs"
-        [ "{params.keep_chimeric}" = 1 ] && extra="$extra --keep-chimeric"
-        [ -n "{params.introns}"       ] && extra="$extra --introns {params.introns}"
-        [ -n "{params.blast_db}"      ] && extra="$extra --blast-db {params.blast_db}"
-        [ -n "{params.blast_db2}"     ] && extra="$extra --blast-db2 {params.blast_db2}"
+        _job("09", "python", "all", r"""
+        source {SCRIPTS_DIR}/lib.sh
+        check_not_all_empty "{OUTPUT_DIR}"
         PYTHONPATH={SRC_DIR} python -m l3rseq.tail_correct \
             --input "{OUTPUT_DIR}/07_map" \
-            --outdir "{OUTPUT_DIR}" \
             --variants-dir "{OUTPUT_DIR}/08_variants" \
-            --ref "{input.ref}" \
-            --pattern "{params.pattern}" \
-            --clip-thresh "{params.clip_thresh}" \
-            --threads "{threads}" \
-            $extra
-        """
+            --outdir "{OUTPUT_DIR}" \
+            --ref "{STAGED_REF}" \
+            --threads {threads} {params.args}
+        """)
 
 # ---------------------------------------------------------------------------
-# Step 10 — CSV export (has existing _process_sample_10 hook)
+# Step 10 — CSV export
 # ---------------------------------------------------------------------------
 rule export_csv:
     input:
-        # Depend on the whole-run correct sentinel so Snakemake schedules
-        # step 09 exactly once for the entire run; the per-sample corrected
-        # BAM is read directly from {params.corr_dir}.
-        done=f"{OUTPUT_DIR}/09_correct/.done",
+        data=ancient(rules.correct.output.data),
+        record=RECORD.get("09", []),
     output:
-        f"{OUTPUT_DIR}/10_csv/{{barcode}}_{{rpi}}.csv",
+        data=f"{OUTPUT_DIR}/10_csv/{{barcode}}_{{rpi}}.csv",
+        record=RECORD.get("10", []),
     params:
-        corr_dir=lambda wc: f"{OUTPUT_DIR}/09_correct/{wc.barcode}/{wc.rpi}",
+        # for the header of a CSV without rows (see _process_sample_10)
+        args=_args("count_pattern", "introns", "restore_clipped_ends"),
     shell:
-        _shell_preamble(ENVS["python"]) + r"""
-        mkdir -p "{OUTPUT_DIR}/10_csv"
-        source {SCRIPTS_DIR}/10_export_csv.sh
-        _process_sample_10 "{wildcards.barcode}" "{wildcards.rpi}" "{params.corr_dir}" \
-            "{OUTPUT_DIR}"
-        """
+        _job("10", "python", SAMPLE, "source {SCRIPTS_DIR}/10_export_csv.sh; "
+             'run_step_10 "{OUTPUT_DIR}/09_correct" "{OUTPUT_DIR}" {params.args}')
 
 # ---------------------------------------------------------------------------
 # Step 11 — gene counting (aggregation; single rule, no per-sample wildcards)
 # ---------------------------------------------------------------------------
-def count_input(wildcards=None):
-    """Step 11 input source. Default: depend on step-09's `.done` sentinel so
-    Snakemake schedules step 09 (and 08 transitively) once for the run, then
-    count.py walks 09_correct/ for corrected BAMs. With skip_correct=true,
-    depend on per-sample step-07 BAMs directly; count.py auto-falls-back to
-    07_map/ when 09_correct/ is absent (count.py:260-264). The DAG then never
-    pulls rule variants/correct/export_csv in."""
-    if SKIP_CORRECT:
-        return mapped_bams()
-    return f"{OUTPUT_DIR}/09_correct/.done"
-
+# From the corrected BAMs of step 09, with skip_correct: true from those of step 07.
 rule count:
     input:
-        count_input,
+        data=(lambda wc: ancient(every(*MAPPED))) if SKIP_CORRECT else ancient(rules.correct.output.data),
+        record=(lambda wc: every(RECORD["07"])) if SKIP_CORRECT else RECORD["09"],
     output:
-        f"{OUTPUT_DIR}/11_count/gene_counts_all.tsv",
+        data=f"{OUTPUT_DIR}/11_count/gene_counts_all.tsv",
+        record=RECORD.get("11", []),
     params:
-        regions=config.get("regions", ""),
-        housekeeping=config.get("housekeeping", ""),
-        min_frac=config["min_frac"],
-        min_mapq=config["min_mapq"],
+        source="07_map" if SKIP_CORRECT else "09_correct",
+        args=_flags(regions="regions", housekeeping="housekeeping", min_frac="min_frac", min_mapq="min_mapq"),
     shell:
-        _shell_preamble(ENVS["python"]) + r"""
-        extra=""
-        [ -n "{params.housekeeping}" ] && extra="$extra --housekeeping {params.housekeeping}"
+        _job("11", "python", "all", r"""
+        source {SCRIPTS_DIR}/lib.sh
+        check_not_all_empty "{OUTPUT_DIR}"
         PYTHONPATH={SRC_DIR} python -m l3rseq.count \
             --input "{OUTPUT_DIR}" \
             --outdir "{OUTPUT_DIR}" \
-            --regions "{params.regions}" \
-            --min-frac "{params.min_frac}" \
-            --min-mapq "{params.min_mapq}" \
-            --scripts-dir "{SCRIPTS_DIR}" \
-            $extra
-        """
+            --source {params.source} \
+            --scripts-dir "{SCRIPTS_DIR}" {params.args}
+        """)
 
 # ---------------------------------------------------------------------------
-# Optional — marks for UMI bins that are copies or carry-over (flag_bins: true)
+# Step 12 — marks for UMI bins that are copies or carry-over (flag_bins: true)
 # ---------------------------------------------------------------------------
 rule flag_bins:
     # Run-wide: carry-over is searched among all samples of the run, and a
     # copy is judged against the other samples of its barcode. Reads the
     # step-09 SAM files and the UMI sequences of step 04; writes tables only.
     input:
-        done=f"{OUTPUT_DIR}/09_correct/.done",
+        data=ancient(rules.correct.output.data),
+        record=RECORD.get("09", []),
     output:
-        flags=f"{OUTPUT_DIR}/12_flags/bin_flags.tsv",
-        summary=f"{OUTPUT_DIR}/12_flags/bin_flags_summary.tsv",
-        check=f"{OUTPUT_DIR}/12_flags/carryover_check.tsv",
-        library=f"{OUTPUT_DIR}/12_flags/library_check.tsv",
+        data=TABLES,
+        record=RECORD.get("12", []),
     params:
-        low_reads="--low-reads" if FLAG_LOW_READS else "",
+        args=_flags(low_reads="flag_low_reads", low_reads_span="low_reads_span"),
     shell:
-        _shell_preamble(ENVS["python"]) + r"""
-        PYTHONPATH={SRC_DIR} python -m l3rseq.flag_bins --input "{OUTPUT_DIR}" {params.low_reads}
-        """
+        _job("12", "python", "all", "PYTHONPATH={SRC_DIR} python -m l3rseq.flag_bins "
+             '--input "{OUTPUT_DIR}" {params.args}')

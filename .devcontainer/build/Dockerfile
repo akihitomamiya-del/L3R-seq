@@ -1,3 +1,49 @@
+# ============================================================
+# racon 1.5.0-bounded, compiled from source for amd64 and arm64
+# ============================================================
+# A stage of its own: only the binary and the licences go into the image (COPY
+# --from=racon below). The patch leaves out alignment work that cannot change
+# the result; docs/code-overview.md (step 05) says when that saves time. racon
+# and its libraries have the versions that racon's own build file names, fixed
+# by commit. After a change here, compare step 05 of a real run with the
+# results of the previous image, file by file.
+#
+# -march is a fixed level and never "native", which would tie the image to the
+# processor it was built on: AVX2 on amd64, as in the bioconda package used
+# until v1.2.10, and plain ARMv8 on arm64, so that racon also runs in Docker
+# Desktop on Apple Silicon.
+FROM mcr.microsoft.com/devcontainers/base:ubuntu-22.04 AS racon
+RUN apt-get update && apt-get install -y --no-install-recommends g++ patch zlib1g-dev
+WORKDIR /build
+COPY .devcontainer/build/racon-1.5.0-bounded.patch ./
+RUN set -e; \
+    get() { mkdir "$1"; curl -fsSL "https://github.com/$2/archive/$3.tar.gz" | tar -xz -C "$1" --strip-components=1; }; \
+    get racon       lbcb-sci/racon     a2cfcac281d312a73912a97d6d960404f516c389; \
+    get spoa        rvaser/spoa        464ec7d0bcf3f3f9d4734b943cc237432f6bbfdf; \
+    get bioparser   rvaser/bioparser   1a7be4f57967a6d7446fb5ec0b9bd33f517f60c1; \
+    get biosoup     rvaser/biosoup     38181f09854ff42cbd9632200a2ec9fb37a4b7b6; \
+    get edlib       martinsos/edlib    ec2310eda1841ab48c14cd3d866778a4f5eb1491; \
+    get thread_pool rvaser/thread_pool 6af80b2862dc95d596a645af8d0aedfa2259a62e; \
+    patch -d racon -p1 < racon-1.5.0-bounded.patch; \
+    case "$(uname -m)" in x86_64) march=x86-64-v3 ;; aarch64) march=armv8-a ;; esac; \
+    g++ -std=c++11 -O3 -DNDEBUG -march="$march" -w -DVERSION='"1.5.0-bounded"' \
+        -Iracon/src -Ispoa/include -Ibioparser/include -Ibiosoup/include \
+        -Iedlib/edlib/include -Ithread_pool/include \
+        racon/src/main.cpp racon/src/logger.cpp racon/src/polisher.cpp \
+        racon/src/overlap.cpp racon/src/sequence.cpp racon/src/window.cpp \
+        edlib/edlib/src/edlib.cpp \
+        spoa/src/alignment_engine.cpp spoa/src/graph.cpp \
+        spoa/src/sisd_alignment_engine.cpp spoa/src/simd_alignment_engine_dispatcher.cpp \
+        -lz -lpthread -o racon-bounded
+# The licence of every part must go with the binary.
+RUN mkdir licences; for part in racon spoa bioparser biosoup edlib thread_pool; do \
+        cp $part/LICENSE licences/$part.txt || exit 1; \
+    done
+# The build stops here when this racon gives other sequences than the original.
+COPY tests/check_racon.sh tests/
+COPY tests/data/racon/ tests/data/racon/
+RUN bash tests/check_racon.sh ./racon-bounded 1.5.0-bounded
+
 FROM mcr.microsoft.com/devcontainers/base:ubuntu-22.04
 
 # Locale + bioinformatics system packages
@@ -42,7 +88,6 @@ RUN ARCH=$(dpkg --print-architecture) \
 RUN mamba create -y -n longread_umi -c conda-forge -c bioconda \
     parallel=20260122 \
     perl=5.32.1 \
-    racon=1.5.0 \
     minimap2=2.28 \
     gawk=5.3.1 \
     cutadapt=4.9 \
@@ -51,50 +96,12 @@ RUN mamba create -y -n longread_umi -c conda-forge -c bioconda \
     vsearch=2.30.4 \
     && mamba clean -afy
 
-# On arm64 the bioconda racon binary uses SIMD instructions unsupported by
-# Docker Desktop's virtualisation on Apple Silicon.  Rebuild from source with
-# baseline ARMv8 flags so it runs everywhere.  On amd64 the bioconda binary
-# is fine, so this step is skipped.
-# Uses curl + tar instead of git clone (BuildKit may block git).
-#
-# IMPORTANT: -Dspoa_optimize_for_native=OFF is required because spoa's
-# CMakeLists.txt appends -march=native by default, which overrides the
-# portable -march=armv8-a flag.  Without this, the CI runner's native
-# march (e.g. Graviton) bakes in instructions that crash on Apple Silicon.
-RUN if [ "$(uname -m)" = "aarch64" ]; then \
-      apt-get update && apt-get install -y --no-install-recommends cmake g++ zlib1g-dev \
-      && mkdir -p /tmp/racon-build \
-      && curl -fsSL https://github.com/lbcb-sci/racon/archive/refs/tags/1.5.0.tar.gz \
-         | tar -xz -C /tmp/racon-build --strip-components=1 \
-      && for dep in \
-           "vendor/spoa https://github.com/rvaser/spoa/archive/12f2ad2a76030ed25aaa616c3a171d149ca9fd13.tar.gz" \
-           "vendor/thread_pool https://github.com/rvaser/thread_pool/archive/3f5aaacf1af7cb47cbc918812a7af42e290c7031.tar.gz" \
-           "vendor/edlib https://github.com/martinsos/edlib/archive/ee36875e944b63abf6f9b9e14c010b445529427d.tar.gz" \
-           "vendor/rampler https://github.com/rvaser/rampler/archive/4f2d91e4f3ce5ef61d14b319040a7d24f116aedd.tar.gz" \
-         ; do \
-           dir=$(echo "$dep" | cut -d' ' -f1); \
-           url=$(echo "$dep" | cut -d' ' -f2); \
-           mkdir -p /tmp/racon-build/$dir; \
-           curl -fsSL "$url" | tar -xz -C /tmp/racon-build/$dir --strip-components=1; \
-         done \
-      && cd /tmp/racon-build && mkdir build && cd build \
-      && cmake -DCMAKE_BUILD_TYPE=Release \
-               -DCMAKE_C_FLAGS="-march=armv8-a" \
-               -DCMAKE_CXX_FLAGS="-march=armv8-a" \
-               -Dspoa_optimize_for_native=OFF \
-               .. \
-      && make -j$(nproc) \
-      && cp bin/racon /opt/miniforge/envs/longread_umi/bin/racon \
-      && printf ">t\nACGTACGT\n" > /tmp/t.fa \
-      && printf "@r\nACGTACGT\n+\nIIIIIIII\n" > /tmp/r.fq \
-      && printf "r\t0\tt\t1\t255\t8M\t*\t0\t0\tACGTACGT\tIIIIIIII\n" > /tmp/o.sam \
-      && /opt/miniforge/envs/longread_umi/bin/racon /tmp/r.fq /tmp/o.sam /tmp/t.fa > /dev/null 2>&1 \
-      && echo "racon arm64 rebuild: functional test passed" \
-      && rm -f /tmp/t.fa /tmp/r.fq /tmp/o.sam \
-      && rm -rf /tmp/racon-build \
-      && apt-get purge -y --auto-remove cmake g++ zlib1g-dev \
-      && apt-get clean && rm -rf /var/lib/apt/lists/*; \
-    fi
+COPY --from=racon /build/racon-bounded /opt/miniforge/envs/longread_umi/bin/racon
+COPY --from=racon /build/licences/ /opt/miniforge/envs/longread_umi/share/licenses/racon/
+RUN bash -c 'source activate longread_umi \
+    && [ "$(command -v racon)" = "$CONDA_PREFIX/bin/racon" ] \
+    && version=$(racon --version) \
+    && [ "$version" = 1.5.0-bounded ]'
 
 # Install L3Rseq's bundled longread_umi scripts (modified from upstream)
 COPY longread_umi_L3Rseq/ /tmp/longread_umi_L3Rseq/
@@ -248,6 +255,9 @@ COPY src/ src/
 COPY UMIC-seq_L3Rseq/ UMIC-seq_L3Rseq/
 COPY resources/ resources/
 COPY igv_viewer/ igv_viewer/
+# The UMI scripts are installed once, in the conda environment above. The
+# tests call them by their path in the repository, which is this link.
+RUN ln -s /opt/miniforge/envs/longread_umi/longread_umi longread_umi_L3Rseq
 RUN cd igv_viewer && npm install --silent
 
 # Initialize conda for the vscode user
