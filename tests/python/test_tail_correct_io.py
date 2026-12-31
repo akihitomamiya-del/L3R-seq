@@ -146,3 +146,21 @@ class TestLongReference:
         assert tags["far"]["EC"] == 0
         assert tags["far"]["NC"] == 0
         assert "DS" not in tags["far"]
+
+
+class TestBlastFailureStopsStep09:
+    def test_main_returns_1_and_names_the_failure(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from l3rseq import tail_correct
+        from l3rseq.blast import BlastError
+
+        def boom(**kwargs: object) -> None:
+            raise BlastError("blastn failed (exit status 2) on database /x/db: no such database")
+
+        monkeypatch.setattr(tail_correct, "tail_correct_directory", boom)
+        with caplog.at_level("ERROR"):
+            args = ["--input", str(tmp_path), "--outdir", str(tmp_path)]
+            status = tail_correct.main([*args, "--ref", str(tmp_path / "r.fa")])
+        assert status == 1
+        assert "blastn failed (exit status 2)" in caplog.text

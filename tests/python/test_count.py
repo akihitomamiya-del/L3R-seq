@@ -6,6 +6,7 @@ synthetic data, hand-computed expected values for every edge case.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pysam
@@ -22,6 +23,8 @@ from l3rseq.count import (
     load_regions,
 )
 from l3rseq.count import main as count_main
+
+pytestmark = pytest.mark.usefixtures("no_records")
 
 # ---------------------------------------------------------------------------
 # TestComputeRegionOverlap
@@ -342,4 +345,75 @@ class TestCountDirectory:
         ])
         with caplog.at_level("ERROR", logger="l3rseq.count"):
             assert count_main() == 1
-        assert "none of the sequence names in the regions file" in caplog.text
+        assert "ERROR: none of the sequence names in the regions file" in caplog.text
+
+    @pytest.mark.parametrize(("regions", "text"), [
+        ("", "ERROR: No regions found in"),
+        ("geneA\tchr1\t101\t200\n", "ERROR: No 09_correct or 07_map directory found in"),
+    ])
+    def test_errors_can_be_searched_for(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture, regions: str, text: str,
+    ) -> None:
+        """An empty folder, or no region: exit status 1 and the word ERROR, as in every step."""
+        regions_tsv = tmp_path / "regions.tsv"
+        regions_tsv.write_text(regions)
+        monkeypatch.setattr("sys.argv", [
+            "count", "--input", str(tmp_path), "--outdir", str(tmp_path / "out"),
+            "--regions", str(regions_tsv),
+        ])
+        with caplog.at_level("ERROR", logger="l3rseq.count"):
+            try:
+                status: object = count_main()
+            except SystemExit as exc:
+                status = exc.code
+        assert status == 1
+        assert text in caplog.text
+
+
+def test_supplementary_cannot_double_depth(tmp_path: Path) -> None:
+    original = _write_bam(tmp_path / "primary.bam", [_READS[0]])
+    bam = tmp_path / "both.bam"
+    with pysam.AlignmentFile(str(original), "rb") as src, pysam.AlignmentFile(
+        str(bam), "wb", template=src
+    ) as dst:
+        read = next(src)
+        dst.write(read)
+        read.flag |= 0x800
+        dst.write(read)
+    pysam.index(str(bam))
+    out = tmp_path / "depth.tsv"
+    generate_coverage(bam, _GENE, out)
+    assert TestGenerateCoverage._depth_at(out, 150) == 1
+    assert count_gene_reads(bam, _GENE, 0.95, 0).total == 1
+
+
+def test_skip_correct_ignores_stale_corrected_bam(tmp_path: Path) -> None:
+    run = _sample_dir(tmp_path)
+    old = run / "09_correct/bc01/bc01_RPI_1/bc01_RPI_1_corrected.sort.bam"
+    _write_bam(old, [])
+    count_directory(run, run, [_GENE], 0.95, 0, "", source="07_map")
+    rows = (run / "11_count/gene_counts_all.tsv").read_text().splitlines()
+    assert rows[1].split("\t")[2] == "2"
+
+
+def test_tables_of_an_earlier_run_are_replaced(tmp_path: Path) -> None:
+    """One of an option that is off now goes; a hard link to another run is not written to."""
+    run = _sample_dir(tmp_path / "it's $5")  # (names that bash must not read as its own words)
+    count_directory(run, run, [_GENE], 0.95, 0, _GENE.name)
+    out = run / "11_count"
+    old = {p: p.read_text() for p in out.rglob("*.tsv")}
+    assert out / "gene_counts_normalized.tsv" in old
+    for i, path in enumerate(old):
+        os.link(path, tmp_path / f"other{i}")
+    count_directory(run, run, [_GENE], 0.95, 61, "")
+    assert not (out / "gene_counts_normalized.tsv").exists()
+    assert [(tmp_path / f"other{i}").read_text() for i in range(len(old))] == list(old.values())
+
+
+def test_missing_sample_is_not_a_zero_count(tmp_path: Path) -> None:
+    run = _sample_dir(tmp_path)
+    (run / "07_map/bc01/bc01_RPI_2").mkdir()
+    with pytest.raises(CountInputError, match="Missing sample BAM"):
+        count_directory(run, run, [_GENE], 0.95, 0, "")
+    assert not (run / "11_count").exists()

@@ -260,7 +260,7 @@ _discover_from_bams() {
     local n_reads=0
     # -L: 07_map may be a link (`L3Rseq run --start-at` links earlier steps).
     find -L "$bam_base" -name "*_primary.sort.bam" -print0 | while IFS= read -r -d '' bam; do
-        samtools view -F 0x904 "$bam" 2>/dev/null || true
+        samtools view -F 0x904 "$bam"
     done | awk '
     {
         pos = $4; cigar = $6; reflen = 0; c = cigar
@@ -355,6 +355,14 @@ run_regions() {
     local discover_dir="${9:-}"
     local min_reads="${10:-1}"
 
+    local stream=0  # /dev/stdout, >(...) or a named pipe
+    if [[ "$output_file" = /dev/* && "$output_file" != /dev/shm/* ]] || [ -p "$output_file" ]; then
+        stream=1
+    fi
+    if [ "$stream" = 0 ] && [ -L "$output_file" ]; then
+        echo "ERROR: Refusing to write through output link $output_file" >&2
+        return 1
+    fi
     echo "[regions] Preparing gene regions ..."
 
     local tmpfile
@@ -415,20 +423,31 @@ run_regions() {
     fi
 
     # Write output (with or without append)
+    if [ "$stream" = 1 ]; then
+        { printf "#gene_name\tchr\tstart\tend\tstrand\tsource\n"; cat "$tmpfile"; } >> "$output_file" || return 1
+        rm -f "$tmpfile"
+        return 0
+    fi
     local out_dir
     out_dir=$(dirname "$output_file")
     mkdir -p "$out_dir"
 
+    # A new file takes the place of the old one: that can be a hard link to a file of another
+    # run (a run copied with `cp -al`).
+    local new said="Wrote $count region(s) to"
+    new=$(mktemp "$output_file.XXXXXXXX") || return 1
+    chmod "$(printf '%o' $((0666 & ~$(umask))))" "$new"
+    printf "#gene_name\tchr\tstart\tend\tstrand\tsource\n" > "$new"
     if [ "$append" -eq 1 ] && [ -f "$output_file" ]; then
-        # Append mode: add new regions, skip header
-        cat "$tmpfile" >> "$output_file"
-        echo "  Appended $count region(s) to $output_file"
-    else
-        # Write fresh file with header
-        printf "#gene_name\tchr\tstart\tend\tstrand\tsource\n" > "$output_file"
-        cat "$tmpfile" >> "$output_file"
-        echo "  Wrote $count region(s) to $output_file"
+        # Append mode: the lines that are there, then the new regions without header
+        awk 1 "$output_file" > "$new"
+        said="Appended $count region(s) to"
     fi
+    if ! cat "$tmpfile" >> "$new" || ! mv -fT "$new" "$output_file"; then
+        rm -f "$new" "$tmpfile"
+        return 1
+    fi
+    echo "  $said $output_file"
 
     rm -f "$tmpfile"
 }

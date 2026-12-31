@@ -25,6 +25,8 @@ from l3rseq.bin_flags import (
 )
 from l3rseq.flag_bins import FlagBinsError, flag_run, main, parse_sam, parse_umi_fasta
 
+pytestmark = pytest.mark.usefixtures("no_records")
+
 REF = "gene"
 MATURE = 700  # the common 3' end
 
@@ -520,6 +522,17 @@ class TestLibraryCheck:
         assert library_check([]) == []
 
 
+def test_cut_umi_file_gives_a_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    run = _run_folder(tmp_path)
+    fasta = sorted((run / "04_umi").rglob("umi_ref.fa"))[0]
+    fasta.write_text("".join(fasta.read_text().splitlines(keepends=True)[:2]))
+    with caplog.at_level("WARNING"):
+        flag_run(input_dir=run, output_dir=run)
+    assert f"{fasta} has no UMI for 604 of the 605 bins" in caplog.text
+
+
 def test_library_table_is_written(tmp_path: Path) -> None:
     run = _run_folder(tmp_path)
     flag_run(input_dir=run, output_dir=run)
@@ -552,11 +565,72 @@ class TestTypicalReads:
         bins = [(500, 100)] * 80 + [(500, 8000)]
         assert typical_reads(bins) == {500: 100.0}
 
-    def test_it_is_the_median_of_the_bins_the_mark_leaves_alone(self) -> None:
-        # the median of all 70 bins is 80; without the ten bins of 5 reads
-        # (fewer than 80 / 8) it is 90, and no further bin falls below 90 / 8
+    def test_it_is_the_median_of_the_bins_not_far_below_the_molecules(self) -> None:
+        # the median of all 70 bins is 80; the level of the molecules is 80
+        # (up to 80 reads the bins hold 2,450 of 5,450 reads), and without
+        # the ten bins of 5 reads (fewer than 80 / 8) the median is 90
         bins = [(500, 80)] * 30 + [(500, 100)] * 30 + [(500, 5)] * 10
         assert typical_reads(bins) == {500: 90.0}
+
+    def test_two_kinds_of_bins_do_not_meet_in_the_middle(self) -> None:
+        # 40 bins of 400 reads and 40 of 30 reads: the typical number is that
+        # of the bins that hold the reads (until v1.2.10 it was 215, the
+        # median of all 80 bins, and no bin was marked)
+        bins = [(500, 400)] * 40 + [(500, 30)] * 40
+        assert typical_reads(bins) == {500: 400.0}
+        # within 8-fold of the level a bin counts as a molecule
+        bins = [(500, 400)] * 40 + [(500, 60)] * 40
+        assert typical_reads(bins) == {500: 230.0}
+
+    def test_copies_a_base_shorter_than_their_molecules_are_judged_by_them(self) -> None:
+        # 70 bins of 3 reads at 1,288 bases; the four molecules are one and
+        # two bases longer (the consensus of a bin with thousands of reads
+        # can differ by a base from that of its copies)
+        bins = [(1288, 3)] * 70 + [(1289, 5000)] * 2 + [(1290, 6000)] * 2
+        assert typical_reads(bins) == {1288: 5500.0, 1289: 5500.0, 1290: 5500.0}
+        # the neighbourhood of v1.2.10: 61 bins or more of one length were
+        # compared with themselves
+        assert typical_reads(bins, span=0)[1288] == 3.0
+
+    def test_one_bin_more_or_fewer_at_a_length_changes_nothing(self) -> None:
+        # found in a real run: 59 bins of one length were all marked, in a
+        # run with two bins more at that length none of them was
+        molecules = [(1287, 5800), (1289, 3300), (1289, 6000)]
+        for n in (59, 60, 61, 62, 200):
+            assert typical_reads([(1288, 4)] * n + molecules)[1288] == 5800.0
+        old = [typical_reads([(1288, 4)] * n + molecules, span=0)[1288] for n in (60, 61)]
+        assert old == [5800.0, 4.0]
+
+    def test_a_bin_that_moves_by_a_base_leaves_the_other_marks(self) -> None:
+        def marked(pairs: list[tuple[int, int]], **options: int) -> list[bool]:
+            typical = typical_reads(pairs, **options)
+            return [reads * 8 < typical[length] for length, reads in pairs]
+
+        # molecules of 300 to 418 reads over 60 bases, three per length, each
+        # with two small bins a base below; 61 small bins lie a base above
+        # the longest molecules
+        bins: list[tuple[int, int]] = []
+        for i in range(60):
+            bins += [(700 + i, 300 + 2 * i)] * 3 + [(699 + i, 2 + i % 5)] * 2
+        bins += [(760, 3)] * 61
+        before = marked(bins)
+        assert sum(before) == 2 * 60 + 61
+        for i, (length, reads) in enumerate(bins):
+            for step in (-1, 1):
+                moved = [*bins[:i], (length + step, reads), *bins[i + 1 :]]
+                after = marked(moved)
+                assert after[:i] + after[i + 1 :] == before[:i] + before[i + 1 :]
+        # with the neighbourhood of v1.2.10 the 61 bins were compared with
+        # themselves and not marked; when one of them moved, the other 60 were
+        assert marked(bins, span=0)[-61:] == [False] * 61
+        assert marked([*bins[:-1], (761, 3)], span=0)[-61:-1] == [True] * 60
+
+    def test_span(self) -> None:
+        bins = [(500, 50)] * 70 + [(504, 500)] * 70
+        # 4 bases apart: one neighbourhood with the span of 25 bases, two
+        # with a span of 3
+        assert typical_reads(bins) == {500: 500.0, 504: 500.0}
+        assert typical_reads(bins, span=3) == {500: 50.0, 504: 500.0}
 
     def test_order_of_the_bins_does_not_matter(self) -> None:
         bins = (
@@ -581,10 +655,13 @@ class TestTypicalReads:
     def test_window_size(self) -> None:
         bins = [(500, 50)] * 10 + [(600, 500)] * 10
         assert typical_reads(bins, window=10) == {500: 50.0, 600: 500.0}
-        # with a window of 20 both lengths are taken together: the start
-        # value is 500, the bins of 50 reads stay in (50 >= 500 / 16), the
-        # median of the 20 bins is 275; the bins of 50 stay in again
-        assert typical_reads(bins, window=20) == {500: 275.0, 600: 275.0}
+        # with a window of 20 both lengths are taken together: the level is
+        # 500 (the bins of 500 reads hold ten elevenths of the reads) and the
+        # bins of 50 reads are more than 8-fold below it
+        assert typical_reads(bins, window=20) == {500: 500.0, 600: 500.0}
+        # 5-fold below it they count: the median of the 20 bins
+        bins = [(500, 100)] * 10 + [(600, 500)] * 10
+        assert typical_reads(bins, window=20) == {500: 300.0, 600: 300.0}
 
 
 def _sized(sample: str, number: int, reads: int, length: int, *, ref: str = REF) -> Bin:
@@ -663,6 +740,8 @@ class TestLowReads:
                 typical_reads(bins, ratio=ratio)
         with pytest.raises(ValueError, match="window"):
             typical_reads(bins, window=0)
+        with pytest.raises(ValueError, match="span"):
+            typical_reads(bins, span=-1)
 
 
 def _low_reads_folder(tmp_path: Path) -> Path:
@@ -801,3 +880,22 @@ class TestLowReadsRunFolder:
                 main(["--input", str(run), "--low-reads", "--low-reads-ratio", bad])
         with pytest.raises(SystemExit):
             main(["--input", str(run), "--low-reads", "--low-reads-window", "1"])
+        with pytest.raises(SystemExit):
+            main(["--input", str(run), "--low-reads", "--low-reads-span", "-1"])
+
+    def test_small_bins_a_base_shorter_than_their_molecules(self, tmp_path: Path) -> None:
+        # 61 bins of 3 reads, one base shorter than the two molecules of 400
+        # reads: marked; compared with themselves, and not marked, when the
+        # bins of the same length come first (--low-reads-span 0)
+        run = tmp_path / "run"
+        lines = [_sam_line(1000 + i, 40, MATURE, seq="A" * 652) for i in range(600)]
+        lines += [_sam_line(1 + i, 400, 1100, seq="A" * 1052) for i in range(2)]
+        lines += [_sam_line(100 + i, 3, 1100, seq="A" * 1051) for i in range(61)]
+        _write_sample(run, "barcode01", "barcode01_RPI_1", lines, {})
+        flag_run(input_dir=run, output_dir=run, low_reads=True)
+        summary = _table(run / "12_flags" / "bin_flags_summary.tsv")[0]
+        assert (summary["low_reads"], summary["typical_reads_most_common_length"]) == ("61", "40")
+        flags = _table(run / "12_flags" / "bin_flags.tsv")
+        assert {r["typical_reads"] for r in flags if r["flag"] == "low_reads"} == {"400"}
+        assert main(["--input", str(run), "--low-reads", "--low-reads-span", "0"]) == 0
+        assert _table(run / "12_flags" / "bin_flags_summary.tsv")[0]["low_reads"] == "0"

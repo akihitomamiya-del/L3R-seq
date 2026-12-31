@@ -126,7 +126,7 @@ class TestEmitBashStructure:
         `L3Rseq run --method umic-seq` ignored the YAML value.
         """
         env = _eval_bash(emit_bash({"umi_size_thresh": 4}))
-        assert env == {"DEFAULT_SIZE_THRESH": "4"}
+        assert env["DEFAULT_SIZE_THRESH"] == "4"
 
     def test_threads_block_flattened(self) -> None:
         cfg = {"threads": {"umi": 4, "consensus": 8}}
@@ -209,3 +209,13 @@ class TestLoadYaml:
         f.write_text("- one\n- two\n")
         with pytest.raises(ValueError, match="top-level YAML must be a mapping"):
             load_yaml(f)
+
+
+def test_quoted_switches_and_unknown_values():
+    block = emit_bash({"restore_clipped_ends": "true", "consensus_run_vote": "Off",
+                       "lofreq_strand_filter": "yes", "skip_correct": "false"})
+    env = _eval_bash(block)
+    assert env["YAML_RESTORE_CLIPPED_ENDS"] == env["DEFAULT_LOFREQ_STRAND_FILTER"] == "1"
+    assert env["DEFAULT_CONSENSUS_RUN_VOTE"] == env["YAML_SKIP_CORRECT"] == "0"
+    with pytest.raises(ValueError, match="consensus_run_vote"):
+        emit_bash({"consensus_run_vote": "fales"})

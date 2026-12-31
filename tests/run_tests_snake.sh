@@ -150,6 +150,7 @@ if [ ! -d "$BASELINE_MARKER" ]; then
         # parity test compares. Avoid running test 1 (preprocess) and test 8
         # (counting) here — we run step 11 explicitly below with the same
         # parameters the snake config uses.
+        mkdir -p "$SCRIPT_DIR/output"   # a fresh checkout has no tests/output yet
         bash "$SCRIPT_DIR/run_tests.sh" --quick --no-viewer --test 2 \
             > "$SCRIPT_DIR/output/_bash_baseline.log" 2>&1 || {
                 echo "ERROR: bash baseline run_tests.sh failed. Log:" >&2
@@ -157,20 +158,16 @@ if [ ! -d "$BASELINE_MARKER" ]; then
                 exit 2
             }
     else
-        echo "[1/4] Bash baseline missing — running L3Rseq run --start-at 4 --stop-at 7 (skip-correct equivalent) ..."
-        # Pre-stage 03_demux/ so --start-at 4 has its input ready, then run
-        # the bash dispatcher just through mapping. This is exactly the bash
-        # equivalent of what `snakemake --config skip_correct=true` does.
+        echo "[1/4] Running the dispatcher with skip_correct and automatic counting ..."
         rm -rf "$BASH_OUT"
-        mkdir -p "$BASH_OUT/03_demux"
-        cp -r "$DEMUX_FIXTURE/barcode01" "$DEMUX_FIXTURE/barcode02" "$BASH_OUT/03_demux/"
-        "$REPO_ROOT/L3Rseq" run \
+        mkdir -p "$BASH_OUT"
+        printf "skip_correct: 'true'\nregions: %s\nmin_frac: 0.3\n" "$REGIONS" > "$BASH_OUT/skip.yaml"
+        "$REPO_ROOT/L3Rseq" run --config-file "$BASH_OUT/skip.yaml" \
             --input "$DEMUX_FIXTURE" \
             --outdir "$BASH_OUT" \
             --ref resources/references/test_gene.fasta \
-            --pattern CT \
-            --method longread-umi \
-            --start-at 4 --stop-at 7 \
+            --pattern CT --method longread-umi \
+            --threads "$CORES" --start-at 4 \
             > "$SCRIPT_DIR/output/_bash_baseline.log" 2>&1 || {
                 echo "ERROR: bash baseline L3Rseq run failed. Log:" >&2
                 tail -50 "$SCRIPT_DIR/output/_bash_baseline.log" >&2
@@ -181,6 +178,14 @@ if [ ! -d "$BASELINE_MARKER" ]; then
 else
     echo "[1/4] Bash baseline already present at $BASH_OUT — skipping."
     echo "      (Use --refresh to force regeneration.)"
+fi
+
+if [ "$MODE" = "skip-correct" ]; then
+    if [ ! -s "$BASH_OUT/11_count/gene_counts_all.tsv" ] ||
+       [ -e "$BASH_OUT/08_variants" ] || [ -e "$BASH_OUT/09_correct" ] || [ -e "$BASH_OUT/10_csv" ]; then
+        echo "ERROR: skip_correct must count the current mapping directly. Refresh the baseline." >&2
+        exit 2
+    fi
 fi
 
 # Run step 11 on the bash baseline if not already there.
@@ -258,8 +263,8 @@ fi
 # job graph was built: minutes for a run of 100 GB.) Four files are staged:
 # no read, 9 reads, 10 reads, and a whole fixture file.
 # The same dry run shows that the Snakefile hands umi_join_ratio to step 04:
-# it is given a value that is no default anywhere (7) and must appear as the
-# last argument of the step-04 command of both samples.
+# it is given a value that is no default anywhere (7) and must appear among the
+# last arguments of the step-04 command of both samples.
 echo ""
 echo "[2/4] DAG contract: an RPI file with fewer than 10 reads is no sample; umi_join_ratio reaches step 04 ..."
 RPI_CHECK="$SCRIPT_DIR/output/_snake_rpi_check"
@@ -286,12 +291,43 @@ else
     echo "  [FAIL] samples of the dry run: '$RPI_SAMPLES' (expected RPI_1 and RPI_6 only; see $RPI_LOG)"
     exit 1
 fi
-# the step-04 command ends with: ... "<5' flank>" "<3' flank>" "<join ratio>"
-RPI_RATIO=$(grep -c '"TGGAATTCTCGGGTGCCAAGGC" "7"$' "$RPI_LOG" || true)
+# the step-04 command ends with: ... <5' flank> <3' flank> <join ratio>
+#     <length tolerance of the join> <errors in the 3' flank>
+RPI_RATIO=$(grep -c 'run_step_04 .* CTGAC TGGAATTCTCGGGTGCCAAGGA 7 20 3$' "$RPI_LOG" || true)
 if [ "$RPI_RATIO" = "2" ]; then
-    echo "  [OK]   umi_join_ratio=7 is the last argument of the step-04 command of both samples."
+    echo "  [OK]   umi_join_ratio=7, umi_join_length_tol and umi_flank_errors are the last arguments of the step-04 command of both samples."
 else
     echo "  [FAIL] umi_join_ratio=7 was found in $RPI_RATIO step-04 command(s), expected 2 (see $RPI_LOG)"
+    exit 1
+fi
+# A configfile written for v1.2.10 or earlier has none of the keys added
+# since. Every one of them must then get the default of config.yaml (the
+# default `L3Rseq run` uses), not an empty value: the second mapping pass was
+# off for such a file in a first version of this change. Run from another
+# folder, so that the repo's config.yaml is not laid under the file.
+OLD_CFG="$SCRIPT_DIR/output/_snake_old_config.yaml"
+OLD_LOG="$SCRIPT_DIR/output/_snake_old_config.log"
+grep -v -E '^(umi_flank_errors|umi_join_length_tol|consensus_window|consensus_run_vote|map_second_pass|lofreq_strand_filter|restore_clipped_ends):' \
+    "$CONFIG" > "$OLD_CFG"
+( cd "$RPI_CHECK" && "$PY_ENV_BIN/snakemake" -s "$REPO_ROOT/Snakefile" --directory "$RPI_CHECK" \
+    --configfile "$OLD_CFG" --cores 1 --dry-run --printshellcmds \
+    --config input_dir="$RPI_CHECK/in" output_dir="$RPI_CHECK/out" \
+        ref="$REPO_ROOT/resources/references/test_gene.fasta" \
+        rpi_fasta="$REPO_ROOT/resources/rpi_barcodes/RPI_Barcode_20nt.fasta" \
+        regions="$REPO_ROOT/tests/data/test_regions.tsv" ) > "$OLD_LOG" 2>&1 || {
+        echo "ERROR: dry-run with a configfile without the new keys failed. Log tail:" >&2
+        tail -40 "$OLD_LOG" >&2
+        exit 2
+    }
+OLD_OK=0
+grep -q 'run_step_04 .* 5 20 3$' "$OLD_LOG" && OLD_OK=$((OLD_OK + 1))                               # length rule, flank errors
+grep -q "run_step_05 .* 0 '' auto 1$" "$OLD_LOG" && OLD_OK=$((OLD_OK + 1))                          # window plan, run vote
+grep -q "run_step_07 .* lr:hq '-k11 -w5 -n2 -m20 -s40'$" "$OLD_LOG" && OLD_OK=$((OLD_OK + 1))       # second pass
+grep -q "run_step_08 .* CT '' 0$" "$OLD_LOG" && OLD_OK=$((OLD_OK + 1))                              # no strand filter
+if [ "$OLD_OK" = "4" ]; then
+    echo "  [OK]   a configfile without the keys added after v1.2.10 gets their defaults in steps 04, 05, 07 and 08."
+else
+    echo "  [FAIL] a configfile without the new keys: $OLD_OK of 4 defaults found in the commands (see $OLD_LOG)"
     exit 1
 fi
 rm -rf "$RPI_CHECK"
@@ -328,9 +364,9 @@ if [ "$MODE" = "full" ]; then
             }
         cat "$FLAGS_LOG.$_low" >> "$FLAGS_LOG"
     done
-    if [ "$(grep -c 'l3rseq.flag_bins --input .* --low-reads' "$FLAGS_LOG.true")" = "1" ] \
+    if [ "$(grep -c 'l3rseq.flag_bins --input .* --low-reads ' "$FLAGS_LOG.true")" = "1" ] \
        && [ "$(grep -c 'l3rseq.flag_bins --input' "$FLAGS_LOG.false")" = "1" ] \
-       && [ "$(grep -c -e '--low-reads' "$FLAGS_LOG.false")" = "0" ]; then
+       && [ "$(grep -c -e '--low-reads ' "$FLAGS_LOG.false")" = "0" ]; then
         echo "  [OK]   flag_low_reads=true adds --low-reads to the step-12 command; false does not."
     else
         echo "  [FAIL] flag_low_reads is not handed to the step-12 command as expected (see $FLAGS_LOG)"

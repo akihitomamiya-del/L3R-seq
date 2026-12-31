@@ -13,10 +13,15 @@ reference databases:
 Semantics match the bash exactly:
 
 - If ``queries`` is empty → empty result, no FASTA written.
-- If ``chrm_db`` is missing → empty result, no FASTA written (bash
-  gates the entire BLAST phase on ChrM DB presence via ``blast_available``).
-- If ``chrm_db`` exists but ``cdna_db`` is missing → ChrM-only search.
+- Omitting both DBs disables BLAST. An explicitly named DB must be usable.
+- Omitting just ``cdna_db`` requests a ChrM-only search.
 - If both exist → ChrM first, then cDNA for reads that didn't hit ChrM.
+
+A search that fails is an error (:class:`BlastError`), not "no hits": which
+reads count as chimeric depends on the hits, so a run must not go on without
+them. Until v1.2.10 the exit status of ``blastn`` was not looked at and its
+messages were discarded (as the bash ``|| true`` did). "No hits" (exit status
+0, empty table) stays a normal result.
 
 All BLAST I/O is file-based; intermediate files are left in ``workdir`` and
 their paths returned so the orchestrator can preserve them alongside the
@@ -26,6 +31,7 @@ the raw results into the sample output dir).
 
 from __future__ import annotations
 
+import hashlib
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,6 +46,10 @@ _CHRM_OUTFMT = (
 #: cDNA output adds one more column (``stitle``) for the subject title.
 #: Matches ``legacy/09b_blast_rightclip.sh@v1.2.1:69``.
 _CDNA_OUTFMT = _CHRM_OUTFMT + " stitle"
+
+
+class BlastError(RuntimeError):
+    """``blastn`` could not be started or ended with an error."""
 
 
 @dataclass(frozen=True)
@@ -68,21 +78,31 @@ class BatchBlastResult:
     cdna_raw_path: Path | None
 
 
-def blast_db_exists(db_path: Path | None) -> bool:
-    """Check if a BLAST DB exists.
+def database_digest(name: str) -> str:
+    """Checksum of all sequences that BLAST finds under this name, with their names.
 
-    BLAST DBs consist of multiple files (``.nhr``, ``.nin``, ``.nsq``, …) —
-    the bash version uses ``ls "${db_path}"*`` to check for any of them.
-    This equivalent checks whether any file in ``db_path.parent`` starts
-    with the DB basename.
+    BLAST itself is asked: the name can stand for files here or in a folder of ``BLASTDB``, for
+    several volumes, or for an alias that takes a part of other databases.
+
+    Raises:
+        BlastError: BLAST cannot open such a database.
     """
-    if db_path is None:
-        return False
-    parent = db_path.parent
-    if not parent.exists():
-        return False
-    prefix = db_path.name
-    return any(p.name.startswith(prefix) and p.is_file() for p in parent.iterdir())
+    h, end = hashlib.sha256(), b""
+    try:
+        run = subprocess.Popen(
+            ["blastdbcmd", "-dbtype", "nucl", "-db", name, "-entry", "all", "-outfmt", "%a %t %s"],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        )
+    except OSError as exc:
+        raise BlastError(f"blastdbcmd could not be started ({exc})") from None
+    with run:
+        while run.stdout and (block := run.stdout.read(1048576)):
+            h.update(block)
+            end = block[-500:]
+    if run.returncode:
+        said = " | ".join(end.decode(errors="replace").strip().splitlines()[-3:])
+        raise BlastError(f"Cannot open BLAST database {name} ({run.returncode}): {said}")
+    return h.hexdigest()
 
 
 def _write_query_fasta(queries: list[tuple[int, str]], path: Path) -> None:
@@ -106,8 +126,8 @@ def _parse_hits(tabular_path: Path) -> frozenset[int]:
     ``cut -f1 | sort -u`` in ``legacy/09b_blast_rightclip.sh@v1.2.1:47,76``.
     """
     hits: set[int] = set()
-    if not tabular_path.exists():
-        return frozenset()
+    if not tabular_path.is_file():
+        raise BlastError(f"blastn did not write its result table: {tabular_path}")
     with tabular_path.open() as fh:
         for line in fh:
             if not line or line.startswith("#"):
@@ -128,24 +148,40 @@ def _run_blastn(
     out: Path,
     outfmt: str,
 ) -> None:
-    """Run ``blastn`` once. stderr is suppressed and failures are tolerated.
+    """Run ``blastn`` once.
 
-    Matches the bash ``|| true`` fallthrough in
-    ``legacy/09b_blast_rightclip.sh@v1.2.1:43,71``: if blastn crashes or produces
-    no output, the orchestrator still continues — reads just get walk-
-    corrected without BLAST filtering.
+    Raises:
+        BlastError: ``blastn`` is not installed, or it ended with an exit
+            status other than 0 (1 = query or options, 2 = database, 3 =
+            search, 4 = out of memory, negative = ended by a signal). The
+            message holds the last lines blastn wrote. An exit status of 0
+            with an empty table is "no hits" and raises nothing.
+
+    Until v1.2.10 the exit status was ignored and the messages discarded
+    (the bash ``|| true`` of ``legacy/09b_blast_rightclip.sh@v1.2.1:43,71``):
+    after a failed search every read was treated as "no hit".
     """
-    subprocess.run(  # noqa: S603  (blastn is a trusted binary)
-        [
-            blastn, "-task", "megablast",
-            "-db", str(db),
-            "-query", str(query),
-            "-outfmt", outfmt,
-            "-out", str(out),
-        ],
-        check=False,
-        stderr=subprocess.DEVNULL,
-    )
+    try:
+        proc = subprocess.run(  # noqa: S603  (blastn is a trusted binary)
+            [
+                blastn, "-task", "megablast",
+                "-db", str(db),
+                "-query", str(query),
+                "-outfmt", outfmt,
+                "-out", str(out),
+            ],
+            check=False,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+    except OSError as exc:
+        raise BlastError(f"blastn could not be started ({exc})") from None
+    if proc.returncode != 0:
+        tail = " | ".join((proc.stderr or "").strip().splitlines()[-3:])
+        raise BlastError(
+            f"blastn failed (exit status {proc.returncode}) on database {db}"
+            + (f": {tail}" if tail else "")
+        )
 
 
 def _empty_result() -> BatchBlastResult:
@@ -176,11 +212,10 @@ def run_batch_blast(
         queries: List of ``(read_idx, rightclip_seq)`` tuples. ``read_idx``
             must be unique per query. Empty list short-circuits to an
             empty result.
-        chrm_db: Path to the ChrM BLAST DB (no file extension). ``None`` or
-            missing DB disables all BLAST — matches the bash
-            ``blast_available`` gate at ``legacy/09_tail_correct.sh@v1.2.1:322``.
+        chrm_db: Path to the ChrM BLAST DB (no file extension). Omit both
+            databases to disable BLAST.
         cdna_db: Path to the cDNA BLAST DB. Only searched for reads that
-            had no ChrM hit. ``None`` or missing DB disables cDNA search.
+            had no ChrM hit. ``None`` disables cDNA search.
         workdir: Directory for intermediate files (query FASTA, raw outputs).
             Must already exist.
         blastn: blastn executable path. Defaults to ``"blastn"`` (must be on
@@ -193,11 +228,10 @@ def run_batch_blast(
     if not queries:
         return _empty_result()
 
-    if not blast_db_exists(chrm_db):
+    if chrm_db is None:
+        if cdna_db is not None:
+            raise BlastError("--blast-db2 requires --blast-db")
         return _empty_result()
-
-    # chrm_db is guaranteed non-None from this point
-    assert chrm_db is not None
 
     query_fasta = workdir / "blast_batch.fa"
     _write_query_fasta(queries, query_fasta)
@@ -210,8 +244,7 @@ def run_batch_blast(
     # cDNA search (optional, only for reads that missed ChrM)
     cdna_hits: frozenset[int] = frozenset()
     cdna_raw: Path | None = None
-    if blast_db_exists(cdna_db):
-        assert cdna_db is not None
+    if cdna_db is not None:
         missed_chrm = [q for q in queries if q[0] not in chrm_hits]
         if missed_chrm:
             no_chrm_fasta = workdir / "batch_no_chrm.fa"

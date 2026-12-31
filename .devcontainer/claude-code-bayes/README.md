@@ -80,7 +80,7 @@ docker run --rm -v <old-volume>:/from:ro -v <new-volume>:/to alpine \
     sh -c 'cp -a /from/. /to/'
 # 5. Reopen the folder in the Bayes container, then refresh CLAUDE.md
 #    (the copy brought the old one):
-cat .devcontainer/claude-code/CLAUDE.md .devcontainer/claude-code-bayes/CLAUDE.bayes.md > ~/.claude/CLAUDE.md
+cat .devcontainer/claude-code/CLAUDE.template.md .devcontainer/claude-code-bayes/CLAUDE.bayes.md > ~/.claude/CLAUDE.md
 ```
 
 The same applies to `claude-code-bashhistory-<id>` if the shell history

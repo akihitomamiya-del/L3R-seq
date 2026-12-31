@@ -302,14 +302,15 @@ def threshold_approx(umis, ssize, left, right, step, outname):
     similarities_lst, sizes_lst = [], []
     print(f"Starting threshold approximation ({threads} threads)")
     for thresh in threshholds:
-        _, _, read_labels, scores_lst_lst = simplesim_cluster(umis, thresh, max_clusters=ssize, save_scores=True)
-        average_sim, _, median_size = averages_withincluster(ssize, read_labels, umis)
+        n_clusters, _, read_labels, scores_lst_lst = simplesim_cluster(umis, thresh, max_clusters=ssize, save_scores=True)
+        average_sim, _, median_size = averages_withincluster(n_clusters, read_labels, umis)
         similarities_lst.append(average_sim)
         sizes_lst.append(median_size)
         print(f"Threshold {thresh}: Average similarity {average_sim:.2f} and median size {median_size:.0f}                ")
 
-    if ssize >= 25:
-        #Plot a similarity histogram
+    # A 5x5 histogram needs 25 groups, each with at least one non-self
+    # comparison. Small samples can still yield valid clusters.
+    if len(scores_lst_lst) >= 25 and all(len(scores) > 1 for scores in scores_lst_lst[:25]):
         similarity_histogram(scores_lst_lst, outname)
 
     #Plot threshold approximation

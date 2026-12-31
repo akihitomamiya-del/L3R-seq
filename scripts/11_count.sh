@@ -266,7 +266,8 @@ _generate_isoform_discovery() {
 
     echo "  Generating pooled isoform discovery (per barcode) ..."
 
-    awk -F'\t' '
+    # (LC_ALL=C: other languages write 0,5)
+    LC_ALL=C awk -F'\t' '
     NR == 1 { next }
     {
         gene = $1; sample = $2; pattern = $4; pcount = $5 + 0
@@ -297,11 +298,10 @@ _generate_isoform_discovery() {
             printf "%s\t%s\t%s\t%d\t%d\t%s\t%s\n", bc, gene, pattern, pc, n_samples[key], sample_list[key], pct
         }
     }
-    ' "$merged_file" | sort -t'	' -k1,1 -k2,2 -k4,4rn > "${output_file}.tmp"
-
-    printf "barcode\tgene\tsplice_pattern\tpooled_count\tn_samples\tsamples_with_pattern\tpct_of_gene\n" > "$output_file"
-    cat "${output_file}.tmp" >> "$output_file"
-    rm -f "${output_file}.tmp"
+    ' "$merged_file" | sort -t'	' -k1,1 -k2,2 -k4,4rn | {
+        printf "barcode\tgene\tsplice_pattern\tpooled_count\tn_samples\tsamples_with_pattern\tpct_of_gene\n"
+        cat
+    } > "$output_file"
 }
 
 # ---------------------------------------------------------------------------
@@ -315,7 +315,7 @@ _normalize_counts() {
 
     echo "  Normalizing against housekeeping gene(s): $housekeeping ..."
 
-    awk -F'\t' -v hk_genes="$housekeeping" '
+    LC_ALL=C awk -F'\t' -v hk_genes="$housekeeping" '
     BEGIN {
         # Parse comma-separated housekeeping gene names
         n_hk = split(hk_genes, hk_arr, ",")

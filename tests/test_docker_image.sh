@@ -22,6 +22,7 @@
 
 set -euo pipefail
 
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IMAGE="l3rseq:test"
 SKIP_BUILD=0
 CONTEXT_DIR="."
@@ -97,7 +98,7 @@ else
 fi
 
 # Check pipeline code is present
-for f in L3Rseq config.sh scripts/plot_umi_bins.py src/l3rseq/tail_correct.py src/l3rseq/config.py src/l3rseq/count.py UMIC-seq_L3Rseq/UMIC-seq_fastq_v2.py resources/references/test_gene.fasta; do
+for f in L3Rseq config.sh scripts/plot_umi_bins.py src/l3rseq/tail_correct.py src/l3rseq/config.py src/l3rseq/count.py UMIC-seq_L3Rseq/UMIC-seq_fastq_v2.py longread_umi_L3Rseq/scripts/consensus_racon.sh resources/references/test_gene.fasta; do
     if docker run --rm "$IMAGE" test -f "/workspace/$f"; then
         pass "File present: $f"
     else
@@ -132,23 +133,18 @@ TOOL_CHECKS=(
     "NanoporeMap:blastn -version | head -1"
 )
 
-# Functional racon test — racon --version doesn't exercise SIMD code paths,
-# so a broken arm64 binary can pass version checks but crash during polishing.
-RACON_FUNC=$(docker run --rm "$IMAGE" bash -c '
+# racon: the patched one must be the racon of the environment and polish like the original,
+# with the licences of its parts beside it.
+if RACON_OUT=$(docker run --rm -v "$REPO_ROOT/tests:/tests:ro" "$IMAGE" bash -c '
     eval "$(conda shell.bash hook)" && conda activate longread_umi
-    echo ">t" > /tmp/t.fa; echo "ACGTACGT" >> /tmp/t.fa
-    printf "@r\nACGTACGT\n+\nIIIIIIII\n" > /tmp/r.fq
-    printf "r\t0\tt\t1\t255\t8M\t*\t0\t0\tACGTACGT\tIIIIIIII\n" > /tmp/o.sam
-    if racon /tmp/r.fq /tmp/o.sam /tmp/t.fa > /dev/null 2>&1; then
-        echo "OK"
-    else
-        echo "SIGILL"
-    fi
-' 2>&1)
-if [ "$RACON_FUNC" = "OK" ]; then
-    pass "racon functional test (polishing works)"
+    [ "$(command -v racon)" = /opt/miniforge/envs/longread_umi/bin/racon ] || { echo "racon is $(command -v racon)"; exit 1; }
+    bash /tests/check_racon.sh racon 1.5.0-bounded || exit 1
+    for part in racon spoa bioparser biosoup edlib thread_pool; do
+        grep -q "Permission is hereby granted" "$CONDA_PREFIX/share/licenses/racon/$part.txt" || { echo "no licence of $part"; exit 1; }
+    done' 2>&1); then
+    pass "racon 1.5.0-bounded: path, polishing, licences"
 else
-    fail "racon functional test FAILED ($RACON_FUNC) — arm64 SIMD issue; rebuild image"
+    fail "racon: $RACON_OUT"
 fi
 
 # GNU parallel --pipe (step 04 UMI binning) must run cleanly. Under conda-forge
@@ -193,7 +189,6 @@ echo "[4/6] Running synthetic test suite inside container ..."
 echo "  (this takes ~30 seconds)"
 echo ""
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 rm -rf "$REPO_ROOT/tests/output"
 if docker run --rm --user "$(id -u):$(id -g)" -v "$REPO_ROOT/tests:/workspace/tests" "$IMAGE" bash -c \
     "cd /workspace && bash tests/run_tests.sh --skip-preprocess --no-viewer" 2>&1 | \

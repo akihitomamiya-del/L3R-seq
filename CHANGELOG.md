@@ -4,6 +4,224 @@ All notable changes are documented here.
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-31
+
+This release changes which reads form a molecule, how the consensus is
+polished, and which alignments contribute to counts. Reprocess all comparison
+groups with the same settings. Start from the raw reads (step 01) in a
+**fresh output directory**. A config file of v1.2.10 still works, but the
+settings that it does not have get the new defaults. Preserve your prior run,
+its configuration, references, software versions and any conversion mask.
+With `L3Rseq run`, use `--keep-intermediates` for an auditable rerun;
+Snakemake keeps these files. See the
+[troubleshooting guide](docs/troubleshooting.md) for controls and limits.
+
+### Molecule identity and consensus
+
+- Step 04 uses the observed 3′ flank ending in `AAGGA` with three errors
+  (`umi_flank3`, `umi_flank_errors`). Old YAML with the historical default
+  ending in `AAGGC` migrates to this value. For an intentional C ending, set
+  `umi_flank3_literal: true` or supply a literal CLI flank. Check retained
+  reads on each library.
+- Longread-UMI groups exact sequences without the previous vsearch pass,
+  which could drop a molecule whose UMI is a shifted copy of another one
+  (short repeats). New: a UMI with one inserted base joins its original when
+  the flanks of its reads show the extra base and the abundance ratio
+  (default five) is met. UMIs whose reads clearly differ in length are no
+  longer joined (`umi_join_length_tol`, 20 bases); `umi_joined.tsv` lists them
+  with the status `kept_apart`. The bin writer preserves input order and
+  checks identifiers and staged files.
+- A sample without UMI bins stays in the run, with a CSV that has only the
+  header. Until now `L3Rseq run` left it out and Snakemake stopped. Step 04
+  fails when a tool fails or when no sample has bins. With `umic-seq`, samples
+  with few different UMIs (fewer than 25 groups in the threshold test) could
+  end in an error until now.
+- Step 05 selects seeds in batches. Automatic polishing
+  (`consensus_window: auto`, the default) orders overlaps by read identifier,
+  extends overlaps to both ends of the seed read where the leftovers are
+  alike, and uses an untrimmed window up to 8,000 bases.
+  **Expect more molecules, above all long ones:** with the defaults of v1.2.10
+  racon cut the ends of molecules whose reads are longer than about 1,000
+  bases. Where the primer was cut, step 06 discarded the molecule: 113 of 742
+  in this project's test data. (Runs with `--racon-args "--no-trimming"` had
+  kept them.) Extra bases that racon added near multiples of 500 are gone too.
+  Until now wrong bases of the seed near an end could stay whatever the other
+  reads had: nearly always in the last 20 bases, and up to about 100 bases from
+  the end when the seed had several errors there. They looked like editing
+  sites or conversions: 44CT in the test data was one. The undivided window
+  costs processor time: 48 hours of one core for the six genes of a PacBio
+  HiFi run, against 44 with the defaults of v1.2.10 and 33 with v1.2.10 and
+  `--racon-args "--no-trimming"` (by gene 0.7 to 2.9 times the time with the
+  defaults).
+- The image compiles racon 1.5.0 from source with a small patch
+  (`.devcontainer/build/racon-1.5.0-bounded.patch`; `racon --version` says
+  `1.5.0-bounded`). It leaves out alignment work that cannot change the
+  result: step 05 gave the same consensus for all six genes of that run. It was
+  about five times faster for the gene with the deepest bins and 1.1 to 2.4
+  times for samples of the others. Reads with many errors gain nothing
+  ([code overview](docs/code-overview.md)). The hours above are with the
+  original racon 1.5.0, which still works. The log of step 05 names the racon
+  that was used, and the image has the licences of racon and its libraries.
+  On arm64 (Apple silicon) racon had other versions of these libraries until now.
+  Whether that changes a consensus there has not been tested.
+- Runs of at least ten identical bases get the middle length of the reads
+  (`consensus_run_vote`, on by default), before primer extraction. racon
+  writes them longer than the reads have them, by 1.4 bases on average for runs
+  of 20 to 39 and by 16.8 from 150 on. More than half of all reads of the bin
+  must have nothing but the base of the run between the 12 bases on its two
+  sides. The vote changes lengths only: no other base is written into a run or
+  taken out of one. racon loses such bases in long tails (A21 C A13 C A38): in a
+  PacBio run at 59% of the places of 80 bases or more where most reads have
+  them. A run that racon wrote with other bases inside keeps the lengths of all
+  its parts. All runs that stay as racon wrote them are listed in `runs_left_open.tsv`
+  with the reason, the changed ones in `runs_set_to_read_median.tsv`. Each read
+  has one strand for all its runs and both its ends.
+- After the vote, step 05 begins and ends a sequence with the bases that more
+  than half of its reads, and at least three, have there
+  (`ends_set_to_reads.tsv`). racon dropped the first base of the primer in some
+  molecules and kept an extra one of the seed read in others.
+- Failed enumeration, seed generation, polishing or publication stops the
+  step. The bins must be those in the table of step 04, and each one needs a
+  sequence or an entry in `bins_no_consensus.tsv`. Keep the bins to change
+  settings of step 05. For a historical polishing comparison, use a numeric window
+  of 500, the original Racon arguments and `consensus_run_vote: false`
+  on identical ordered input.
+
+### Alignments, variants and molecule counts
+
+- Step 07 remaps nonempty unmapped sequences using shorter seeds by
+  default. Set `map_second_pass: ""` to disable it. Check specificity on
+  your reference. The full alignments preserve split records and mark
+  rescues with `XP:i:2`. For provenance after correction, join the
+  per-sample `*_second_pass.tsv` by read name. Mapping checks every input
+  ID and rejects `--eqx` and `--sam-hit-only`. Step 07 also writes a
+  mapping count table. Only mapped primaries contribute to the molecular
+  analysis, including variant depth, tail correction, coverage and export.
+  Until now each further part of a split read (a supplementary alignment) was a
+  row of its own in the CSV, so that one molecule was listed more than once.
+  Gene counts left these parts out already.
+- Step 08 disables LoFreq's strand-bias filter by default for directional
+  libraries. Use `lofreq_strand_filter: true` to request the old filter.
+  Multi-contig sites now include the contig and a tab before the site.
+  Rebuild old position-only lists for multi-contig analyses. Use a
+  single-contig reference for intron annotations.
+- The new option `restore_clipped_ends` (`--restore-clipped-ends`) puts back
+  molecule ends that the aligner clipped at a conversion. It is off by
+  default. Its conversion walks require non-A support and respect annotated
+  introns. Inspect the baseline and changes in `*_restored_ends.tsv`.
+  Molecular end restoration on reverse alignments is unsupported. The
+  optional `exclude_conversions` file masks established natural
+  substitutions in SC and conversion support. The raw mismatch list remains
+  available for review.
+- Both launchers use BLAST only with explicit database settings (`blast_db`,
+  `blast_db2`). Until now `L3Rseq run` and `L3Rseq correct` also used the
+  databases in `resources/blast/`, when these had been built. Without BLAST,
+  chimeric reads stay in the tables. Invalid databases and failed searches
+  stop the step. Successful retries retire obsolete chimeric alignments. An
+  incomplete correction blocks export, counts from corrected BAMs and flags
+  until step 09 succeeds. Keep `*_corrected.schema.json` with its SAM for
+  consistent CSV columns on empty samples. Quality reports use the
+  configured editing pattern.
+- `L3Rseq run` now follows `regions`, `skip_correct` and `flag_bins` of the
+  config file, like Snakemake. Until now it ignored them: with
+  `skip_correct: true` it made the CSVs all the same. An explicit `--stop-at`
+  leaves out the counts and the flags. `skip_correct: true` requires `regions`
+  and counts the mapped reads.
+- The optional `low_reads` mark takes the typical read number from the bins
+  within 25 bases of the length (`low_reads_span`), so its marks differ from
+  those of v1.2.10. Marks leave counts intact.
+
+### Run folders
+
+- An output folder holds one run: one set of raw reads, one configuration, one
+  version of the pipeline. **Use a fresh output folder for anything else.**
+  [Run folders](docs/run-folders.md) lists what can be done in such a folder and
+  what the messages mean.
+- Every finished result has a record in the hidden folder `.l3rseq` of the run: the
+  settings and the code of its step and of all steps before it, and checksums of
+  what was read and written. Before a step changes anything, the records are
+  compared with the files. A single command (`export`, `count`, `flag-bins`, ...)
+  compares what it reads, the steps before and its own output; only the complete
+  workflows notice missing or damaged tables of other steps. What is missing
+  or was not finished is made. `L3Rseq` also makes a changed result of its own
+  steps again, without a message; Snakemake refuses it. A changed file that a
+  step only reads, and what belongs to another run or does not fit the steps
+  before it, is refused with a sentence that says what to do.
+  Until now `--start-at N` took what was there, and Snakemake went by names and
+  time stamps. A step that was stopped or repeated alone, other raw reads, or a
+  copied folder could end in tables of other molecules with exit status 0.
+- The same command continues a run that was stopped, with both launchers, also
+  when the other one began it. With another setting it repeats the steps
+  concerned and those after them. Other raw reads are refused.
+- `--start-at N` goes on in the run folder. Give this folder as `--input` too:
+  until now the raw reads could stay there. With `--input <other run>` it starts
+  from the results of that run, which is only read. Settings given for the steps
+  before N must be those that the results were made with.
+- **Results of v1.2.10 and earlier and of other programs have no records.** They
+  are refused from step 5 on. `L3RSEQ_UNCHECKED_INPUT=1` takes them as they are,
+  into another output folder. Reads that were joined, trimmed or demultiplexed
+  elsewhere are taken without the switch, with a note.
+- One command at a time works in a run folder. A file that changes while a step
+  reads it is an error. Results are replaced, never written over or through a link.
+- BLAST databases are compared by their sequences, not by path or name.
+
+### Launchers
+
+- Before the first step `L3Rseq run` reports a reference, RPI list (also that of
+  one barcode), probe or list of regions that is not there, wrong numbers for the
+  UMI join, and an output path with a space (steps 04 and 08 cannot work there).
+- `--start-at 08` and `09` work, and step numbers outside 1 to 10 are errors.
+  `--prefilter` works with `--start-at 4`, where it was ignored until now.
+  Without step 4 it is an error, and so is an input folder without any sample.
+- `skip_correct` refuses an output folder with results of steps 9 to 12.
+- `L3Rseq correct` with a new output folder uses the `08_variants` beside its
+  input. Without any list of sites it stops. Until now it left the 3' ends and
+  edits of the molecules uncorrected and ended with status 0.
+- `--ref <(zcat ref.fa.gz)` and other pipes are errors for files that are read
+  more than once. The first sample read it all; `map` and `filter` then mapped
+  every other sample to nothing and ended with status 0.
+- `concat_prefix` of the config file is used by `L3Rseq run` and `L3Rseq concat`
+  too. `flag-bins` as a command of its own reads `flag_low_reads` and
+  `low_reads_span` (`--no-low-reads`: without this mark), `umi` reads `umi_method`
+  and `umi_probe`. `correct` reads `count_pattern`, `introns`,
+  `repair_indel_pairs`, `keep_chimeric` and the BLAST databases, which it ignored
+  until now.
+- RPI lists per barcode (`..._B01.fasta`) work for `.fa` and compressed files as
+  well; a missing list is an error. RPIs with "unclassified" in their name are no
+  longer skipped. Snakemake also processes RPIs that are not called
+  `RPI_<number>` (letters, digits, `_`, `.` and `-`). Until now it left them out
+  without a message.
+- The raw reads may lie in the run folder itself. The second run took `01_concat`
+  for a barcode, so that every sample was there twice. Files like
+  `._reads.fastq.gz` that macOS writes are ignored.
+- A reference or index that is a link, or has a second name elsewhere, is never
+  written to; a copy is used.
+- `L3Rseq count` stopped when the path had both a `'` and a `$` in it. Where a
+  decimal comma is usual, two of its tables had 1,000 for a ratio of 1.
+
+### Operations
+
+- Step 01 avoids a second decompression for read totals. Trim and demux
+  honour the job's thread settings. Extraction uses one cutadapt core.
+  Step 04 puts the bins in place with hard links, and copies them where the file
+  system has none.
+- The folder `unclassified` of MinKNOW is left out with a message by both
+  launchers. So are input folders without reads under Snakemake, which used
+  to stop. An output folder may itself be a link.
+- Step 11 first removes the tables that it wrote in an earlier run, and no
+  others. A normalised table of a run with `housekeeping` used to stay next to
+  new counts without it.
+- The scripts in `examples/` work with an absolute `OUTDIR`. Two of them keep
+  the results of steps 01 to 03 in a folder of their own (`<OUTDIR>_reads`).
+- The instructions for Claude Code in the dev containers are shorter. Their
+  template is now `.devcontainer/claude-code/CLAUDE.template.md`.
+- A message of step 05 (no bins and no consensus) and three of `count` lacked the
+  word `ERROR`: a search of the log for it missed them.
+- The image also has the UMI scripts at their path in the repository
+  (`/workspace/longread_umi_L3Rseq`, a link to the installed ones).
+  `tests/test_docker_image.sh` failed without it, because the tests call these
+  scripts directly.
+
 ## [1.2.10] - 2026-12-25
 
 ### Fixed

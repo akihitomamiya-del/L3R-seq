@@ -8,15 +8,11 @@ set -euo pipefail
 # ---------------------------------------------------------------------------
 # Resolve script locations
 # ---------------------------------------------------------------------------
+unset CDPATH  # with it, `cd` can go to another folder than the one named
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Load conda env names + $(nproc)-derived thread defaults (bash-only values).
 source "$SCRIPT_DIR/config.sh"
-
-# Resolve resource paths relative to the script directory
-RESOURCES_DIR="$SCRIPT_DIR/resources"
-DEFAULT_BLAST_DB_PATH="$RESOURCES_DIR/blast/TAIR10_ChrM/TAIR10_ChrM_db"
-DEFAULT_BLAST_DB2_PATH="$RESOURCES_DIR/blast/TAIR10_cDNA/TAIR10_cdna_db"
 
 # ---------------------------------------------------------------------------
 # Config loading: CLI > config.yaml > hardcoded fallback
@@ -32,6 +28,7 @@ DEFAULT_BLAST_DB2_PATH="$RESOURCES_DIR/blast/TAIR10_cDNA/TAIR10_cdna_db"
 # ---------------------------------------------------------------------------
 source "$SCRIPT_DIR/scripts/load_config.sh"
 _fallback_defaults
+source "$SCRIPT_DIR/scripts/lib.sh"
 
 CONFIG_FILE=""
 _pass_args=()
@@ -88,7 +85,7 @@ fi
 
 # ---------------------------------------------------------------------------
 # Help text
-VERSION="1.2.10"
+VERSION="1.3.0"
 
 # ---------------------------------------------------------------------------
 show_help() {
@@ -148,14 +145,25 @@ require_arg() {
         echo "ERROR: $1 requires a value" >&2
         exit 1
     fi
+    # Every sample reads the reference: the second one got nothing from <(zcat ref.fa.gz).
+    if [ -p "$2" ] && [ "$1" != --output ] && [ "$1" != --regions ]; then
+        echo "ERROR: $1 needs a file. $2 is a pipe, which can be read only once" >&2
+        exit 1
+    fi
 }
 
 # Append a row to the pipeline summary TSV. Creates the file with header if missing.
 # Usage: _summary_append <output_dir> <barcode> <rpi> <step> <metric> <value>
 _summary_append() {
     local _f="$1/pipeline_summary.tsv"
+    if [ -L "$_f" ] && [ ! -e "$_f" ]; then rm -f "$_f"; fi  # its target is gone
     if [ ! -f "$_f" ]; then
         printf "timestamp\tbarcode\trpi\tstep\tmetric\tvalue\n" > "$_f"
+    elif [ -L "$_f" ] || [ "$(stat -c %h "$_f")" -gt 1 ]; then
+        # a link, or a run copied with `cp -al`: the other run's table is not ours to extend
+        local _own
+        _own=$(mktemp "$_f.XXXXXXXX") && cat "$_f" > "$_own" && chmod --reference="$_f" "$_own" \
+            && mv -fT "$_own" "$_f"
     fi
     printf "%s\t%s\t%s\t%s\t%s\t%s\n" "$(date +%Y-%m-%dT%H:%M:%S)" "$2" "$3" "$4" "$5" "$6" >> "$_f"
 }
@@ -164,10 +172,51 @@ _summary_append() {
 # Usage: _conda_run <env> <script> <func> [args...]
 _conda_run() {
     local _env="$1" _script="$2" _func="$3"; shift 3
+    # The variable of the subcommand that calls.
+    if [ -n "${output_dir:-}" ]; then _make_output "$output_dir"; fi
     source "$SCRIPT_DIR/scripts/$_script"
     conda activate "$_env"
     "$_func" "$@"
     conda deactivate
+}
+
+# A step in Python. Usage: _python <module of src/l3rseq> [args...]
+_python() {
+    local _module="$1"; shift
+    conda activate "$ENV_PY"
+    PYTHONPATH="$SCRIPT_DIR/src" python -m "l3rseq.$_module" "$@"
+    conda deactivate
+}
+
+# Make the output folder and keep other commands out of it: a step at work while an
+# earlier one is repeated would read half of the old and half of the new files. The lock
+# is on the folder itself: no file is left, and the system ends it with the last program
+# of the command. (As records.lock for Snakemake. On a file system without locks: none.)
+_make_output() {
+    local folder rc=0
+    mkdir -p "$1"
+    folder=$(realpath "$1")
+    [ "$folder" != "${_locked:-}" ] || return 0
+    exec {_lock_fd}< "$folder"
+    flock -w 10 -E 75 "$_lock_fd" 2>/dev/null || rc=$?
+    if [ "$rc" -eq 75 ]; then
+        echo "ERROR: another L3Rseq command is at work in $1 (or a program that a stopped one left behind)." >&2
+        echo "       Start again when it has ended." >&2
+        return 1
+    fi
+    _locked=$folder
+}
+
+_check_method() {
+    case "$1" in
+        longread-umi|umic-seq) ;;
+        *) echo "ERROR: unknown umi_method '$1'" >&2; return 1 ;;
+    esac
+}
+
+# Before the first result is taken away.
+_check_ref() {
+    [ -f "$1" ] || { echo "ERROR: --ref file not found: $1" >&2; return 1; }
 }
 
 # Pick the reference file that steps 07-09 use: the given one, or a sanitized
@@ -260,7 +309,7 @@ touch "${PARALLEL_HOME:-$HOME/.parallel}/will-cite" 2>/dev/null || true
 # Subcommand: concat
 # ---------------------------------------------------------------------------
 cmd_concat() {
-    local input_dir="" output_dir="" prefix=""
+    local input_dir="" output_dir="" prefix="${YAML_CONCAT_PREFIX:-}"
 
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -275,6 +324,8 @@ cmd_concat() {
     [ -z "$input_dir" ] && { echo "ERROR: --input is required" >&2; return 1; }
     [ -z "$output_dir" ] && { echo "ERROR: --outdir is required" >&2; return 1; }
 
+    [ -d "$input_dir" ] || { echo "ERROR: --input folder not found: $input_dir" >&2; return 1; }
+    _make_output "$output_dir"
     source "$SCRIPT_DIR/scripts/01_concat.sh"
     run_step_01 "$input_dir" "$output_dir" "$prefix"
 }
@@ -367,8 +418,8 @@ cmd_filter() {
 # Subcommand: umi
 # ---------------------------------------------------------------------------
 cmd_umi() {
-    local input_dir="" output_dir="" probe_file=""
-    local method="longread-umi"
+    local input_dir="" output_dir="" probe_file="${YAML_UMI_PROBE:-}"
+    local method="${YAML_UMI_METHOD:-longread-umi}"
     local umi_len="$DEFAULT_UMI_LEN"
     local umi_loc="$DEFAULT_UMI_LOC"
     local min_probe_score="$DEFAULT_MIN_PROBE_SCORE"
@@ -379,6 +430,8 @@ cmd_umi() {
     local umi_flank5="$DEFAULT_UMI_FLANK5"
     local umi_flank3="$DEFAULT_UMI_FLANK3"
     local umi_join_ratio="$DEFAULT_UMI_JOIN_RATIO"
+    local umi_join_length_tol="${DEFAULT_UMI_JOIN_LENGTH_TOL:-20}"
+    local umi_flank_errors="${DEFAULT_UMI_FLANK_ERRORS:-3}"
     local umi_parallel_jobs="${UMI_PARALLEL_JOBS:-1}"
 
     while [ $# -gt 0 ]; do
@@ -388,6 +441,8 @@ cmd_umi() {
             --probe)           require_arg "$1" "${2:-}"; probe_file="$2"; shift 2 ;;
             --method)          require_arg "$1" "${2:-}"; method="$2"; shift 2 ;;
             --umi-join-ratio)  require_arg "$1" "${2:-}"; umi_join_ratio="$2"; shift 2 ;;
+            --umi-join-length-tol) require_arg "$1" "${2:-}"; umi_join_length_tol="$2"; shift 2 ;;
+            --umi-flank-errors) require_arg "$1" "${2:-}"; umi_flank_errors="$2"; shift 2 ;;
             --umi-len)         require_arg "$1" "${2:-}"; umi_len="$2"; shift 2 ;;
             --umi-loc)         require_arg "$1" "${2:-}"; umi_loc="$2"; shift 2 ;;
             --umi-flank5)      require_arg "$1" "${2:-}"; umi_flank5="$2"; shift 2 ;;
@@ -399,8 +454,10 @@ cmd_umi() {
             --sample-size)     require_arg "$1" "${2:-}"; sample_size="$2"; shift 2 ;;
             --umi-parallel-jobs) require_arg "$1" "${2:-}"; umi_parallel_jobs="$2"; shift 2 ;;
             --help)            echo "Usage: L3Rseq umi --input <dir> --outdir <dir> [--probe <file>] [--method umic-seq|longread-umi] [--umi-parallel-jobs <n>] [--umi-join-ratio <n>] [options]"
-                               echo "  --umi-join-ratio <n>  longread-umi: a UMI one substitution from a UMI with at least n times its reads"
-                               echo "                        is joined to that UMI's bin (default: $DEFAULT_UMI_JOIN_RATIO; 0 = no join)"
+                               echo "  --umi-join-ratio <n>  longread-umi: a UMI one substitution or one inserted base from a UMI with at"
+                               echo "                        least n times its reads is joined to that UMI's bin (default: $DEFAULT_UMI_JOIN_RATIO; 0 = no join)"
+                               echo "  --umi-join-length-tol <n>  ... unless its reads differ in length by more than n bases (default: ${DEFAULT_UMI_JOIN_LENGTH_TOL:-20}; 0 = off)"
+                               echo "  --umi-flank-errors <n>     errors allowed in the 3' UMI flank (default: ${DEFAULT_UMI_FLANK_ERRORS:-3})"
                                return 0 ;;
             *)                 echo "Unknown option: $1" >&2; return 1 ;;
         esac
@@ -413,6 +470,7 @@ cmd_umi() {
 
     [ -z "$input_dir" ] && { echo "ERROR: --input is required" >&2; return 1; }
     [ -z "$output_dir" ] && { echo "ERROR: --outdir is required" >&2; return 1; }
+    _check_method "$method"
     if [ "$method" = "umic-seq" ] && [ -z "$probe_file" ]; then
         echo "ERROR: --probe is required for --method umic-seq" >&2; return 1
     fi
@@ -422,20 +480,14 @@ cmd_umi() {
         echo "ERROR: umi_join_ratio has no value (config file); give a number, 0 = no join" >&2; return 1
     fi
 
-    # Activate appropriate conda environment based on method
-    if [ "$method" = "longread-umi" ]; then
-        UMI_PARALLEL_JOBS="$umi_parallel_jobs" \
-            _conda_run "$ENV_LONGREAD_UMI" "04_umi.sh" run_step_04 "$input_dir" "$output_dir" "$probe_file" \
-            "$umi_len" "$umi_loc" "$min_probe_score" "$aln_thresh" \
-            "$size_thresh" "$cluster_steps" "$sample_size" "$method" \
-            "$umi_flank5" "$umi_flank3" "$umi_join_ratio"
-    else
-        UMI_PARALLEL_JOBS="$umi_parallel_jobs" \
-            _conda_run "$ENV_UMIC" "04_umi.sh" run_step_04 "$input_dir" "$output_dir" "$probe_file" \
-            "$umi_len" "$umi_loc" "$min_probe_score" "$aln_thresh" \
-            "$size_thresh" "$cluster_steps" "$sample_size" "$method" \
-            "$umi_flank5" "$umi_flank3"
-    fi
+    local env="$ENV_LONGREAD_UMI"
+    [ "$method" = "longread-umi" ] || env="$ENV_UMIC"
+    UMI_PARALLEL_JOBS="$umi_parallel_jobs" \
+        _conda_run "$env" "04_umi.sh" run_step_04 "$input_dir" "$output_dir" "$probe_file" \
+        "$umi_len" "$umi_loc" "$min_probe_score" "$aln_thresh" \
+        "$size_thresh" "$cluster_steps" "$sample_size" "$method" \
+        "$umi_flank5" "$umi_flank3" "$umi_join_ratio" \
+        "$umi_join_length_tol" "$umi_flank_errors"
 }
 
 # ---------------------------------------------------------------------------
@@ -447,6 +499,8 @@ cmd_consensus() {
     local rounds="$DEFAULT_CONSENSUS_ROUNDS"
     local preset="$DEFAULT_CONSENSUS_PRESET"
     local racon_args="${DEFAULT_CONSENSUS_RACON_ARGS:-}"
+    local window="${DEFAULT_CONSENSUS_WINDOW:-auto}"
+    local run_vote="${DEFAULT_CONSENSUS_RUN_VOTE:-1}"
 
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -459,7 +513,9 @@ cmd_consensus() {
             # "--*" guard does not apply; only require that a value is present.
             --racon-args) [ $# -ge 2 ] || { echo "ERROR: --racon-args requires a value" >&2; return 1; }
                        racon_args="$2"; shift 2 ;;
-            --help)    echo "Usage: L3Rseq consensus --input <dir> --outdir <dir> [--threads <int>] [--rounds <int>] [--preset <str>] [--racon-args <str>]"; return 0 ;;
+            --window)  require_arg "$1" "${2:-}"; window="$2"; shift 2 ;;
+            --no-run-vote) run_vote=0; shift ;;
+            --help)    echo "Usage: L3Rseq consensus --input <dir> --outdir <dir> [--threads <int>] [--rounds <int>] [--preset <str>] [--racon-args <str>] [--window auto|<bases>] [--no-run-vote]"; return 0 ;;
             *)         echo "Unknown option: $1" >&2; return 1 ;;
         esac
     done
@@ -468,7 +524,7 @@ cmd_consensus() {
     [ -z "$output_dir" ] && { echo "ERROR: --outdir is required" >&2; return 1; }
 
     _conda_run "$ENV_LONGREAD_UMI" "05_consensus.sh" run_step_05 "$input_dir" "$output_dir" "$threads" "$rounds" "$preset" \
-        0 "$racon_args"
+        0 "$racon_args" "$window" "$run_vote"
 }
 
 # ---------------------------------------------------------------------------
@@ -506,6 +562,7 @@ cmd_extract() {
 cmd_map() {
     local input_dir="" output_dir="" ref_file=""
     local preset="$DEFAULT_MAP_PRESET"
+    local second_pass="${DEFAULT_MAP_SECOND_PASS:-}"
 
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -513,7 +570,10 @@ cmd_map() {
             --outdir)  require_arg "$1" "${2:-}"; output_dir="$2"; shift 2 ;;
             --ref)     require_arg "$1" "${2:-}"; ref_file="$2"; shift 2 ;;
             --preset)  require_arg "$1" "${2:-}"; preset="$2"; shift 2 ;;
-            --help)    echo "Usage: L3Rseq map --input <dir> --outdir <dir> --ref <file> [--preset <str>]"; return 0 ;;
+            # the value may be empty ("" = no second pass)
+            --second-pass) [ $# -ge 2 ] || { echo "ERROR: --second-pass requires a value" >&2; return 1; }
+                       second_pass="$2"; shift 2 ;;
+            --help)    echo "Usage: L3Rseq map --input <dir> --outdir <dir> --ref <file> [--preset <str>] [--second-pass <minimap2 options, \"\" = off>]"; return 0 ;;
             *)         echo "Unknown option: $1" >&2; return 1 ;;
         esac
     done
@@ -521,8 +581,9 @@ cmd_map() {
     [ -z "$input_dir" ] && { echo "ERROR: --input is required" >&2; return 1; }
     [ -z "$output_dir" ] && { echo "ERROR: --outdir is required" >&2; return 1; }
     [ -z "$ref_file" ] && { echo "ERROR: --ref is required" >&2; return 1; }
+    _check_ref "$ref_file"
 
-    _conda_run "$ENV_MAP" "07_map.sh" run_step_07 "$input_dir" "$output_dir" "$ref_file" "$preset"
+    _conda_run "$ENV_MAP" "07_map.sh" run_step_07 "$input_dir" "$output_dir" "$ref_file" "$preset" "$second_pass"
 }
 
 # ---------------------------------------------------------------------------
@@ -533,18 +594,20 @@ cmd_variants() {
     local min_af="$DEFAULT_MIN_AF"
     local pattern="$DEFAULT_PATTERN"
     local lofreq_args="${DEFAULT_LOFREQ_ARGS:-}"
+    local strand_filter="${DEFAULT_LOFREQ_STRAND_FILTER:-0}"
 
     while [ $# -gt 0 ]; do
         case "$1" in
             --input)   require_arg "$1" "${2:-}"; input_dir="$2"; shift 2 ;;
             --outdir)  require_arg "$1" "${2:-}"; output_dir="$2"; shift 2 ;;
             --ref)     require_arg "$1" "${2:-}"; ref_file="$2"; shift 2 ;;
+            --strand-filter) strand_filter=1; shift ;;
             --min-af)  require_arg "$1" "${2:-}"; min_af="$2"; shift 2 ;;
             --pattern) require_arg "$1" "${2:-}"; pattern="$2"; shift 2 ;;
             # Value usually starts with "-" (e.g. --no-baq), so not require_arg.
             --lofreq-args) [ $# -ge 2 ] || { echo "ERROR: --lofreq-args requires a value" >&2; return 1; }
                        lofreq_args="$2"; shift 2 ;;
-            --help)    echo "Usage: L3Rseq variants --input <dir> --outdir <dir> --ref <file> [--min-af <float>] [--pattern <str>] [--lofreq-args <str>]"; return 0 ;;
+            --help)    echo "Usage: L3Rseq variants --input <dir> --outdir <dir> --ref <file> [--min-af <float>] [--pattern <str>] [--lofreq-args <str>] [--strand-filter]"; return 0 ;;
             *)         echo "Unknown option: $1" >&2; return 1 ;;
         esac
     done
@@ -552,11 +615,12 @@ cmd_variants() {
     [ -z "$input_dir" ] && { echo "ERROR: --input is required" >&2; return 1; }
     [ -z "$output_dir" ] && { echo "ERROR: --outdir is required" >&2; return 1; }
     [ -z "$ref_file" ] && { echo "ERROR: --ref is required" >&2; return 1; }
+    _check_ref "$ref_file"
     _resolve_ref "$ref_file" "$output_dir"
     ref_file="$REF_RESOLVED"
 
     _conda_run "$ENV_LOFREQ" "08_variants.sh" run_step_08 "$input_dir" "$output_dir" "$ref_file" "$min_af" "$pattern" \
-        "$lofreq_args"
+        "$lofreq_args" "$strand_filter"
 }
 
 # ---------------------------------------------------------------------------
@@ -566,14 +630,16 @@ cmd_correct() {
     local input_dir="" output_dir="" ref_file=""
     local var_file=""
     local pattern="$DEFAULT_PATTERN"
-    local blast_db_path="$DEFAULT_BLAST_DB_PATH"
-    local blast_db2_path="$DEFAULT_BLAST_DB2_PATH"
+    local blast_db_path="${YAML_BLAST_DB:-}"
+    local blast_db2_path="${YAML_BLAST_DB2:-}"
     local clip_thresh="$DEFAULT_CLIP_THRESH"
     local threads="$DEFAULT_CORRECT_THREADS"
-    local count_pattern=""
-    local repair_indel_pairs=0
-    local keep_chimeric=0
-    local introns=""
+    local count_pattern="${YAML_COUNT_PATTERN:-}"
+    local repair_indel_pairs="${YAML_REPAIR_INDEL_PAIRS:-0}"
+    local exclude_conversions="${YAML_EXCLUDE_CONVERSIONS:-}"
+    local restore_clipped_ends="${YAML_RESTORE_CLIPPED_ENDS:-0}"
+    local keep_chimeric="${YAML_KEEP_CHIMERIC:-0}"
+    local introns="${YAML_INTRONS:-}"
     while [ $# -gt 0 ]; do
         case "$1" in
             --input)         require_arg "$1" "${2:-}"; input_dir="$2"; shift 2 ;;
@@ -583,13 +649,15 @@ cmd_correct() {
             --pattern)       require_arg "$1" "${2:-}"; pattern="$2"; shift 2 ;;
             --count-pattern) require_arg "$1" "${2:-}"; count_pattern="$2"; shift 2 ;;
             --repair-indel-pairs) repair_indel_pairs=1; shift ;;
+            --exclude-conversions) require_arg "$1" "${2:-}"; exclude_conversions="$2"; shift 2 ;;
+            --restore-clipped-ends) restore_clipped_ends=1; shift ;;
             --keep-chimeric) keep_chimeric=1; shift ;;
             --introns)       require_arg "$1" "${2:-}"; introns="$2"; shift 2 ;;
             --blast-db)      require_arg "$1" "${2:-}"; blast_db_path="$2"; shift 2 ;;
             --blast-db2)     require_arg "$1" "${2:-}"; blast_db2_path="$2"; shift 2 ;;
             --clip-thresh)   require_arg "$1" "${2:-}"; clip_thresh="$2"; shift 2 ;;
             --threads)       require_arg "$1" "${2:-}"; threads="$2"; shift 2 ;;
-            --help)          echo "Usage: L3Rseq correct --input <dir> --outdir <dir> --ref <file> [--var <file>] [--pattern <str>] [--count-pattern <str>] [--repair-indel-pairs] [--keep-chimeric] [--introns <spec>] [--threads <n>]"; return 0 ;;
+            --help)          echo "Usage: L3Rseq correct --input <dir> --outdir <dir> --ref <file> [--var <file>] [--pattern <str>] [--count-pattern <str>] [--repair-indel-pairs] [--restore-clipped-ends] [--exclude-conversions <file>] [--keep-chimeric] [--introns <spec>] [--threads <n>]"; return 0 ;;
             *)               echo "Unknown option: $1" >&2; return 1 ;;
         esac
     done
@@ -597,32 +665,48 @@ cmd_correct() {
     [ -z "$input_dir" ] && { echo "ERROR: --input is required" >&2; return 1; }
     [ -z "$output_dir" ] && { echo "ERROR: --outdir is required" >&2; return 1; }
     [ -z "$ref_file" ] && { echo "ERROR: --ref is required" >&2; return 1; }
+    _check_ref "$ref_file"
     validate_introns "$introns" || return 1
+    _find_variants "$input_dir"
     _resolve_ref "$ref_file" "$output_dir"
     ref_file="$REF_RESOLVED"
+    _make_output "$output_dir"
+    _correct "$input_dir"
+}
 
-    # Step 09 is the Python module src/l3rseq/tail_correct.py (pysam). The
-    # bash implementation it replaced was removed after v1.2.1.
-    local _py_args=(
-        --input "$input_dir"
-        --outdir "$output_dir"
-        --ref "$ref_file"
-        --pattern "$pattern"
-        --clip-thresh "$clip_thresh"
-        --variants-dir "$output_dir/08_variants"
-        --threads "$threads"
-    )
-    [ -n "$var_file" ] && _py_args+=(--var "$var_file")
-    [ -n "$count_pattern" ] && _py_args+=(--count-pattern "$count_pattern")
-    [ "$repair_indel_pairs" = 1 ] && _py_args+=(--repair-indel-pairs)
-    [ "$keep_chimeric" = 1 ] && _py_args+=(--keep-chimeric)
-    [ -n "$blast_db_path" ] && _py_args+=(--blast-db "$blast_db_path")
-    [ -n "$blast_db2_path" ] && _py_args+=(--blast-db2 "$blast_db2_path")
-    [ -n "$introns" ] && _py_args+=(--introns "$introns")
+# The editing sites for step 09: --var, or those of step 08 in the output folder, or beside
+# the input. Without them the ends of edited molecules are not corrected and nothing is
+# counted, so their absence is an error. Usage: _find_variants <07_map>; sets VARIANTS_DIR
+_find_variants() {
+    VARIANTS_DIR="$output_dir/08_variants"
+    if [ -n "$var_file" ] || [ -d "$VARIANTS_DIR" ]; then return 0; fi
+    # (--input may be "." or a link with another name)
+    [ "${1##*/}" = 07_map ] || set -- "$(realpath -- "$1")"
+    if [ "${1##*/}" = 07_map ] && [ -d "$(dirname -- "$1")/08_variants" ]; then
+        VARIANTS_DIR="$(dirname -- "$1")/08_variants"
+        echo "NOTE: editing sites of $VARIANTS_DIR"
+        return 0
+    fi
+    echo "ERROR: No list of editing sites: $VARIANTS_DIR is missing. Run L3Rseq variants first, or" >&2
+    echo "  give the sites with --var (an empty file = correct the ends without editing sites)." >&2
+    return 1
+}
 
-    conda activate "$ENV_PY"
-    PYTHONPATH="$SCRIPT_DIR/src" python -m l3rseq.tail_correct "${_py_args[@]}"
-    conda deactivate
+# Step 09 for `correct` and `run`: src/l3rseq/tail_correct.py, with the variables of the
+# caller. (The bash implementation was removed after v1.2.1.) Usage: _correct <07_map>
+_correct() {
+    local _args=(--input "$1" --outdir "$output_dir" --ref "$ref_file" --pattern "$pattern"
+        --clip-thresh "$clip_thresh" --variants-dir "$VARIANTS_DIR" --threads "$threads")
+    [ -z "$var_file" ] || _args+=(--var "$var_file")
+    [ -z "$count_pattern" ] || _args+=(--count-pattern "$count_pattern")
+    [ "$repair_indel_pairs" != 1 ] || _args+=(--repair-indel-pairs)
+    [ "$restore_clipped_ends" != 1 ] || _args+=(--restore-clipped-ends)
+    [ -z "$exclude_conversions" ] || _args+=(--exclude-conversions "$exclude_conversions")
+    [ "$keep_chimeric" != 1 ] || _args+=(--keep-chimeric)
+    [ -z "$blast_db_path" ] || _args+=(--blast-db "$blast_db_path")
+    [ -z "$blast_db2_path" ] || _args+=(--blast-db2 "$blast_db2_path")
+    [ -z "$introns" ] || _args+=(--introns "$introns")
+    _python tail_correct "${_args[@]}"
 }
 
 # ---------------------------------------------------------------------------
@@ -643,7 +727,9 @@ cmd_export() {
     [ -z "$input_dir" ] && { echo "ERROR: --input is required" >&2; return 1; }
     [ -z "$output_dir" ] && { echo "ERROR: --outdir is required" >&2; return 1; }
 
-    _conda_run "$ENV_PY" "10_export_csv.sh" run_step_10 "$input_dir" "$output_dir"
+    # The settings, as in `run`: columns for a sample without molecules from an older step 09.
+    _conda_run "$ENV_PY" "10_export_csv.sh" run_step_10 "$input_dir" "$output_dir" \
+        "${YAML_COUNT_PATTERN:-}" "${YAML_INTRONS:-}" "${YAML_RESTORE_CLIPPED_ENDS:-0}"
 }
 
 # ---------------------------------------------------------------------------
@@ -725,6 +811,10 @@ HELP
     fi
 
     if [ "$mode" = "discover" ]; then
+        # Any folder with BAM files will do. That of step 07 is checked.
+        local _mapped="$discover_from"
+        [ ! -d "$discover_from/07_map" ] || _mapped="$discover_from/07_map"
+        _records source 07 "$_mapped"
         # Discovery needs samtools
         _conda_run "$ENV_MAP" "regions.sh" run_regions "$input" "$output_file" "$mode" "$feature_type" "$span" "$name_pattern" "$chr_filter" "$append" "$discover_from" "$min_reads"
     else
@@ -740,6 +830,7 @@ cmd_count() {
     local input_dir="${YAML_INPUT_DIR:-}"
     local output_dir="${YAML_OUTPUT_DIR:-}"
     local regions_file="${YAML_REGIONS:-}"
+    local bam_source=auto
     local housekeeping="${YAML_HOUSEKEEPING:-}"
     local min_frac="${YAML_MIN_FRAC:-0.95}"
     local min_mapq="${YAML_MIN_MAPQ:-0}"
@@ -748,6 +839,7 @@ cmd_count() {
         case "$1" in
             --input)        require_arg "$1" "${2:-}"; input_dir="$2"; shift 2 ;;
             --outdir)       require_arg "$1" "${2:-}"; output_dir="$2"; shift 2 ;;
+            --source)       require_arg "$1" "${2:-}"; bam_source="$2"; shift 2 ;;
             --regions)      require_arg "$1" "${2:-}"; regions_file="$2"; shift 2 ;;
             --housekeeping) require_arg "$1" "${2:-}"; housekeeping="$2"; shift 2 ;;
             --min-frac)     require_arg "$1" "${2:-}"; min_frac="$2"; shift 2 ;;
@@ -764,6 +856,7 @@ Required:
   --regions <file>       Regions TSV (from L3Rseq regions)
 
 Optional:
+  --source <step>        auto, 07_map or 09_correct (default: auto)
   --housekeeping <genes> Comma-separated gene names for normalization
   --min-frac <float>     Minimum overlap fraction (default: 0.95)
   --min-mapq <int>       Minimum mapping quality (default: 0)
@@ -776,14 +869,13 @@ HELP
     [ -z "$input_dir" ] && { echo "ERROR: --input is required" >&2; return 1; }
     [ -z "$output_dir" ] && { echo "ERROR: --outdir is required" >&2; return 1; }
     [ -z "$regions_file" ] && { echo "ERROR: --regions is required" >&2; return 1; }
+    [ -d "$input_dir" ] || { echo "ERROR: --input folder not found: $input_dir" >&2; return 1; }
+    [ -r "$regions_file" ] || { echo "ERROR: --regions file not found: $regions_file" >&2; return 1; }
 
-    # Phase 3: route step 11 through the pysam-backed Python orchestrator.
-    # Byte-identical to the bash version per tests/benchmarks/diff_step11.sh.
-    # Aggregation helpers (_generate_isoform_discovery, _normalize_counts)
-    # still shell out to awk functions in scripts/11_count.sh.
     local _py_args=(
         --input "$input_dir"
         --outdir "$output_dir"
+        --source "$bam_source"
         --regions "$regions_file"
         --min-frac "$min_frac"
         --min-mapq "$min_mapq"
@@ -791,9 +883,8 @@ HELP
     )
     [ -n "$housekeeping" ] && _py_args+=(--housekeeping "$housekeeping")
 
-    conda activate "$ENV_PY"
-    PYTHONPATH="$SCRIPT_DIR/src" python -m l3rseq.count "${_py_args[@]}"
-    conda deactivate
+    _make_output "$output_dir"
+    _python count "${_py_args[@]}"
 }
 
 # ---------------------------------------------------------------------------
@@ -820,6 +911,7 @@ cmd_discover_introns() {
     [ -z "$input_dir" ] && { echo "ERROR: --input is required (path to 07_map output)" >&2; return 1; }
     [ -z "$output_dir" ] && { echo "ERROR: --outdir is required" >&2; return 1; }
 
+    _records source 07 "$input_dir"
     _conda_run "$ENV_PY" "discover_introns.sh" run_discover_introns "$input_dir" "$output_dir" "$min_del_len" "$min_support_pct" "$boundary_tolerance"
 }
 
@@ -827,15 +919,16 @@ cmd_discover_introns() {
 # Subcommand: flag-bins (after the pipeline; needs 04_umi/ and 09_correct/)
 # ---------------------------------------------------------------------------
 cmd_flag_bins() {
-    local input_dir="${YAML_OUTPUT_DIR:-}" output_dir=""
-    local _py_args=()
+    local input_dir="${YAML_OUTPUT_DIR:-}" output_dir="" low_reads="${YAML_FLAG_LOW_READS:-0}"
+    local _py_args=(--low-reads-span "${YAML_LOW_READS_SPAN:-25}")
     while [ $# -gt 0 ]; do
         case "$1" in
             --input)            require_arg "$1" "${2:-}"; input_dir="$2"; shift 2 ;;
             --outdir)           require_arg "$1" "${2:-}"; output_dir="$2"; shift 2 ;;
-            --max-expected|--min-pool-bins|--copy-read-ratio|--read-ratio|--end-tolerance|--low-reads-ratio|--low-reads-window)
+            --max-expected|--min-pool-bins|--copy-read-ratio|--read-ratio|--end-tolerance|--low-reads-ratio|--low-reads-window|--low-reads-span)
                                 require_arg "$1" "${2:-}"; _py_args+=("$1" "$2"); shift 2 ;;
-            --low-reads)        _py_args+=("$1"); shift ;;
+            --low-reads)        low_reads=1; shift ;;
+            --no-low-reads)     low_reads=0; shift ;;
             --help)             cat <<'USAGE'
 Usage: L3Rseq flag-bins --input <run_dir> [--outdir <dir>] [options]
 
@@ -873,13 +966,17 @@ removed: BAM, CSV and counts keep every bin. Tables in <outdir>/12_flags/:
                            times the reads (default 3)
   --end-tolerance <int>    carryover: largest difference of the 3' ends (default 2)
   --low-reads              also mark bins with far fewer reads than is typical
-                           for their length (off by default)
+                           for their length (default: flag_low_reads of the
+                           config file; --no-low-reads: do not)
   --low-reads-ratio <x>    low_reads: fewer than 1/x of the typical reads
                            (default 8)
-  --low-reads-window <int> low_reads: the typical number for a length comes
-                           from at least this many bins, the nearest in
-                           length; a sample with fewer bins is not tested
-                           (default 61)
+  --low-reads-span <int>   low_reads: the typical number for a length comes
+                           from the bins within this many bases of it
+                           (default 25)
+  --low-reads-window <int> low_reads: ... and from at least this many bins:
+                           where the span holds fewer, the nearest further
+                           lengths are added; a sample with fewer bins is
+                           not tested (default 61)
 USAGE
                                 return 0 ;;
             *)                  echo "Unknown option: $1" >&2; return 1 ;;
@@ -888,12 +985,10 @@ USAGE
     [ -z "$input_dir" ] && { echo "ERROR: --input is required (run folder with 04_umi/ and 09_correct/)" >&2; return 1; }
     [ -d "$input_dir" ] || { echo "ERROR: --input folder not found: $input_dir" >&2; return 1; }
     [ -n "$output_dir" ] && _py_args+=(--outdir "$output_dir")
+    [ "$low_reads" = 1 ] && _py_args+=(--low-reads)
 
-    conda activate "$ENV_PY"
-    local rc=0
-    PYTHONPATH="$SCRIPT_DIR/src" python -m l3rseq.flag_bins --input "$input_dir" "${_py_args[@]}" || rc=$?
-    conda deactivate
-    return "$rc"
+    _make_output "${output_dir:-$input_dir}"
+    _python flag_bins --input "$input_dir" "${_py_args[@]}"
 }
 
 # ---------------------------------------------------------------------------
@@ -908,32 +1003,40 @@ cmd_run() {
     local ref_file="${YAML_REF:-}"
     local probe_file="${YAML_UMI_PROBE:-}"
     local rpi_fasta="${YAML_RPI_FASTA:-}"
-    local var_file="" prefix=""
-    local start_at=1 stop_at=10
+    local var_file="" prefix="${YAML_CONCAT_PREFIX:-}"
+    local start_at=1 stop_at=10 explicit_stop=0
+    local skip_correct="${YAML_SKIP_CORRECT:-0}"
+    local trim_threads="${YAML_THREADS_TRIM:-8}" demux_threads="${YAML_THREADS_DEMUX:-8}"
     local prefilter=0
-    local pattern="$DEFAULT_PATTERN"
+    local pattern="$DEFAULT_PATTERN" clip_thresh="$DEFAULT_CLIP_THRESH"
     local threads="$DEFAULT_CONSENSUS_THREADS"
     local method="${YAML_UMI_METHOD:-longread-umi}"
     local umi_flank5="$DEFAULT_UMI_FLANK5"
     local umi_flank3="$DEFAULT_UMI_FLANK3"
     local umi_join_ratio="$DEFAULT_UMI_JOIN_RATIO"
+    local umi_join_length_tol="${DEFAULT_UMI_JOIN_LENGTH_TOL:-20}"
+    local umi_flank_errors="${DEFAULT_UMI_FLANK_ERRORS:-3}"
     local count_pattern="${YAML_COUNT_PATTERN:-}"
     local repair_indel_pairs="${YAML_REPAIR_INDEL_PAIRS:-0}"
+    local exclude_conversions="${YAML_EXCLUDE_CONVERSIONS:-}"
+    local restore_clipped_ends="${YAML_RESTORE_CLIPPED_ENDS:-0}"
     local keep_chimeric="${YAML_KEEP_CHIMERIC:-0}"
     local keep_intermediates=0
     # Library-specific overrides (default to config.yaml values; for adapter/target
     # customization, edit config.yaml or use the individual subcommands directly)
-    local blast_db_path="${YAML_BLAST_DB:-$DEFAULT_BLAST_DB_PATH}"
-    local blast_db2_path="${YAML_BLAST_DB2:-$DEFAULT_BLAST_DB2_PATH}"
+    local blast_db_path="${YAML_BLAST_DB:-}"
+    local blast_db2_path="${YAML_BLAST_DB2:-}"
     local introns="${YAML_INTRONS:-}"
     local target_fwd="$DEFAULT_TARGET_FWD"
     local target_rev="$DEFAULT_TARGET_REV"
     local verbose=0
     local umi_parallel_jobs="${UMI_PARALLEL_JOBS:-1}"
+    local input_given=0
+    local -a _given=("$@")
 
     while [ $# -gt 0 ]; do
         case "$1" in
-            --input)              require_arg "$1" "${2:-}"; input_dir="$2"; shift 2 ;;
+            --input)              require_arg "$1" "${2:-}"; input_dir="$2"; input_given=1; shift 2 ;;
             --outdir)             require_arg "$1" "${2:-}"; output_dir="$2"; shift 2 ;;
             --ref)                require_arg "$1" "${2:-}"; ref_file="$2"; shift 2 ;;
             --probe)              require_arg "$1" "${2:-}"; probe_file="$2"; shift 2 ;;
@@ -942,16 +1045,20 @@ cmd_run() {
             --pattern)            require_arg "$1" "${2:-}"; pattern="$2"; shift 2 ;;
             --count-pattern)      require_arg "$1" "${2:-}"; count_pattern="$2"; shift 2 ;;
             --repair-indel-pairs) repair_indel_pairs=1; shift ;;
+            --exclude-conversions) require_arg "$1" "${2:-}"; exclude_conversions="$2"; shift 2 ;;
+            --restore-clipped-ends) restore_clipped_ends=1; shift ;;
             --keep-chimeric)      keep_chimeric=1; shift ;;
             --prefix)             require_arg "$1" "${2:-}"; prefix="$2"; shift 2 ;;
             --start-at)           require_arg "$1" "${2:-}"; start_at="$2"; shift 2 ;;
-            --stop-at)            require_arg "$1" "${2:-}"; stop_at="$2"; shift 2 ;;
+            --stop-at)            require_arg "$1" "${2:-}"; stop_at="$2"; explicit_stop=1; shift 2 ;;
             --prefilter)          prefilter=1; shift ;;
-            --threads)            require_arg "$1" "${2:-}"; threads="$2"; shift 2 ;;
+            --threads)            require_arg "$1" "${2:-}"; threads="$2"; trim_threads="$2"; demux_threads="$2"; shift 2 ;;
             --method)             require_arg "$1" "${2:-}"; method="$2"; shift 2 ;;
             --umi-flank5)         require_arg "$1" "${2:-}"; umi_flank5="$2"; shift 2 ;;
             --umi-flank3)         require_arg "$1" "${2:-}"; umi_flank3="$2"; shift 2 ;;
             --umi-join-ratio)     require_arg "$1" "${2:-}"; umi_join_ratio="$2"; shift 2 ;;
+            --umi-join-length-tol) require_arg "$1" "${2:-}"; umi_join_length_tol="$2"; shift 2 ;;
+            --umi-flank-errors)   require_arg "$1" "${2:-}"; umi_flank_errors="$2"; shift 2 ;;
             --blast-db)           require_arg "$1" "${2:-}"; blast_db_path="$2"; shift 2 ;;
             --blast-db2)          require_arg "$1" "${2:-}"; blast_db2_path="$2"; shift 2 ;;
             --introns)            require_arg "$1" "${2:-}"; introns="$2"; shift 2 ;;
@@ -967,8 +1074,12 @@ Usage: L3Rseq run --input <dir> --outdir <dir> [options]
 
 Run the full pipeline (or a subset with --start-at / --stop-at).
 
+Use a fresh output folder for other reads, other settings or another version of
+the pipeline. The same command again continues a run that was interrupted.
+
 Required:
-  --input <dir>           Input directory (raw FASTQs or demuxed reads)
+  --input <dir>           Raw reads (one folder per barcode). With --start-at: a
+                          run folder, or the folder of the step before
   --outdir <dir>          Output directory
 
 Reference & annotation:
@@ -988,22 +1099,33 @@ UMI & editing:
   --count-pattern <str>   Secondary count-only pattern, e.g., TC for SLAM-seq
   --repair-indel-pairs    4sU runs: step 09 re-reads insertion + deletion pairs
                           that a conversion next to an editing site makes
+  --restore-clipped-ends  Try to recover ends clipped at conversions in step 09
+  --exclude-conversions <file>
+                          Exclude known sites from conversion evidence and SC
+                          (one contig<TAB>1251TC per line, 1-based)
   --keep-chimeric         Step 09 keeps reads whose 3' clip is found in the cDNA
                           database, marked TL=2 (translocation = 2 in the CSV),
                           instead of setting them aside
   --umi-flank5 <seq>      5' UMI flanking sequence (longread-umi method)
   --umi-flank3 <seq>      3' UMI flanking sequence (longread-umi method)
   --umi-join-ratio <n>    Step 04 (longread-umi method): a UMI that is one
-                          substitution from a UMI with at least n times its
-                          reads gets no bin of its own; its reads go to that
-                          UMI's bin (default: 5; 0 = no join, as until v1.2.9)
+                          substitution or one inserted base from a UMI with at
+                          least n times its reads gets no bin of its own; its
+                          reads go to that UMI's bin (default: 5; 0 = no join,
+                          as until v1.2.9)
+  --umi-join-length-tol <n>  ... unless its reads differ in length from those
+                          of that UMI by more than n bases (default: 20;
+                          0 = joined whatever the lengths)
+  --umi-flank-errors <n>  Errors allowed in the 3' UMI flank (default: 3)
   --target-fwd <seq>      Forward target sequence for extraction (step 06)
   --target-rev <seq>      Reverse target sequence for extraction (step 06)
   --no-target-fwd         Skip forward primer in extraction; trim reverse only
 
 Pipeline control:
   --start-at <n>          Start at step n (default: 1)
-  --stop-at <n>           Stop after step n (default: 10)
+  --stop-at <n>           Stop after step n, skipping optional counts and flags
+                          Without this option, regions and flag_bins in the
+                          configuration enable steps 11 and 12 respectively.
   --threads <n>           Threads for steps 04 and 05 (default: all CPUs)
   --prefilter             Run optional filter step between demux and UMI
   --keep-intermediates    Keep the intermediate files of steps 02-04 (default:
@@ -1038,7 +1160,35 @@ RUNHELP
     case "$start_at$stop_at" in
         ''|*[!0-9]*) echo "ERROR: --start-at and --stop-at must be step numbers (got: '$start_at', '$stop_at')" >&2; return 1 ;;
     esac
+    # 08 and 09 are step numbers here, not (invalid) octal numbers.
+    start_at=$((10#$start_at)); stop_at=$((10#$stop_at))
     [ "$start_at" -gt "$stop_at" ] && { echo "ERROR: --start-at ($start_at) is after --stop-at ($stop_at)" >&2; return 1; }
+
+    if [ "$start_at" -lt 1 ] || [ "$stop_at" -gt 10 ]; then
+        echo "ERROR: --start-at and --stop-at must be between 1 and 10." >&2
+        return 1
+    fi
+
+    if [ "$skip_correct" = 1 ]; then
+        if [ -z "${YAML_REGIONS:-}" ] || [ "$start_at" -gt 7 ]; then
+            echo "ERROR: skip_correct requires regions and a start step at or before 7" >&2
+            return 1
+        fi
+        if [ "$explicit_stop" = 1 ] && [ "$stop_at" -gt 7 ]; then
+            echo "ERROR: skip_correct excludes steps 8 through 10" >&2
+            return 1
+        fi
+        [ "$stop_at" -le 7 ] || stop_at=7
+        if [[ -d "$output_dir/09_correct" || -d "$output_dir/10_csv" || -d "$output_dir/12_flags" ]]; then
+            echo "ERROR: $output_dir has results of steps 9 to 12, which skip_correct would leave there" >&2
+            echo "       beside counts of the mapped reads. Use a fresh output folder." >&2
+            return 1
+        fi
+    fi
+    if [ "$explicit_stop" = 0 ] && [ -n "${YAML_REGIONS:-}" ] && [ ! -f "$YAML_REGIONS" ]; then
+        echo "ERROR: regions file not found: $YAML_REGIONS" >&2
+        return 1
+    fi
 
     # Check the files each requested step needs before any step runs, so that
     # a missing --rpi-fasta, --probe or --ref stops the run at once and not
@@ -1048,7 +1198,7 @@ RUNHELP
         [ -z "$rpi_fasta" ] && { echo "ERROR: --rpi-fasta is required for step 3" >&2; return 1; }
         [ ! -f "$rpi_fasta" ] && { echo "ERROR: --rpi-fasta file not found: $rpi_fasta" >&2; return 1; }
     fi
-    if [ "$prefilter" -eq 1 ] && [ "$start_at" -le 3 ] && [ "$stop_at" -ge 4 ] && [ -z "$ref_file" ]; then
+    if [ "$prefilter" -eq 1 ] && [ "$start_at" -le 4 ] && [ "$stop_at" -ge 4 ] && [ -z "$ref_file" ]; then
         echo "ERROR: --ref is required for --prefilter" >&2; return 1
     fi
     if _run_has_step 4 && [ "$method" = "umic-seq" ]; then
@@ -1058,6 +1208,10 @@ RUNHELP
     if _run_has_step 4 && [ "$method" = "longread-umi" ] && [ -z "$umi_join_ratio" ]; then
         echo "ERROR: umi_join_ratio has no value (config file); give a number, 0 = no join" >&2; return 1
     fi
+    if _run_has_step 4 && [ "$method" = "longread-umi" ]; then
+        (source "$SCRIPT_DIR/scripts/04_umi.sh"
+         _step04_check_options "$umi_join_ratio" "$umi_join_length_tol" "$umi_flank_errors")
+    fi
     local _need_ref
     for _need_ref in 7 8 9; do
         _run_has_step "$_need_ref" || continue
@@ -1066,57 +1220,68 @@ RUNHELP
         break
     done
 
+    if _run_has_step 7; then
+        (source "$SCRIPT_DIR/scripts/07_map.sh"; _check_map_options "$DEFAULT_MAP_PRESET" "${DEFAULT_MAP_SECOND_PASS:-}")
+    fi
+
+    if _run_has_step 4; then
+        _check_method "$method"
+    elif [ "$prefilter" -eq 1 ]; then
+        echo "ERROR: --prefilter belongs to step 4, which this command does not run" >&2; return 1
+    fi
+    if [[ "$(realpath -m -- "$output_dir")" == *[[:space:]]* ]] && { _run_has_step 4 || _run_has_step 8; }; then
+        echo "ERROR: The output folder must not have a space in its path: '$output_dir'" >&2; return 1
+    fi
+    _make_output "$output_dir"
+
+    # What the first step reads: the raw reads, or the folder of the step before --start-at.
+    # (All checks of its content are in src/l3rseq/records.py.)
+    local first="$input_dir" stage=raw _name
+    if [ "$start_at" -gt 1 ]; then
+        local -a _stages=("" "" 01_concat 02_trim 03_demux 04_umi 05_consensus 06_extract 07_map 07_map 09_correct)
+        stage=${_stages[start_at]}
+        if [ "$input_given" = 0 ] && [ -d "$output_dir/$stage" ]; then
+            first="$output_dir/$stage"  # (input_dir of a config file is the folder of the raw reads)
+            echo "NOTE: step $start_at starts from $first. To start from another folder, give it as --input."
+        elif [ -d "$input_dir/$stage" ]; then
+            first="$input_dir/$stage"
+        else
+            # A run folder without this step? (A barcode may be called 01_WT.)
+            local _run _at=$((start_at - 1))
+            for _name in "${_stages[@]:2}" 08_variants; do
+                _run="$input_dir"
+                [ "$input_given" = 1 ] || [ ! -d "$output_dir/$_name" ] || _run="$output_dir"
+                [ -d "$_run/$_name" ] || continue
+                while [ "$_at" -gt 1 ] && [ ! -d "$_run/${_stages[_at]}" ]; do _at=$((_at - 1)); done
+                echo "ERROR: $_run is a run folder without $stage. Start at step $_at." >&2
+                return 1
+            done
+        fi
+        # Settings for the steps before must be those that the results were made with.
+        local -a _sources=("${stage%%_*}=$first")
+        if [ "$start_at" -eq 9 ]; then
+            _find_variants "$first"
+            [ -n "$var_file" ] || _sources+=("08=$VARIANTS_DIR")
+        fi
+        _records said "${_sources[@]}" -- ${YAML_SETTINGS[@]+"${YAML_SETTINGS[@]}"} -- "${_given[@]}" || return 1
+    fi
+    # An RPI file of one barcode that is missing: not only when its turn comes in step 03.
+    if _run_has_step 3; then
+        _records panels "$rpi_fasta" "${stage%%_*}" "$first" "$([ "$start_at" -gt 1 ] || echo "$prefix")" > /dev/null || return 1
+    fi
+
+    # For the checks before each step: which steps this command makes, and that the folders of
+    # the steps before --start-at are linked into the output folder.
+    export L3RSEQ_STEPS L3RSEQ_LINK=1
+    L3RSEQ_STEPS=$(seq -f %02g -s ' ' "$start_at" "$stop_at")
+    [ "$prefilter" -eq 0 ] || L3RSEQ_STEPS+=" filter"
+    if [ "$explicit_stop" = 0 ]; then
+        [ -z "${YAML_REGIONS:-}" ] || L3RSEQ_STEPS+=" 11"
+        [ "$skip_correct" = 1 ] || [ "${YAML_FLAG_BINS:-0}" != 1 ] || L3RSEQ_STEPS+=" 12"
+    fi
+
     # Export verbose flag for child scripts (consensus_racon, umi_binning_single)
     export L3RSEQ_VERBOSE="$verbose"
-
-    mkdir -p "$output_dir"
-
-    # When --start-at > 1, link --input so downstream steps find their data.
-    # Two modes: (a) --input contains step output subdirs (e.g., 07_map/, 08_variants/)
-    #   → symlink each one; (b) --input IS the data → symlink as the expected dir name.
-    if [ "$start_at" -gt 1 ] && [ -n "$input_dir" ]; then
-        local _abs_input
-        _abs_input="$(cd "$input_dir" && pwd)"
-
-        # Check for numbered step subdirectories inside --input
-        local _linked=0
-        for _d in "$_abs_input"/[0-9][0-9]_*/; do
-            [ -d "$_d" ] || continue
-            local _dname
-            _dname="$(basename "$_d")"
-            _linked=1
-            # Link only the steps BEFORE --start-at: those are this run's
-            # input. Up to v1.2.1 every step folder was linked, so the steps
-            # this run performs wrote their results through the links, into
-            # the earlier run's folders, and overwrote them.
-            [ "$((10#${_dname%%_*}))" -lt "$start_at" ] || continue
-            if [ ! -e "$output_dir/$_dname" ]; then
-                ln -sf "$_abs_input/$_dname" "$output_dir/$_dname"
-            fi
-        done
-
-        # No step subdirs found → symlink --input as the expected previous-step output
-        if [ "$_linked" -eq 0 ]; then
-            local _target
-            case "$start_at" in
-                2)    _target="01_concat" ;;
-                3)    _target="02_trim" ;;
-                4)    _target="03_demux" ;;
-                5)    _target="04_umi" ;;
-                6)    _target="05_consensus" ;;
-                7)    _target="06_extract" ;;
-                8)    _target="07_map" ;;
-                9)    _target="07_map"
-                      echo "NOTE: --start-at 9 requires 08_variants/ in --input or --outdir"
-                      echo "  for variant auto-detection. Use --var to specify manually."
-                      ;;
-                10)   _target="09_correct" ;;
-            esac
-            if [ -n "${_target:-}" ] && [ ! -e "$output_dir/$_target" ]; then
-                ln -sf "$_abs_input" "$output_dir/$_target"
-            fi
-        fi
-    fi
 
     # Automatic log file: tee all output to a timestamped file
     local _logfile="$output_dir/l3rseq_$(date +%Y%m%d_%H%M%S).log"
@@ -1144,157 +1309,116 @@ RUNHELP
     echo "L3Rseq pipeline: steps $start_at to $stop_at"
     echo "========================================"
 
+    # The folder that a step reads. Usage: _from <step> <folder of the step before>
+    _from() { if [ "$1" -eq "$start_at" ]; then echo "$first"; else echo "$output_dir/$2"; fi; }
+
     # Step 1: Concatenate
-    if [ "$start_at" -le 1 ] && [ "$stop_at" -ge 1 ]; then
+    if _run_has_step 1; then
         source "$SCRIPT_DIR/scripts/01_concat.sh"
         run_step_01 "$input_dir" "$output_dir" "$prefix"
     fi
 
-    # Step 2: Trim (input: 01_concat/)
-    if [ "$start_at" -le 2 ] && [ "$stop_at" -ge 2 ]; then
-        _conda_run "$ENV_CUTADAPT" "02_trim.sh" run_step_02 "$output_dir/01_concat" "$output_dir" \
+    # Step 2: Trim
+    if _run_has_step 2; then
+        THREADS="$trim_threads" _conda_run "$ENV_CUTADAPT" "02_trim.sh" run_step_02 "$(_from 2 01_concat)" "$output_dir" \
             "$DEFAULT_ADAPTER_FWD" "$DEFAULT_ADAPTER_REV" "$DEFAULT_ADAPTER_TRIM3" "$DEFAULT_ERROR_RATE"
         # Cleanup: trim1/trim2 are intermediate; only trim3 used by step 03
-        if [ "$keep_intermediates" -eq 0 ]; then
-            for _bc_dir in "$output_dir"/02_trim/*/; do
-                [ -d "$_bc_dir" ] || continue
-                rm -f "$_bc_dir"/*_trim1.fastq.gz "$_bc_dir"/*_trim2.fastq.gz
-            done
-        fi
+        [ "$keep_intermediates" -eq 1 ] || rm -f "$output_dir"/02_trim/*/*_trim[12].fastq.gz
     fi
 
-    # Step 3: Demux (input: 02_trim/)
-    if [ "$start_at" -le 3 ] && [ "$stop_at" -ge 3 ]; then
-        [ -z "$rpi_fasta" ] && { echo "ERROR: --rpi-fasta is required for step 3" >&2; return 1; }
-        [ -n "$rpi_fasta" ] && [ ! -f "$rpi_fasta" ] && { echo "ERROR: --rpi-fasta file not found: $rpi_fasta" >&2; return 1; }
-        _conda_run "$ENV_CUTADAPT" "03_demultiplex.sh" run_step_03 "$output_dir/02_trim" "$output_dir" "$rpi_fasta" \
+    # Step 3: Demux
+    if _run_has_step 3; then
+        THREADS="$demux_threads" _conda_run "$ENV_CUTADAPT" "03_demultiplex.sh" run_step_03 "$(_from 3 02_trim)" "$output_dir" "$rpi_fasta" \
             "$DEFAULT_DEMUX_ERROR_RATE" "$DEFAULT_DEMUX_MIN_OVERLAP" "${DEFAULT_DEMUX_DROP_AMBIGUOUS:-0}"
         # Cleanup: unclassified (and ambiguous) reads not used downstream
         if [ "$keep_intermediates" -eq 0 ]; then
-            find "$output_dir/03_demux" \( -name '*_unclassified.fastq' -o -name '*_unclassified_ambiguous.fastq' \) \
-                -delete 2>/dev/null || true
-        fi
-    fi
-
-    # Optional: filter (input: 03_demux/)
-    if [ "$prefilter" -eq 1 ] && [ "$start_at" -le 3 ] && [ "$stop_at" -ge 4 ]; then
-        [ -z "$ref_file" ] && { echo "ERROR: --ref is required for --prefilter" >&2; return 1; }
-        _conda_run "$ENV_MAP" "filter.sh" run_step_filter "$output_dir/03_demux" "$output_dir" "$ref_file" "$DEFAULT_MAP_PRESET"
-    fi
-
-    # Step 4: UMI (input: filter/ or 03_demux/)
-    if [ "$start_at" -le 4 ] && [ "$stop_at" -ge 4 ]; then
-        if [ "$method" = "umic-seq" ] && [ -z "$probe_file" ]; then
-            echo "ERROR: --probe is required for step 4 with --method umic-seq" >&2; return 1
-        fi
-        local umi_input="$output_dir/03_demux"
-        if [ "$prefilter" -eq 1 ] && [ -d "$output_dir/filter" ]; then
-            umi_input="$output_dir/filter"
-        fi
-        local run_size_thresh="$DEFAULT_SIZE_THRESH"
-        # THREADS: step 04 divides it among the --umi-parallel-jobs workers.
-        # (It was never set, so step 04 used every CPU whatever --threads said.)
-        if [ "$method" = "longread-umi" ]; then
-            THREADS="$threads" UMI_PARALLEL_JOBS="$umi_parallel_jobs" \
-                _conda_run "$ENV_LONGREAD_UMI" "04_umi.sh" run_step_04 "$umi_input" "$output_dir" "$probe_file" \
-                "$DEFAULT_UMI_LEN" "$DEFAULT_UMI_LOC" "$DEFAULT_MIN_PROBE_SCORE" \
-                "$DEFAULT_ALN_THRESH" "$run_size_thresh" "$DEFAULT_CLUSTER_STEPS" \
-                "$DEFAULT_SAMPLE_SIZE" "$method" "$umi_flank5" "$umi_flank3" "$umi_join_ratio"
-        else
-            THREADS="$threads" UMI_PARALLEL_JOBS="$umi_parallel_jobs" \
-                _conda_run "$ENV_UMIC" "04_umi.sh" run_step_04 "$umi_input" "$output_dir" "$probe_file" \
-                "$DEFAULT_UMI_LEN" "$DEFAULT_UMI_LOC" "$DEFAULT_MIN_PROBE_SCORE" \
-                "$DEFAULT_ALN_THRESH" "$run_size_thresh" "$DEFAULT_CLUSTER_STEPS" \
-                "$DEFAULT_SAMPLE_SIZE" "$method" "$umi_flank5" "$umi_flank3"
-        fi
-    fi
-
-    # Step 5: Consensus (input: 04_umi/)
-    if [ "$start_at" -le 5 ] && [ "$stop_at" -ge 5 ]; then
-        _conda_run "$ENV_LONGREAD_UMI" "05_consensus.sh" run_step_05 "$output_dir/04_umi" "$output_dir" "$threads" \
-            "$DEFAULT_CONSENSUS_ROUNDS" "$DEFAULT_CONSENSUS_PRESET" "$keep_intermediates" \
-            "${DEFAULT_CONSENSUS_RACON_ARGS:-}"
-        # Cleanup step 04: bin FASTQs and UMI refs no longer needed after consensus.
-        # Not when 04_umi is a link to another run's folder (--start-at 5): that
-        # data is not this run's to delete. And only for samples whose consensus
-        # is complete (.done), so a failed sample keeps its bins for a re-run.
-        if [ "$keep_intermediates" -eq 0 ] && [ ! -L "$output_dir/04_umi" ]; then
-            for _rpi_dir in "$output_dir"/04_umi/*/*; do
-                [ -d "$_rpi_dir" ] || continue
-                [ -f "$output_dir/05_consensus/$(basename "$(dirname "$_rpi_dir")")/$(basename "$_rpi_dir")/.done" ] || continue
-                rm -rf "$_rpi_dir/umi_ref" "$_rpi_dir/trim"
-                rm -rf "$_rpi_dir/read_binning/bins" "$_rpi_dir/UMIclusterfull"
+            # by their full names: an RPI may be called "my_unclassified"
+            for _name in "$output_dir"/03_demux/*/; do
+                _name="${_name%/}/$(basename "$_name")"
+                rm -f "${_name}_unclassified.fastq" "${_name}_unclassified_ambiguous.fastq"
             done
         fi
     fi
 
-    # Step 6: Extract (input: 05_consensus/)
-    if [ "$start_at" -le 6 ] && [ "$stop_at" -ge 6 ]; then
-        _conda_run "$ENV_CUTADAPT" "06_extract.sh" run_step_06 "$output_dir/05_consensus" "$output_dir" \
+    # Step 4: UMI, after the optional filter
+    if _run_has_step 4; then
+        local umi_input env="$ENV_LONGREAD_UMI"
+        umi_input=$(_from 4 03_demux)
+        if [ "$prefilter" -eq 1 ]; then
+            _conda_run "$ENV_MAP" "filter.sh" run_step_filter "$umi_input" "$output_dir" "$ref_file" "$DEFAULT_MAP_PRESET"
+            umi_input="$output_dir/filter"
+        fi
+        [ "$method" = "longread-umi" ] || env="$ENV_UMIC"
+        # THREADS: step 04 divides it among the --umi-parallel-jobs workers.
+        # (It was never set, so step 04 used every CPU whatever --threads said.)
+        THREADS="$threads" UMI_PARALLEL_JOBS="$umi_parallel_jobs" \
+            _conda_run "$env" "04_umi.sh" run_step_04 "$umi_input" "$output_dir" "$probe_file" \
+            "$DEFAULT_UMI_LEN" "$DEFAULT_UMI_LOC" "$DEFAULT_MIN_PROBE_SCORE" \
+            "$DEFAULT_ALN_THRESH" "$DEFAULT_SIZE_THRESH" "$DEFAULT_CLUSTER_STEPS" \
+            "$DEFAULT_SAMPLE_SIZE" "$method" "$umi_flank5" "$umi_flank3" "$umi_join_ratio" \
+            "$umi_join_length_tol" "$umi_flank_errors"
+    fi
+
+    # Step 5: Consensus
+    if _run_has_step 5; then
+        _conda_run "$ENV_LONGREAD_UMI" "05_consensus.sh" run_step_05 "$(_from 5 04_umi)" "$output_dir" "$threads" \
+            "$DEFAULT_CONSENSUS_ROUNDS" "$DEFAULT_CONSENSUS_PRESET" "$keep_intermediates" \
+            "${DEFAULT_CONSENSUS_RACON_ARGS:-}" "${DEFAULT_CONSENSUS_WINDOW:-auto}" "${DEFAULT_CONSENSUS_RUN_VOTE:-1}"
+    fi
+
+    # Step 6: Extract
+    if _run_has_step 6; then
+        _conda_run "$ENV_CUTADAPT" "06_extract.sh" run_step_06 "$(_from 6 05_consensus)" "$output_dir" \
             "$target_fwd" "$target_rev" "$DEFAULT_ERROR_RATE" "$DEFAULT_TARGET_MIN_OVERLAP"
     fi
 
     # Steps 07-09 all read --ref and its .fai. If the reference cannot be
     # indexed or fixed in place (read-only input folder), all three use the
     # same staged copy (prepare_reference in scripts/07_map.sh).
-    if [ -n "$ref_file" ] && [ "$start_at" -le 9 ] && [ "$stop_at" -ge 7 ]; then
+    if [ "$start_at" -le 9 ] && [ "$stop_at" -ge 7 ]; then
         _resolve_ref "$ref_file" "$output_dir"
         ref_file="$REF_RESOLVED"
     fi
 
-    # Step 7: Map (input: 06_extract/)
-    if [ "$start_at" -le 7 ] && [ "$stop_at" -ge 7 ]; then
-        [ -z "$ref_file" ] && { echo "ERROR: --ref is required for step 7" >&2; return 1; }
-        [ ! -f "$ref_file" ] && { echo "ERROR: --ref file not found: $ref_file" >&2; return 1; }
-        _conda_run "$ENV_MAP" "07_map.sh" run_step_07 "$output_dir/06_extract" "$output_dir" "$ref_file" "$DEFAULT_MAP_PRESET"
-        # No clean-up here: all step-07 files are kept, also the unsorted
-        # *_aligned.sam and *_aligned.bam. (A clean-up of these two existed
-        # until the files got the RPI prefix in 53b478e, 2026-04-02; it
-        # matched nothing after that and was removed in favour of keeping
-        # what runs since then contain.)
+    # Step 7: Map. (All its files are kept, also the unsorted *_aligned.sam and *_aligned.bam.)
+    if _run_has_step 7; then
+        _conda_run "$ENV_MAP" "07_map.sh" run_step_07 "$(_from 7 06_extract)" "$output_dir" "$ref_file" "$DEFAULT_MAP_PRESET" "${DEFAULT_MAP_SECOND_PASS:-}"
     fi
 
-    # Step 8: Variants (input: 07_map/)
-    if [ "$start_at" -le 8 ] && [ "$stop_at" -ge 8 ]; then
-        [ -z "$ref_file" ] && { echo "ERROR: --ref is required for step 8" >&2; return 1; }
-        [ ! -f "$ref_file" ] && { echo "ERROR: --ref file not found: $ref_file" >&2; return 1; }
-        _conda_run "$ENV_LOFREQ" "08_variants.sh" run_step_08 "$output_dir/07_map" "$output_dir" "$ref_file" "$DEFAULT_MIN_AF" "$pattern" \
-            "${DEFAULT_LOFREQ_ARGS:-}"
+    # Step 8: Variants
+    if _run_has_step 8; then
+        _conda_run "$ENV_LOFREQ" "08_variants.sh" run_step_08 "$(_from 8 07_map)" "$output_dir" "$ref_file" "$DEFAULT_MIN_AF" "$pattern" \
+            "${DEFAULT_LOFREQ_ARGS:-}" "${DEFAULT_LOFREQ_STRAND_FILTER:-0}"
     fi
 
-    # Step 9: Correct (input: 07_map/)
-    if [ "$start_at" -le 9 ] && [ "$stop_at" -ge 9 ]; then
-        [ -z "$ref_file" ] && { echo "ERROR: --ref is required for step 9" >&2; return 1; }
-        [ ! -f "$ref_file" ] && { echo "ERROR: --ref file not found: $ref_file" >&2; return 1; }
-        # Auto-detect variant files from step 08 if --var not specified
-        local run_var_file="$var_file"
-        # Route through the Python orchestrator (same as cmd_correct).
-        local _py_args=(
-            --input "$output_dir/07_map"
-            --outdir "$output_dir"
-            --ref "$ref_file"
-            --pattern "$pattern"
-            --clip-thresh "$DEFAULT_CLIP_THRESH"
-            --variants-dir "$output_dir/08_variants"
-            --threads "$threads"
-        )
-        [ -n "$run_var_file" ] && _py_args+=(--var "$run_var_file")
-        [ -n "$count_pattern" ] && _py_args+=(--count-pattern "$count_pattern")
-        [ "$repair_indel_pairs" = 1 ] && _py_args+=(--repair-indel-pairs)
-        [ "$keep_chimeric" = 1 ] && _py_args+=(--keep-chimeric)
-        [ -n "$blast_db_path" ] && _py_args+=(--blast-db "$blast_db_path")
-        [ -n "$blast_db2_path" ] && _py_args+=(--blast-db2 "$blast_db2_path")
-        [ -n "$introns" ] && _py_args+=(--introns "$introns")
-        conda activate "$ENV_PY"
-        PYTHONPATH="$SCRIPT_DIR/src" python -m l3rseq.tail_correct "${_py_args[@]}"
-        conda deactivate
+    # Step 9: Correct
+    if _run_has_step 9; then
+        [ "$start_at" -eq 9 ] || _find_variants "$output_dir/07_map"
+        _correct "$(_from 9 07_map)"
     fi
 
-    # Step 10: Export (input: 09_correct/)
-    if [ "$start_at" -le 10 ] && [ "$stop_at" -ge 10 ]; then
-        _conda_run "$ENV_PY" "10_export_csv.sh" run_step_10 "$output_dir/09_correct" "$output_dir"
+    # Step 10: Export
+    if _run_has_step 10; then
+        _conda_run "$ENV_PY" "10_export_csv.sh" run_step_10 "$(_from 10 09_correct)" "$output_dir" \
+            "$count_pattern" "$introns" "$restore_clipped_ends"
     fi
 
+    # An explicit --stop-at ends before optional run-wide analyses.
+    if [ "$explicit_stop" = 0 ]; then
+        if [ -n "${YAML_REGIONS:-}" ]; then
+            local source_step=09_correct
+            if [ "$skip_correct" = 1 ]; then source_step=07_map; fi
+            cmd_count --input "$output_dir" --outdir "$output_dir" --source "$source_step"
+        fi
+        if [ "$skip_correct" = 0 ] && [ "${YAML_FLAG_BINS:-0}" = 1 ]; then
+            cmd_flag_bins --input "$output_dir"
+        fi
+    fi
+    # The bins of step 04, which only step 05 reads. Not before the end: a run that stops on the
+    # way goes on where it was. Never those of another run (04_umi is a link after a late start).
+    if _run_has_step 4 && _run_has_step 5 && [ "$keep_intermediates" -eq 0 ] && [ ! -L "$output_dir/04_umi" ]; then
+        rm -rf "$output_dir"/04_umi/*/*/{trim,UMIclusterfull,read_binning/bins}
+    fi
     echo "========================================"
     echo "L3Rseq pipeline complete."
     echo "========================================"

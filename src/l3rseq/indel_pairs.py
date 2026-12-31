@@ -65,7 +65,8 @@ RUN_SITE_MIN_SHARE = 0.5
 
 
 def sites_of_the_run(
-    sample_lists: Iterable[frozenset[str]], min_share: float = RUN_SITE_MIN_SHARE
+    sample_lists: Iterable[frozenset[str]], min_share: float = RUN_SITE_MIN_SHARE,
+    *, include_empty: bool = False,
 ) -> frozenset[str]:
     """Editing sites that at least ``min_share`` of the samples list.
 
@@ -75,11 +76,11 @@ def sites_of_the_run(
     sites shared by the samples of the run fill that gap; a site that only
     one or two samples list (noise at the frequency threshold) is not shared.
 
-    Samples without any listed site are not counted. With fewer than two
-    samples that have a list there is nothing to share and the result is
-    empty.
+    Repair historically uses only nonempty lists. The optional end walk
+    passes include_empty=True to count every sample with a mapped SAM.
+    Sharing requires at least two eligible samples.
     """
-    lists = [sites for sites in sample_lists if sites]
+    lists = [sites for sites in sample_lists if sites or include_empty]
     if len(lists) < 2:
         return frozenset()
     count: Counter[str] = Counter()

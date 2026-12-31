@@ -64,9 +64,11 @@ demux_min_overlap: 20
 # ---------------------------------------------------------------------------
 umi_len:             15
 umi_flank5:          CTGAC
-umi_flank3:          TGGAATTCTCGGGTGCCAAGGC
+umi_flank3:          TGGAATTCTCGGGTGCCAAGGA
+umi_flank_errors:    3
 umi_size_thresh:     3
 umi_join_ratio:      5
+umi_join_length_tol: 20
 umi_cluster_steps:   "15 29 1"
 umi_sample_size:     50
 umi_loc:             down
@@ -80,6 +82,8 @@ umi_probe:           ""
 consensus_rounds: 4
 consensus_preset: "lr:hq -f 50"
 consensus_racon_args: ""
+consensus_window: auto
+consensus_run_vote: true
 
 # ---------------------------------------------------------------------------
 # Step 06 — target sequence extraction
@@ -92,12 +96,14 @@ target_min_overlap: 52
 # Step 07 — mapping
 # ---------------------------------------------------------------------------
 map_preset: "lr:hq"
+map_second_pass: "-k11 -w5 -n2 -m20 -s40"
 
 # ---------------------------------------------------------------------------
 # Step 08 — variant calling
 # ---------------------------------------------------------------------------
 min_af: 0.01
 lofreq_args: ""
+lofreq_strand_filter: false
 
 # ---------------------------------------------------------------------------
 # Step 09 — tail correction

@@ -32,6 +32,7 @@ RPI_FASTA="resources/rpi_barcodes/RPI_Barcode_20nt.fasta"
 
 # Which RPI samples do you want to analyze? List the numbers separated by
 # spaces. Set to "" (empty) to process all RPIs found after demultiplexing.
+# For another choice, change OUTDIR as well.
 RPIS="3 4"
 
 # RNA editing pattern to detect. "CT" means C-to-U editing (the default for
@@ -92,21 +93,23 @@ echo "========================================"
 # Step 01 expects a parent directory containing barcode subdirectories.
 # This creates a temporary link so the pipeline finds your data correctly.
 mkdir -p "${OUTDIR}_input"
-ln -sf "$(cd "$(dirname "$INPUT_DIR")" && pwd)/$(basename "$INPUT_DIR")" \
-       "${OUTDIR}_input/$BARCODE"
+ln -sfn "$(cd "$(dirname "$INPUT_DIR")" && pwd)/$(basename "$INPUT_DIR")" \
+        "${OUTDIR}_input/$BARCODE"
 
-L3Rseq run --input "${OUTDIR}_input" --outdir "$OUTDIR" "${ARGS[@]}" --stop-at 3
+# These steps get a folder of their own, so that its files stay as they were made.
+L3Rseq run --input "${OUTDIR}_input" --outdir "${OUTDIR}_reads" "${ARGS[@]}" --stop-at 3
+READS="${OUTDIR}_reads"
 
 # --- Keep only the RPIs you want (skip this if RPIS is empty) ---------------
 
 if [ -n "$RPIS" ]; then
   echo "Filtering to RPIs: $RPIS"
-  mv "$OUTDIR/03_demux" "$OUTDIR/03_demux_all"
-  mkdir -p "$OUTDIR/03_demux/$BARCODE"
+  READS="${OUTDIR}_selected"
+  mkdir -p "$READS/$BARCODE"
   for rpi in $RPIS; do
-    src="$(pwd)/$OUTDIR/03_demux_all/$BARCODE/${BARCODE}_RPI_${rpi}.fastq"
+    src="$(cd "${OUTDIR}_reads" && pwd)/03_demux/$BARCODE/${BARCODE}_RPI_${rpi}.fastq"
     if [ -f "$src" ]; then
-      ln -sf "$src" "$OUTDIR/03_demux/$BARCODE/"
+      ln -sf "$src" "$READS/$BARCODE/"
     else
       echo "  WARNING: RPI $rpi not found in demultiplexed output" >&2
     fi
@@ -115,7 +118,7 @@ fi
 
 # --- Steps 4-10: UMI grouping, consensus, mapping, correction, export ------
 
-L3Rseq run --input "$OUTDIR" --outdir "$OUTDIR" "${ARGS[@]}" --start-at 4
+L3Rseq run --input "$READS" --outdir "$OUTDIR" "${ARGS[@]}" --start-at 4
 
 # --- Done! ------------------------------------------------------------------
 

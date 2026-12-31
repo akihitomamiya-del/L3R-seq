@@ -37,6 +37,7 @@ class VariantResult:
             matches one of the comma-separated primary patterns.
         sc: Secondary count — number of variant entries matching the
             optional ``count_pattern`` (e.g., ``"TC"`` for SLAM-seq).
+            Excludes known natural variants in ``exclude_conversions``.
             Always 0 if ``count_pattern`` is empty.
         nc: Noise count — variant entries that match neither EC nor SC.
             May be negative in the pathological case where EC and SC
@@ -57,6 +58,8 @@ def call_variants(
     aln_start: int,
     pattern: str,
     count_pattern: str = "",
+    *,
+    exclude_conversions: frozenset[str] = frozenset(),
 ) -> VariantResult:
     """Walk a read's CIGAR and call mismatch variants against the reference.
 
@@ -90,6 +93,9 @@ def call_variants(
             patterns; the pipeline never passes such patterns in practice).
         count_pattern: Optional secondary count-only pattern for things like
             SLAM-seq (``"TC"``). Empty string disables SC counting (sc = 0).
+        exclude_conversions: Exact sites on this reference (e.g. ``"25TC"``)
+            to omit from SC. Exclusions retain their VR entries and do not
+            turn into noise.
 
     Returns:
         :class:`VariantResult` with ``variants_str``, ``ec``, ``sc``, ``nc``.
@@ -130,14 +136,35 @@ def call_variants(
         num = ""
 
         if c in _CIGAR_BOTH:
-            for _ in range(length):
-                rb = ref_seq[ref_pos : ref_pos + 1]
-                qb = read_seq[read_pos : read_pos + 1].upper()
-                # Skip if either base is missing (out-of-bounds slicing yields "")
-                if rb and qb and rb != qb:
-                    variant_parts.append(f"{ref_pos + 1}{rb}{qb};")
-                ref_pos += 1
-                read_pos += 1
+            if ref_pos < 0 or not read_seq.isascii():
+                # Unusual input, base by base as until v1.2.10: a start
+                # before the reference (negative indices count from the
+                # end), or characters whose upper-case form has another
+                # length.
+                for _ in range(length):
+                    rb = ref_seq[ref_pos : ref_pos + 1]
+                    qb = read_seq[read_pos : read_pos + 1].upper()
+                    # Skip if either base is missing (out-of-bounds slicing yields "")
+                    if rb and qb and rb != qb:
+                        variant_parts.append(f"{ref_pos + 1}{rb}{qb};")
+                    ref_pos += 1
+                    read_pos += 1
+                continue
+            # The whole aligned block at once; bases are compared one by one
+            # only when the block differs (most blocks of a consensus read
+            # are equal to the reference). A block that runs past the end of
+            # the read or the reference is cut there by the slices, and zip
+            # stops at the shorter one: a missing base gives no variant.
+            ref_block = ref_seq[ref_pos : ref_pos + length]
+            read_block = read_seq[read_pos : read_pos + length].upper()
+            if ref_block != read_block:
+                for pos, (rb, qb) in enumerate(
+                    zip(ref_block, read_block, strict=False), ref_pos + 1
+                ):
+                    if rb != qb:
+                        variant_parts.append(f"{pos}{rb}{qb};")
+            ref_pos += length
+            read_pos += length
         elif c in _CIGAR_READ_ONLY:
             read_pos += length
         elif c in _CIGAR_REF_ONLY:
@@ -151,6 +178,7 @@ def call_variants(
     # entries always have the strict format "<digits><ref><alt>".
     ec = 0
     sc = 0
+    excluded = 0
     if variants_str:
         entries = [e for e in variants_str.split(";") if e]
         for entry in entries:
@@ -161,9 +189,11 @@ def call_variants(
                 ec += 1
             if sc_pattern and ref_alt == sc_pattern:
                 sc += 1
+                if entry in exclude_conversions:
+                    excluded += 1
         total_mm = len(entries)
         nc = total_mm - ec - sc
     else:
         nc = 0
 
-    return VariantResult(variants_str=variants_str, ec=ec, sc=sc, nc=nc)
+    return VariantResult(variants_str=variants_str, ec=ec, sc=sc - excluded, nc=nc)

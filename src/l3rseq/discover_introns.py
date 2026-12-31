@@ -33,6 +33,8 @@ from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from l3rseq import records
+
 _CIGAR_OP = re.compile(r"(\d+)([MIDNSHP=X])")
 
 
@@ -294,9 +296,9 @@ def discover_sample(
         raise DiscoverError(f"{sam_path}: {exc}") from None
     # Report first, then BED: the order of the old code when there is no read.
     report = report_text(result, label, min_del, str(bed_path))
-    with open(report_path, "w", encoding="utf-8", newline="\n") as out:
+    with records.replacing(report_path) as out:
         out.write(report)
-    with open(bed_path, "w", encoding="utf-8", errors="surrogateescape", newline="\n") as out:
+    with records.replacing(bed_path, errors="surrogateescape") as out:
         out.write(bed_text(result))
     return result
 

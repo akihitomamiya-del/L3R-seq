@@ -26,12 +26,13 @@ _drop_ambiguous_03() {
     # One line "<rpi>\t<partner,...>" per RPI with a close partner, plus
     # $tmp/<rpi>.partners.fasta holding those partners.
     python3 - "$rpi_file" "$error_rate" "$tmp" > "$tmp/partners.tsv" <<'PY'
+import gzip
 import sys
 
 path, rate, outdir = sys.argv[1], float(sys.argv[2]), sys.argv[3]
 seqs = {}
 name = None
-for line in open(path):
+for line in (gzip.open(path, "rt") if path.endswith(".gz") else open(path)):
     line = line.strip()
     if not line:
         continue
@@ -70,21 +71,47 @@ PY
     while IFS=$'\t' read -r rpi partners; do
         fq="$ddir/${bname}_${rpi}.fastq"
         [ -s "$fq" ] || continue
+        # Never the files of the RPI before: a pass that ends without writing
+        # one of them must not count, or append, the previous result again.
+        rm -f "$tmp/ambiguous.fastq" "$tmp/kept.fastq"
         # No --rc: step 03 wrote every read in the orientation its RPI matched
         # in, so a partner at the same barcode position matches forward too.
-        cutadapt_long_reads --cores=0 --action=none -e "$error_rate" -O "$min_overlap" \
+        cutadapt_long_reads --cores="$(cutadapt_cores)" --action=none -e "$error_rate" -O "$min_overlap" \
             -a "file:$tmp/$rpi.partners.fasta" \
             -o "$tmp/ambiguous.fastq" \
             --untrimmed-output "$tmp/kept.fastq" \
             "$fq" > "$tmp/cutadapt.log"
         n_in=$(( $(wc -l < "$fq") / 4 ))
+        if [ ! -f "$tmp/ambiguous.fastq" ] || [ ! -f "$tmp/kept.fastq" ]; then
+            echo "ERROR: cutadapt wrote no result for the reads of $rpi that match two RPIs" >&2
+            return 1
+        fi
         n_amb=$(( $(wc -l < "$tmp/ambiguous.fastq") / 4 ))
+        if [ $(( n_amb + $(wc -l < "$tmp/kept.fastq") / 4 )) -ne "$n_in" ]; then
+            echo "ERROR: reads of $rpi were lost while reads that match two RPIs were taken out" >&2
+            return 1
+        fi
         cat "$tmp/ambiguous.fastq" >> "$amb_fq"
         mv "$tmp/kept.fastq" "$fq"
         printf '%s\t%s\t%d\t%d\t%d\n' "$rpi" "$partners" "$n_in" "$n_amb" "$(( n_in - n_amb ))" >> "$report"
     done < "$tmp/partners.tsv"
 
     rm -rf "$tmp"
+}
+
+# The IDs of an RPI list, one per line. They name the FASTQ files: an ID twice would
+# merge two samples, and two names are taken by the reads without an RPI.
+_rpi_ids() {
+    if [ ! -f "$1" ] || ! gzip -dcf -- "$1" | awk '/^>/ {
+        sub(/^>/, "")
+        sub(/\r$/, "")
+        if (!length($1) || $1 ~ /\// || $1 == "unclassified" || $1 == "unclassified_ambiguous" || seen[$1]++) exit 1
+        print $1
+        n++
+    } END {if (!n) exit 1}'; then
+        echo "ERROR: Missing RPI panel or invalid, reserved or repeated ID in $1" >&2
+        return 1
+    fi
 }
 
 run_step_03() {
@@ -95,69 +122,57 @@ run_step_03() {
     local min_overlap="$5"
     local drop_ambiguous="${6:-0}"
 
-    mkdir -p "$output_dir/03_demux"
+    # The lists of all barcodes, before the first change. A panel_Bnn.fasta (or
+    # .fasta.gz) stands for the file of each barcode: panel() in records.py.
+    local bname rpi_file ddir trim3_fq ids rpi panels
+    local -A panel_of=()
+    panels=$(_records panels "$rpi_fasta" 02 "$input_dir" "") || return 1
+    while IFS=$'\t' read -r bname rpi_file; do
+        [ -n "$bname" ] || continue
+        _rpi_ids "$rpi_file" > /dev/null || return 1
+        panel_of["$bname"]=$rpi_file
+    done <<< "$panels"
+    begin_step 03 "$output_dir" 02="$input_dir" -- rpi_fasta="$rpi_fasta" \
+        demux_error_rate="$error_rate" demux_min_overlap="$min_overlap" \
+        demux_drop_ambiguous="$drop_ambiguous" || return 1
 
     echo "[Step 03] Demultiplexing trimmed files ..."
 
-    for barcode_dir in "$input_dir"/*/; do
-        [ -d "$barcode_dir" ] || continue
-
-        local bname
-        bname=$(basename "$barcode_dir")
-        mkdir -p "$output_dir/03_demux/$bname"
-
-        # Determine which RPI fasta to use.
-        # If the specified fasta itself follows the barcode-specific naming
-        # convention (*_B<num>.fasta), look for sibling files matching other
-        # barcodes.  Otherwise, use the specified file for all barcodes.
-        local rpi_file="$rpi_fasta"
-        local rpi_base_name
-        rpi_base_name=$(basename "$rpi_fasta")
-
-        if [[ "$rpi_base_name" =~ _B[0-9]+\.fasta$ ]]; then
-            local barcode_num
-            barcode_num=$(echo "$bname" | sed -n 's/.*barcode\([0-9]*\).*/\1/p')
-            if [ -n "$barcode_num" ]; then
-                local rpi_dir
-                rpi_dir=$(dirname "$rpi_fasta")
-                for candidate in "$rpi_dir"/*_B${barcode_num}.fasta; do
-                    if [ -f "$candidate" ]; then
-                        rpi_file="$candidate"
-                        break
-                    fi
-                done
-            fi
-        fi
-
+    for bname in ${L3R_UNITS[@]+"${L3R_UNITS[@]}"}; do
+        rpi_file=${panel_of["$bname"]}
         echo "  $bname -> using RPI fasta: $(basename "$rpi_file")"
-
-        local trim3_fq="$barcode_dir/${bname}_trim3.fastq.gz"
-        if [ ! -f "$trim3_fq" ]; then
-            echo "  WARNING: $trim3_fq not found, skipping"
-            continue
-        fi
-
-        cutadapt_long_reads --cores=0 --rc --action=none \
+        trim3_fq="$input_dir/$bname/${bname}_trim3.fastq.gz"
+        ddir="$output_dir/03_demux/$bname"
+        cutadapt_long_reads --cores="$(cutadapt_cores)" --rc --action=none \
             -e "$error_rate" -O "$min_overlap" \
             -a "file:$rpi_file" \
-            -o "$output_dir/03_demux/$bname/${bname}_{name}.fastq" \
+            -o "$ddir/${bname}_{name}.fastq" \
             "$trim3_fq" \
-            --untrimmed-output "$output_dir/03_demux/$bname/${bname}_unclassified.fastq" \
-            > "$output_dir/03_demux/$bname/${bname}_demux_report.log"
+            --untrimmed-output "$ddir/${bname}_unclassified.fastq" \
+            > "$ddir/${bname}_demux_report.log"
+        # Cutadapt creates one output per header, including zero-read files.
+        ids=$(_rpi_ids "$rpi_file") || return 1
+        while IFS= read -r rpi; do
+            if [ ! -f "$ddir/${bname}_$rpi.fastq" ]; then
+                echo "ERROR: Missing cutadapt output $ddir/${bname}_$rpi.fastq" >&2
+                return 1
+            fi
+        done <<< "$ids"$'\n'unclassified
 
         if [ "$drop_ambiguous" = "1" ]; then
-            _drop_ambiguous_03 "$output_dir/03_demux/$bname" "$bname" "$rpi_file" "$error_rate" "$min_overlap"
+            _drop_ambiguous_03 "$ddir" "$bname" "$rpi_file" "$error_rate" "$min_overlap"
         fi
+        finish_unit 03 "$output_dir" "$bname" || return 1
     done
 
     # Summary: count RPIs and reads per barcode
-    for _ddir in "$output_dir"/03_demux/*/; do
-        [ -d "$_ddir" ] || continue
-        local _bn
-        _bn=$(basename "$_ddir")
+    local _bn _ddir _rfq
+    for _bn in ${L3R_UNITS[@]+"${L3R_UNITS[@]}"}; do
+        _ddir="$output_dir/03_demux/$_bn"
         local _nrpi=0 _nunclass=0
-        for _rfq in "$_ddir"/${_bn}_RPI_*.fastq; do
-            [ -f "$_rfq" ] || continue
+        for _rfq in "$_ddir/${_bn}_"*.fastq; do
+            is_unassigned_fastq "$_bn" "${_rfq##*/}" && continue
+            [ -s "$_rfq" ] || continue
             _nrpi=$((_nrpi + 1))
         done
         if [ -f "$_ddir/${_bn}_unclassified.fastq" ]; then

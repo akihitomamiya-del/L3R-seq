@@ -22,6 +22,11 @@ VR  Z     Variant string (semicolon-separated)
 SJ  Z     Splice pattern — **optional**, only if introns are annotated
 SI  i     Spliced intron count — emitted together with SJ
 IR  i     Intron retained count — emitted together with SJ
+r5  i     Bases moved by the 5' walk, excluding indel repair — **optional**,
+          only with ``--restore-clipped-ends``. Both r5 and r3 are -1 for
+          reverse alignments, where molecular ends are unsupported.
+r3  i     Bases moved from the 3' soft clip into the alignment by the walk
+          (including the legacy walk) — emitted together with r5
 ==  ====  ==============================================================
 
 The order and conditional logic mirrors
@@ -91,6 +96,10 @@ class Step09TagValues:
     matched_length: int
     variants_str: str
     splice: SpliceResult | None
+    #: Bases moved from the 5' / 3' soft clip into the alignment by step 09
+    #: (``--restore-clipped-ends``). ``None`` = option off: no r5 / r3 tag.
+    restored_5p: int | None = None
+    restored_3p: int | None = None
 
 
 def build_tags(values: Step09TagValues) -> list[TagTuple]:
@@ -157,4 +166,8 @@ def build_tags(values: Step09TagValues) -> list[TagTuple]:
         tags.append(("SJ", values.splice.sj_pattern, "Z"))
         tags.append(("SI", values.splice.si, "i"))
         tags.append(("IR", values.splice.ir, "i"))
+    # Last, so that no column of the step-10 CSV moves when the option is on.
+    if values.restored_5p is not None and values.restored_3p is not None:
+        tags.append(("r5", values.restored_5p, "i"))
+        tags.append(("r3", values.restored_3p, "i"))
     return tags

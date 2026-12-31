@@ -17,8 +17,7 @@
 #   2. Edit the variables in the "YOUR EXPERIMENT" section
 #   3. Run:   cd /workspace && bash runs/my_run.sh
 #
-# Re-running on the same OUTDIR: `rm -rf "$OUTDIR"` first, otherwise the
-# leftover `03_demux_all/` directory breaks the RPI-filter step on rerun.
+# For other RPIs or other settings, give a fresh OUTDIR.
 
 set -euo pipefail
 
@@ -86,24 +85,25 @@ echo ""
 echo "=== Phase 1: Preprocessing (steps 01-03) ==="
 echo ""
 
-L3Rseq run --input "$INPUT_DIR" --outdir "$OUTDIR" \
+# These steps get a folder of their own, so that its files stay as they were made.
+L3Rseq run --input "$INPUT_DIR" --outdir "${OUTDIR}_reads" \
     --rpi-fasta "$RPI_FASTA" "${ARGS[@]}" --stop-at 3
+READS="${OUTDIR}_reads"
 
 # ---- Filter RPIs (optional) ------------------------------------------------
 
 if [ -n "$RPIS" ]; then
     echo ""
     echo "Filtering to RPIs: $RPIS"
-    for bc_dir in "$OUTDIR"/03_demux/*/; do
+    READS="${OUTDIR}_selected"
+    for bc_dir in "${OUTDIR}_reads"/03_demux/*/; do
         [ -d "$bc_dir" ] || continue
         bc=$(basename "$bc_dir")
-        mkdir -p "$OUTDIR/03_demux_all"
-        mv "$OUTDIR/03_demux/$bc" "$OUTDIR/03_demux_all/$bc"
-        mkdir -p "$OUTDIR/03_demux/$bc"
+        mkdir -p "$READS/$bc"
         for rpi in $RPIS; do
-            src="$(pwd)/$OUTDIR/03_demux_all/$bc/${bc}_RPI_${rpi}.fastq"
+            src="$(cd "$bc_dir" && pwd)/${bc}_RPI_${rpi}.fastq"
             if [ -f "$src" ]; then
-                ln -sf "$src" "$OUTDIR/03_demux/$bc/"
+                ln -sf "$src" "$READS/$bc/"
             else
                 echo "  WARNING: $bc / RPI $rpi not found" >&2
             fi
@@ -117,12 +117,12 @@ if [ -z "$REF" ]; then
     echo ""
     echo "========================================"
     echo "Phase 1 complete. Preprocessed data is in:"
-    echo "  $OUTDIR/01_concat/   (concatenated reads)"
-    echo "  $OUTDIR/02_trim/     (adapter-trimmed reads)"
-    echo "  $OUTDIR/03_demux/    (RPI-demultiplexed reads)"
+    echo "  ${OUTDIR}_reads/01_concat/   (concatenated reads)"
+    echo "  ${OUTDIR}_reads/02_trim/     (adapter-trimmed reads)"
+    echo "  ${OUTDIR}_reads/03_demux/    (RPI-demultiplexed reads)"
     echo ""
     echo "To continue with steps 04-07, set REF in this script"
-    echo "and run again (or use --start-at 4)."
+    echo "and run again."
     echo "========================================"
     exit 0
 fi
@@ -131,7 +131,7 @@ echo ""
 echo "=== Phase 2: Core pipeline (steps 04-07) ==="
 echo ""
 
-L3Rseq run --input "$OUTDIR" --outdir "$OUTDIR" "${ARGS[@]}" --start-at 4 --stop-at 7
+L3Rseq run --input "$READS" --outdir "$OUTDIR" "${ARGS[@]}" --start-at 4 --stop-at 7
 
 # ---- Phase 3: Gene-level counting (optional) -------------------------------
 

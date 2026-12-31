@@ -25,6 +25,7 @@ Architecture:
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import re
 import shutil
@@ -37,13 +38,21 @@ from pathlib import Path
 
 import pysam
 
-from l3rseq.blast import BatchBlastResult, blast_db_exists, run_batch_blast
-from l3rseq.cigar import parse_cigar, rebuild_cigar
+from l3rseq import records
+from l3rseq.blast import BatchBlastResult, BlastError, run_batch_blast
+from l3rseq.cigar import extend_cigar_left, leading_softclip, parse_cigar, rebuild_cigar
 from l3rseq.indel_pairs import RepairWindow, repair_indel_pairs, sites_of_the_run
 from l3rseq.splice import Intron, check_splice, convert_intron_d_to_n, parse_introns
 from l3rseq.tags import Step09TagValues, TagTuple, build_tags
 from l3rseq.variants import call_variants
-from l3rseq.walk import walk_correction
+from l3rseq.walk import (
+    WALK_CONVERSION,
+    WALK_MATCH,
+    EndWalk,
+    conversion_limit,
+    walk_correction,
+    walk_end,
+)
 
 _LOG = logging.getLogger("l3rseq.tail_correct")
 
@@ -80,6 +89,13 @@ class CorrectionResult:
             read start (``--repair-indel-pairs``, read-start form).
         indel_windows: Stretches re-read without gaps by the indel-pair
             repair; empty when the option is off or nothing was repaired.
+        restored_5p: Bases put back from the 5' soft clip
+            (``--restore-clipped-ends``); 0 when the option is off.
+        restored_3p: Bases the walk moved from the 3' soft clip into the
+            alignment (with or without the option).
+        differences_5p: Mismatches tolerated among the 5' bases put back.
+        differences_3p: Mismatches tolerated among the 3' bases moved
+            (filled only with ``--restore-clipped-ends``).
     """
 
     kind: ReadKind
@@ -87,6 +103,11 @@ class CorrectionResult:
     tags: list[TagTuple]
     new_aln_start: int | None = None
     indel_windows: tuple[RepairWindow, ...] = ()
+    restored_5p: int = 0
+    restored_3p: int = 0
+    differences_5p: tuple[str, ...] = ()
+    differences_3p: tuple[str, ...] = ()
+    restore_notes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -101,6 +122,10 @@ class SampleStats:
     #: Reads with a cDNA hit that were kept in the corrected output and
     #: marked TL=2 (``--keep-chimeric``); 0 when the option is off.
     kept_chimeric_reads: int = 0
+    #: ``--restore-clipped-ends``: reads with bases put back at the 5' end,
+    #: reads whose 3' walk tolerated a conversion; 0 when the option is off.
+    restored_5p_reads: int = 0
+    restored_3p_conversion_reads: int = 0
 
 
 # ============================================================================
@@ -164,6 +189,10 @@ def compute_correction(
     repair_indels: bool = False,
     repair_variants: frozenset[str] | None = None,
     keep_chimeric: bool = False,
+    restore_ends: bool = False,
+    walk_variants: frozenset[str] | None = None,
+    reverse_strand: bool = False,
+    exclude_conversions: frozenset[str] = frozenset(),
 ) -> CorrectionResult:
     """Compute the step-09 correction for a single read.
 
@@ -202,6 +231,26 @@ def compute_correction(
         keep_chimeric: Treat a read with a cDNA hit like any other read
             (same CIGAR, 3' end, tail and tags as without BLAST) and mark it
             with TL=2 instead of setting it aside. Off by default.
+        restore_ends: Put back ends that the aligner clipped at a conversion
+            (:func:`l3rseq.walk.walk_end`): the walk into the 3' clip also
+            tolerates a mismatch of ``count_pattern`` and restores bases up
+            to the last one that fits the reference; a 5' clip that fits the
+            reference as a whole is put back and the alignment start moves.
+            A walk that needs more conversions than the molecule makes
+            credible (:func:`l3rseq.walk.conversion_limit`) is done without
+            conversions.
+            Conversions need exact non-A support. Walks entering annotated
+            introns are withheld. Adds r5 and r3 (-1 on reverse alignments).
+            Off by default: the walk is then
+            :func:`l3rseq.walk.walk_correction` and a 5' clip is left alone.
+        walk_variants: Editing sites the walks of ``restore_ends`` may use;
+            ``None`` = ``known_variants``.
+        reverse_strand: The read is aligned to the minus strand. Its right
+            clip is the 5' end of the molecule and a conversion reads as the
+            complement, so ``restore_ends`` changes nothing for it (the walk
+            is the one used without the option).
+        exclude_conversions: Natural variants on this contig, omitted from
+            SC and from the number of conversions supporting a longer walk.
 
     Returns:
         :class:`CorrectionResult` with the new CIGAR and tag set.
@@ -232,6 +281,80 @@ def compute_correction(
         cigar_str, aln_start = repair.cigar, repair.aln_start
         indel_windows = repair.windows
 
+    # Optional: a 5' clip that fits the reference as a whole is put back.
+    # Done before everything else, like the repair: the alignment start moves.
+    new_walk = restore_ends and not reverse_strand
+    sites = known_variants if walk_variants is None else walk_variants
+    notes = ["reverse_unsupported"] if restore_ends and reverse_strand else []
+    conversion = count_pattern.strip()[:2]
+
+    def without_conversions() -> frozenset[str]:
+        # Do not rescue a rejected conversion as an edit during fallback.
+        return frozenset(s for s in sites if not s.endswith(conversion))
+
+    restored_5p = 0
+    differences_5p: tuple[str, ...] = ()
+    # Conversions of the alignment as it stands before the walks: a restored
+    # end may hold one more (conversion_limit). Counted only when needed.
+    mapped_cigar, mapped_start = cigar_str, aln_start
+    elsewhere: list[int] = []
+
+    def credible(walk: EndWalk, clip: str, *, five_prime: bool = False) -> bool:
+        # A poly(A) tail or an edited site alone cannot verify a conversion.
+        # At the 3' end require an exact non-A beyond the last conversion.
+        # The 5' walk always requires the entire clip to fit.
+        if walk.conversions:
+            bases = clip[::-1] if five_prime else clip
+            kinds = walk.kinds[:walk.restored]
+            start = 0 if five_prime else kinds.rindex(WALK_CONVERSION) + 1
+            if not any(
+                kinds[i] == WALK_MATCH and bases[i].upper() in "CGT"
+                for i in range(start, len(kinds))
+            ):
+                notes.append("ambiguous_5p" if five_prime else "ambiguous_3p")
+                return False
+        if walk.conversions < 2:
+            return True
+        if not elsewhere:
+            elsewhere.append(
+                call_variants(
+                    query_seq, mapped_cigar, ref_seq, mapped_start, pattern, count_pattern,
+                    exclude_conversions=exclude_conversions,
+                ).sc
+            )
+        if walk.conversions > conversion_limit(elsewhere[0]):
+            notes.append("conversion_limit_5p" if five_prime else "conversion_limit_3p")
+            return False
+        return True
+
+    def enters_intron(start: int, end: int) -> bool:
+        # Intersect the newly aligned interval (0-based half-open) with
+        # annotations. A contiguous walk cannot resolve a terminal splice.
+        return any(start < intron.end and end > intron.start for intron in introns)
+
+    if new_walk:
+        left_clip = leading_softclip(cigar_str)
+        if left_clip:
+            walk5 = walk_end(
+                ref_seq,
+                aln_start - 1,
+                query_seq[:left_clip],
+                sites,
+                count_pattern,
+                five_prime=True,
+            )
+            if not credible(walk5, query_seq[:left_clip], five_prime=True):
+                walk5 = walk_end(
+                    ref_seq, aln_start - 1, query_seq[:left_clip],
+                    without_conversions(), five_prime=True,
+                )
+            if walk5.restored and enters_intron(aln_start - 1 - walk5.restored, aln_start - 1):
+                notes.append("intron_5p")
+            elif walk5.restored:
+                cigar_str = extend_cigar_left(cigar_str, walk5.restored)
+                aln_start -= walk5.restored
+                restored_5p, differences_5p = walk5.restored, walk5.differences
+
     parsed = parse_cigar(cigar_str)
     rightclip_n = parsed.rightclip_n
     total_m = parsed.total_m
@@ -258,7 +381,9 @@ def compute_correction(
             translocation=translocation,
             pattern=pattern,
             count_pattern=count_pattern,
+            exclude_conversions=exclude_conversions,
             introns=introns,
+            restored_5p=(-1 if reverse_strand else restored_5p) if restore_ends else None,
         )
         return CorrectionResult(
             kind=result.kind,
@@ -266,6 +391,9 @@ def compute_correction(
             tags=result.tags,
             new_aln_start=aln_start,
             indel_windows=indel_windows,
+            restored_5p=restored_5p,
+            differences_5p=differences_5p,
+            restore_notes=tuple(notes),
         )
 
     # With right-clip: walk correct
@@ -274,15 +402,29 @@ def compute_correction(
     # legacy/09_tail_correct.sh@v1.2.1:184, plus N (the bash version predates
     # splice-preset input).
     ref_position = aln_start - 1 + total_m + total_d + total_n + 1
-    match_counter = walk_correction(
-        ref_seq, ref_position, rightclip_seq, known_variants
-    )
+    differences_3p: tuple[str, ...] = ()
+    if new_walk:
+        walk3 = walk_end(ref_seq, ref_position, rightclip_seq, sites, count_pattern)
+        if not credible(walk3, rightclip_seq):
+            walk3 = walk_end(ref_seq, ref_position, rightclip_seq, without_conversions())
+        match_counter, differences_3p = walk3.restored, walk3.differences
+        if match_counter and enters_intron(ref_position - 1, ref_position - 1 + match_counter):
+            notes.append("intron_3p")
+            match_counter, differences_3p = 0, ()
+    else:
+        match_counter = walk_correction(
+            ref_seq, ref_position, rightclip_seq, known_variants
+        )
 
     new_cigar, new_tail_s = rebuild_cigar(cigar_str, match_counter)
+    if new_cigar == cigar_str:
+        # nothing moved (also: a CIGAR that does not end in <n>M<m>S)
+        match_counter, differences_3p = 0, ()
 
     # Call variants on the read sequence using the corrected CIGAR
     variants = call_variants(
-        query_seq, new_cigar, ref_seq, aln_start, pattern, count_pattern
+        query_seq, new_cigar, ref_seq, aln_start, pattern, count_pattern,
+        exclude_conversions=exclude_conversions,
     )
 
     # Splice check + D→N conversion on the corrected CIGAR
@@ -313,6 +455,8 @@ def compute_correction(
         matched_length=matched_length,
         variants_str=variants.variants_str,
         splice=splice_result,
+        restored_5p=(-1 if reverse_strand else restored_5p) if restore_ends else None,
+        restored_3p=(-1 if reverse_strand else match_counter) if restore_ends else None,
     )
     return CorrectionResult(
         kind=ReadKind.CORRECTED,
@@ -320,6 +464,11 @@ def compute_correction(
         tags=build_tags(values),
         new_aln_start=aln_start,
         indel_windows=indel_windows,
+        restored_5p=restored_5p,
+        restored_3p=match_counter,
+        differences_5p=differences_5p,
+        differences_3p=differences_3p,
+        restore_notes=tuple(notes),
     )
 
 
@@ -336,11 +485,18 @@ def _compute_no_clip(
     translocation: int,
     pattern: str,
     count_pattern: str,
+    exclude_conversions: frozenset[str],
     introns: list[Intron],
+    restored_5p: int | None = None,
 ) -> CorrectionResult:
-    """No-right-clip fast path. Matches legacy/09_tail_correct.sh@v1.2.1:114-152."""
+    """No-right-clip fast path. Matches legacy/09_tail_correct.sh@v1.2.1:114-152.
+
+    ``restored_5p`` is None when ``--restore-clipped-ends`` is off (no r5 / r3
+    tag), else the number of bases put back at the 5' end (r3 is then 0).
+    """
     variants = call_variants(
-        query_seq, cigar_str, ref_seq, aln_start, pattern, count_pattern
+        query_seq, cigar_str, ref_seq, aln_start, pattern, count_pattern,
+        exclude_conversions=exclude_conversions,
     )
 
     splice_result = None
@@ -366,6 +522,8 @@ def _compute_no_clip(
         matched_length=matched_length,
         variants_str=variants.variants_str,
         splice=splice_result,
+        restored_5p=restored_5p,
+        restored_3p=restored_5p if restored_5p in (None, -1) else 0,
     )
     return CorrectionResult(
         kind=ReadKind.CORRECTED,
@@ -395,9 +553,8 @@ def _load_reference(ref_file: Path) -> dict[str, str]:
 def _load_variants(var_file: Path | None) -> frozenset[str]:
     """Load editing variants into a frozenset of mismatch strings.
 
-    Each line of the variant file is a mismatch string of the form
-    ``"<1-based-pos><ref><alt>"`` (e.g., ``"123CT"``). Empty lines and
-    lines starting with ``#`` are ignored.
+    Each line is a mismatch string of the form ``"123CT"``. Multi-contig
+    references require a CHROM column before it, separated by a tab.
     """
     if var_file is None or not var_file.is_file():
         return frozenset()
@@ -425,8 +582,56 @@ def _sample_var_file(
 
 def _site_order(site: str) -> tuple[int, str]:
     """Sort key for ``"<pos><ref><alt>"`` strings: by position."""
-    digits = "".join(ch for ch in site if ch.isdigit())
+    digits = "".join(ch for ch in site.split("\t")[-1] if ch.isdigit())
     return (int(digits) if digits else 0, site)
+
+
+def _contig_sites(
+    sites: frozenset[str], references: Mapping[str, str], option: str = "--var",
+) -> dict[str, frozenset[str]]:
+    """Keep step-08 CHROM through cohort voting, then index by reference."""
+    grouped: dict[str, set[str]] = {}
+    for entry in sites:
+        name, sep, site = entry.partition("\t")
+        if not sep:
+            if len(references) != 1:
+                raise ValueError(
+                    f"Ambiguous site {entry!r}: multi-contig references need "
+                    f"CHROM<TAB>site. Use contig-qualified sites for {option}."
+                )
+            name, site = next(iter(references)), entry
+        if name not in references:
+            raise ValueError(f"Unknown contig {name!r} in variant list")
+        grouped.setdefault(name, set()).add(site)
+    return {name: frozenset(values) for name, values in grouped.items()}
+
+
+def _load_conversion_mask(
+    path: Path, references: Mapping[str, str], count_pattern: str,
+) -> dict[str, frozenset[str]]:
+    """Validate a user-supplied list of natural substitutions before correction."""
+    pattern = count_pattern.strip()
+    if not re.fullmatch("[ACGT]{2}", pattern) or pattern[0] == pattern[1]:
+        raise ValueError("--exclude-conversions requires a substitution in --count-pattern")
+    try:
+        lines = path.read_text().splitlines()
+    except OSError as exc:
+        raise ValueError(f"Cannot read --exclude-conversions file: {exc}") from exc
+    entries = frozenset(s for s in lines if s.strip() and not s.lstrip().startswith("#"))
+    if not entries:
+        raise ValueError(f"No sites in --exclude-conversions file {path}")
+    grouped = _contig_sites(entries, references, "--exclude-conversions")
+    for name, sites in grouped.items():
+        for site in sites:
+            match = re.fullmatch(r"([1-9][0-9]*)([ACGT]{2})", site)
+            if not match or match[2] != pattern:
+                raise ValueError(
+                    f"{path}: expected a 1-based site ending in {pattern}, got {site!r}"
+                )
+            pos = int(match[1])
+            if pos > len(references[name]) or references[name][pos - 1] != pattern[0]:
+                raise ValueError(f"{path}: {name} {site} does not match the reference")
+    return grouped
 
 
 def _collect_blast_queries(
@@ -440,10 +645,18 @@ def _collect_blast_queries(
     bash ``Rightclip_<idx>`` numbering.
     """
     queries: list[tuple[int, str]] = []
+    primaries: set[str] = set()
     with pysam.AlignmentFile(str(input_sam_path), "r") as fin:
         for idx, read in enumerate(fin, start=1):
-            if read.cigarstring is None or read.query_sequence is None:
+            if read.flag & 0x904:
                 continue
+            if read.cigarstring is None or read.query_sequence is None:
+                raise ValueError(f"Missing CIGAR or SEQ for mapped primary {read.query_name}")
+            if "=" in read.cigarstring or "X" in read.cigarstring:
+                raise ValueError(f"Extended CIGAR on {read.query_name}. Map without --eqx.")
+            if not read.query_name or read.query_name in primaries:
+                raise ValueError(f"Missing or duplicate primary name: {read.query_name}")
+            primaries.add(read.query_name)
             parsed = parse_cigar(read.cigarstring)
             if parsed.rightclip_n > clip_thresh:
                 clip_seq = read.query_sequence[-parsed.rightclip_n :]
@@ -460,21 +673,16 @@ def _preserve_blast_outputs(
 
     Matches ``legacy/09_tail_correct.sh@v1.2.1:461-469``.
     """
-    if blast_result.query_fasta_path and blast_result.query_fasta_path.exists():
-        shutil.copy(
-            blast_result.query_fasta_path,
-            output_dir / f"{prefix}blast_rightclip_queries.fa",
-        )
-    if blast_result.chrm_raw_path and blast_result.chrm_raw_path.exists():
-        shutil.copy(
-            blast_result.chrm_raw_path,
-            output_dir / f"{prefix}blast_chrm_results.txt",
-        )
-    if blast_result.cdna_raw_path and blast_result.cdna_raw_path.exists():
-        shutil.copy(
-            blast_result.cdna_raw_path,
-            output_dir / f"{prefix}blast_cdna_results.txt",
-        )
+    for source, suffix in (
+        (blast_result.query_fasta_path, "blast_rightclip_queries.fa"),
+        (blast_result.chrm_raw_path, "blast_chrm_results.txt"),
+        (blast_result.cdna_raw_path, "blast_cdna_results.txt"),
+    ):
+        dest = output_dir / f"{prefix}{suffix}"
+        if source is None:
+            dest.unlink(missing_ok=True)
+        else:
+            shutil.copy(source, dest)
 
 
 #: Columns of ``<sample>_indel_repair.tsv`` (``--repair-indel-pairs``).
@@ -518,6 +726,75 @@ def _repair_row(
     )
 
 
+#: Columns of ``<sample>_restored_ends.tsv`` (``--restore-clipped-ends``).
+_RESTORED_HEADER = "\t".join(
+    (
+        "read",
+        "pos_mapped",
+        "cigar_mapped",
+        "pos_out",
+        "cigar_out",
+        "restored_5p",
+        "differences_5p",
+        "restored_3p",
+        "differences_3p",
+        "pos_without_restoration",
+        "cigar_without_restoration",
+        "end3_without_restoration",
+        "tail_without_restoration",
+        "SC_without_restoration",
+        "SC_change",
+        "legacy_right_walk",
+        "notes",
+    )
+)
+
+
+def _restored_row(
+    qname: str,
+    pos_mapped: int,
+    cigar_mapped: str,
+    result: CorrectionResult,
+    baseline: CorrectionResult,
+) -> str:
+    """One line of the table of restored ends.
+
+    ``pos_out`` and ``cigar_out`` are what the corrected BAM holds (after the
+    indel-pair repair, the walks and the intron D to N conversion).
+    ``restored_5p`` / ``restored_3p`` are the bases moved from the soft clip
+    into the alignment at that end, ``differences_*`` the mismatches tolerated
+    among them (``<pos><ref><read>``).
+    """
+    before = {k: str(v) for k, v, _ in baseline.tags}
+    after = {k: str(v) for k, v, _ in result.tags}
+    notes = list(result.restore_notes)
+    if baseline.indel_windows:
+        notes.append("indel_repair")
+    if result.new_cigar != baseline.new_cigar or result.new_aln_start != baseline.new_aln_start:
+        notes.append("inferred_end")
+    return "\t".join(
+        (
+            qname,
+            str(pos_mapped),
+            cigar_mapped,
+            str(result.new_aln_start),
+            result.new_cigar,
+            after["r5"],
+            ";".join(result.differences_5p),
+            after["r3"],
+            ";".join(result.differences_3p),
+            str(baseline.new_aln_start),
+            baseline.new_cigar,
+            before["3E"],
+            before["RS"],
+            before.get("SC", ""),
+            str(int(after["SC"]) - int(before["SC"])) if "SC" in before else "",
+            str(baseline.restored_3p),
+            ";".join(notes),
+        )
+    )
+
+
 def tail_correct_sample(
     *,
     input_sam_path: Path,
@@ -533,6 +810,9 @@ def tail_correct_sample(
     repair_indels: bool = False,
     repair_variants: frozenset[str] | None = None,
     keep_chimeric: bool = False,
+    restore_ends: bool = False,
+    walk_variants: frozenset[str] | None = None,
+    exclude_conversions: Mapping[str, frozenset[str]] | None = None,
 ) -> SampleStats:
     """Process one sample's mapped_only SAM into corrected + chimeric BAMs.
 
@@ -550,7 +830,19 @@ def tail_correct_sample(
     not set aside: it is corrected like any other read, written to the
     corrected output and marked TL=2. No chimeric BAM is written then, and
     one left by an earlier run without the option is removed.
+
+    With ``restore_ends`` every read gets r5 and r3 (-1 on the unsupported
+    reverse strand). ``<sample>_restored_ends.tsv`` compares the two readings
+    of every soft-clipped molecule. ``walk_variants`` are the editing sites these
+    walks may use (default: ``known_variants``).
     """
+    if len(ref_seqs) > 1 and introns:
+        raise ValueError("Intron annotations require a single-contig reference")
+    local = _contig_sites(known_variants, ref_seqs)
+    repair = local if repair_variants is None else _contig_sites(repair_variants, ref_seqs)
+    walk = local if walk_variants is None else _contig_sites(walk_variants, ref_seqs)
+    excluded = exclude_conversions or {}
+    no_sites: frozenset[str] = frozenset()
     rpi_name = input_sam_path.parent.name
     prefix = f"{rpi_name}_"
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -562,6 +854,10 @@ def tail_correct_sample(
     chimeric_sort = output_dir / f"{prefix}chimeric_rightclip.sort.bam"
     repair_table = output_dir / f"{prefix}indel_repair.tsv"
     repair_rows: list[str] = []
+    restored_table = output_dir / f"{prefix}restored_ends.tsv"
+    restored_rows: list[str] = []
+    restored_5p_count = 0
+    restored_3p_conversion_count = 0
 
     # BLAST pre-pass
     with tempfile.TemporaryDirectory() as tmp_str:
@@ -585,9 +881,11 @@ def tail_correct_sample(
             pysam.AlignmentFile(str(chimeric_sam), "w", template=fin) as fchim,
         ):
             for idx, read in enumerate(fin, start=1):
+                if read.flag & 0x904:
+                    continue
                 total += 1
                 if read.cigarstring is None or read.query_sequence is None:
-                    continue
+                    raise ValueError(f"Missing CIGAR or SEQ for mapped primary {read.query_name}")
 
                 # The sequence this read is aligned to (positions in the
                 # SAM record are relative to it).
@@ -605,15 +903,19 @@ def tail_correct_sample(
                     query_seq=read.query_sequence,
                     aln_start=read.reference_start + 1,
                     ref_seq=ref_seqs[ref_name],
-                    known_variants=known_variants,
+                    known_variants=local.get(ref_name, no_sites),
                     pattern=pattern,
                     count_pattern=count_pattern,
                     introns=introns,
                     blast_chrm_hit=idx in chrm_hits,
                     blast_cdna_hit=idx in cdna_hits,
                     repair_indels=repair_indels,
-                    repair_variants=repair_variants,
+                    repair_variants=repair.get(ref_name, no_sites),
                     keep_chimeric=keep_chimeric,
+                    restore_ends=restore_ends,
+                    walk_variants=walk.get(ref_name, no_sites),
+                    reverse_strand=read.is_reverse,
+                    exclude_conversions=excluded.get(ref_name, no_sites),
                 )
                 if keep_chimeric and idx in cdna_hits:
                     kept_chimeric_count += 1
@@ -632,8 +934,43 @@ def tail_correct_sample(
                                 result,
                             )
                         )
-                        if result.new_aln_start is not None:
-                            read.reference_start = result.new_aln_start - 1
+                    if restore_ends and "S" in read.cigarstring:
+                        # Preserve the result without the experimental walk,
+                        # including any independent indel repair and site walk.
+                        baseline = compute_correction(
+                            cigar_str=read.cigarstring,
+                            query_seq=read.query_sequence,
+                            aln_start=read.reference_start + 1,
+                            ref_seq=ref_seqs[ref_name],
+                            known_variants=local.get(ref_name, no_sites),
+                            pattern=pattern,
+                            count_pattern=count_pattern,
+                            introns=introns,
+                            repair_indels=repair_indels,
+                            repair_variants=repair.get(ref_name, no_sites),
+                            reverse_strand=read.is_reverse,
+                            exclude_conversions=excluded.get(ref_name, no_sites),
+                        )
+                        restored_rows.append(
+                            _restored_row(
+                                read.query_name or "",
+                                read.reference_start + 1,
+                                read.cigarstring,
+                                result,
+                                baseline,
+                            )
+                        )
+                        restored_5p_count += result.restored_5p > 0
+                        if len(count_pattern) >= 2:
+                            restored_3p_conversion_count += any(
+                                d.endswith(count_pattern[:2])
+                                for d in result.differences_3p
+                            )
+                    if (
+                        result.new_aln_start is not None
+                        and result.new_aln_start - 1 != read.reference_start
+                    ):
+                        read.reference_start = result.new_aln_start - 1
                     if result.new_cigar != read.cigarstring:
                         read.cigarstring = result.new_cigar
                     read.set_tags(result.tags)
@@ -649,9 +986,8 @@ def tail_correct_sample(
     if chimeric_count > 0:
         pysam.sort("-o", str(chimeric_sort), str(chimeric_sam))
         pysam.index(str(chimeric_sort))
-    elif keep_chimeric:
-        # these reads are now in the corrected output: a chimeric BAM left by
-        # an earlier run without the option would list them a second time
+    else:
+        # A fresh no-hit search and --keep-chimeric both leave zero records here.
         chimeric_sort.unlink(missing_ok=True)
         Path(f"{chimeric_sort}.bai").unlink(missing_ok=True)
 
@@ -665,6 +1001,23 @@ def tail_correct_sample(
         # alignments that are no longer in this folder
         repair_table.unlink(missing_ok=True)
 
+    if restore_ends:
+        with restored_table.open("w") as fh:
+            fh.write(_RESTORED_HEADER + "\n")
+            for row in restored_rows:
+                fh.write(row + "\n")
+    else:
+        restored_table.unlink(missing_ok=True)
+
+    corrected_sam.with_suffix(".schema.json").write_text(
+        json.dumps({
+            "pattern": pattern,
+            "secondary_count": bool(count_pattern),
+            "splice_columns": bool(introns),
+            "restored_columns": restore_ends,
+        }) + "\n"
+    )
+
     return SampleStats(
         total_reads=total,
         corrected_reads=corrected_count,
@@ -672,6 +1025,8 @@ def tail_correct_sample(
         blast_queries=len(blast_queries),
         repaired_reads=len(repair_rows),
         kept_chimeric_reads=kept_chimeric_count,
+        restored_5p_reads=restored_5p_count,
+        restored_3p_conversion_reads=restored_3p_conversion_count,
     )
 
 
@@ -685,12 +1040,8 @@ def _log_blast_status(
     is marked as a translocation or set aside as chimeric. That used to
     happen without any message.
     """
-    if not blast_db_exists(chrm_db):
-        reason = (
-            "no organelle database given (--blast-db)"
-            if chrm_db is None
-            else f"organelle database not found: {chrm_db}"
-        )
+    if chrm_db is None:
+        reason = "no organelle database given (--blast-db)"
         _LOG.warning(
             "    WARNING: BLAST search of right clips is OFF (%s). Clips longer "
             "than %d nt are not checked: no read is marked as a translocation "
@@ -699,12 +1050,8 @@ def _log_blast_status(
             reason,
             clip_thresh,
         )
-    elif not blast_db_exists(cdna_db):
-        reason = (
-            "no cDNA database given (--blast-db2)"
-            if cdna_db is None
-            else f"cDNA database not found: {cdna_db}"
-        )
+    elif cdna_db is None:
+        reason = "no cDNA database given (--blast-db2)"
         _LOG.warning(
             "    WARNING: right clips are searched against the organelle "
             "database only (%s): chimeric reads are not set aside.",
@@ -727,6 +1074,8 @@ def tail_correct_directory(
     introns_spec: str,
     repair_indels: bool = False,
     keep_chimeric: bool = False,
+    restore_ends: bool = False,
+    exclude_conversions: Path | None = None,
 ) -> None:
     """Iterate all barcode/rpi samples in ``input_dir`` and correct each.
 
@@ -734,6 +1083,9 @@ def tail_correct_directory(
     """
     _LOG.info("[Step 09py] Tail correction (python orchestrator)")
 
+    correct_root = output_dir / "09_correct"
+    if var_file is not None and not var_file.is_file():
+        raise ValueError(f"Missing explicit variant file: {var_file}")
     ref_seqs = _load_reference(ref_file)
     total_bp = sum(len(seq) for seq in ref_seqs.values())
     if len(ref_seqs) == 1:
@@ -749,9 +1101,18 @@ def tail_correct_directory(
     if introns:
         _LOG.info("    Intron annotations loaded: %d intron(s)", len(introns))
 
+    excluded = {}
+    if exclude_conversions is not None:
+        excluded = _load_conversion_mask(exclude_conversions, ref_seqs, count_pattern)
+        _LOG.info(
+            "    Excluding %d sites from SC and conversion support (%s). VR and NC retained.",
+            sum(map(len, excluded.values())), exclude_conversions,
+        )
+    if chrm_db is None and cdna_db is not None:
+        raise BlastError("--blast-db2 requires --blast-db (organelle search first)")
     _log_blast_status(chrm_db, cdna_db, clip_thresh)
     if keep_chimeric:
-        if blast_db_exists(cdna_db):
+        if cdna_db is not None:
             _LOG.info(
                 "    Chimeric reads are KEPT: a read whose right clip is found "
                 "in the cDNA database stays in the corrected output, marked TL=2"
@@ -776,110 +1137,136 @@ def tail_correct_directory(
                 "read will be repaired. The option is meant for 4sU runs "
                 "(--count-pattern TC)."
             )
-    if len(ref_seqs) > 1 and (introns or var_file is not None or variants_dir is not None):
+    if restore_ends:
         _LOG.info(
-            "    Note: editing sites and introns are matched by position only, "
-            "on every sequence of the reference (they carry no sequence name)."
+            "    Optional end restoration allows listed edits%s. Conversions "
+            "need non-A support. Reverse r5/r3 = -1. Compare SC to the baseline "
+            "in *_restored_ends.tsv before interpreting label status.",
+            f" and {count_pattern[:1]}-to-{count_pattern[1:2]} conversions"
+            if len(count_pattern) >= 2
+            else "",
         )
+    if len(ref_seqs) > 1 and introns:
+        raise ValueError("Intron annotations require a single-contig reference")
 
-    correct_root = output_dir / "09_correct"
-    correct_root.mkdir(parents=True, exist_ok=True)
+    # Every sample must be a finished result of steps 07 and 08 of one run, made with this
+    # reference, before the first one is corrected. The sites are shared among the samples: they
+    # are corrected together, or not at all.
+    sources = {"07": input_dir}
+    if var_file is None and variants_dir is not None and variants_dir.is_dir():
+        sources["08"] = variants_dir
+    settings = {
+        "reference": ref_file,
+        "pattern": pattern,
+        "count_pattern": count_pattern,
+        "clip_thresh": clip_thresh,
+        "introns": introns_spec,
+        "repair_indel_pairs": repair_indels,
+        "keep_chimeric": keep_chimeric,
+        "restore_clipped_ends": restore_ends,
+        "exclude_conversions": exclude_conversions,
+        "blast_db": chrm_db,
+        "blast_db2": cdna_db,
+        "variants": var_file,
+    }
+    if not records.begin("09", output_dir, sources, settings):
+        return
+    samples = records.sample_folders(input_dir)
 
-    # Indel-pair repair: a sample with few molecules has a short site list
-    # (step 08 calls each sample alone), so the sites that the samples of the
-    # run share are added to every sample's list, for the repair only.
-    run_sites: frozenset[str] = frozenset()
-    run_sites_file = correct_root / "indel_repair_run_sites.txt"
-    if repair_indels:
-        run_sites = sites_of_the_run(
+    # Use all mapped samples for restoration. Preserve the existing repair
+    # rule (nonempty lists) even when restoration is enabled.
+    sample_sites = []
+    if repair_indels or restore_ends:
+        sample_sites = [
             _load_variants(_sample_var_file(var_file, variants_dir, bc.name, rpi.name))
-            for bc in sorted(input_dir.iterdir())
-            if bc.is_dir()
-            for rpi in sorted(bc.iterdir())
-            if rpi.is_dir() and (rpi / f"{rpi.name}_mapped_only.sam").is_file()
-        )
-        run_sites_file.write_text("".join(f"{s}\n" for s in sorted(run_sites, key=_site_order)))
+            for bc, rpi in ((path.parent, path) for path in samples)
+        ]
+
+    def shared_sites(name: str, enabled: bool, include_empty: bool) -> frozenset[str]:
+        path = correct_root / f"{name}_run_sites.txt"
+        if not enabled:
+            return frozenset()
+        shared = sites_of_the_run(sample_sites, include_empty=include_empty)
+        with records.replacing(path) as out:
+            out.write("".join(f"{s}\n" for s in sorted(shared, key=_site_order)))
         _LOG.info(
-            "    Indel-pair repair: %d editing site(s) are listed by at least half of "
-            "the samples and are used for every sample (%s)",
-            len(run_sites),
-            run_sites_file.name,
+            "    %s: %d shared sites, threshold half of %d eligible lists "
+            "(%d samples, include_empty=%s)",
+            path.name, len(shared), sum(bool(s) or include_empty for s in sample_sites),
+            len(sample_sites), include_empty,
         )
-    else:
-        run_sites_file.unlink(missing_ok=True)
+        return shared
 
-    for barcode_dir in sorted(input_dir.iterdir()):
-        if not barcode_dir.is_dir():
-            continue
-        bname = barcode_dir.name
+    run_sites = shared_sites("indel_repair", repair_indels, False)
+    walk_sites = shared_sites("restored_ends", restore_ends, True)
 
-        for rpi_dir in sorted(barcode_dir.iterdir()):
-            if not rpi_dir.is_dir():
-                continue
-            rpi_name = rpi_dir.name
+    for rpi_dir in samples:
+        bname, rpi_name = rpi_dir.parent.name, rpi_dir.name
+        input_sam = rpi_dir / f"{rpi_name}_mapped_only.sam"
 
-            input_sam = rpi_dir / f"{rpi_name}_mapped_only.sam"
-            if not input_sam.is_file():
-                _LOG.warning(
-                    "    No %s in %s/%s, skipping (run step 07 first)",
-                    input_sam.name,
-                    bname,
-                    rpi_name,
-                )
-                continue
-
-            # Resolve the active variant file (explicit --var or auto-detect)
-            active_var_file = _sample_var_file(var_file, variants_dir, bname, rpi_name)
-            if active_var_file is not None and active_var_file != var_file:
-                _LOG.info("    Using detected variants: %s", active_var_file)
-            known_variants = _load_variants(active_var_file)
-            if active_var_file is None or not active_var_file.is_file():
-                _LOG.info(
-                    "    No variant file available -- correction "
-                    "will not tolerate editing mismatches"
-                )
-
-            sample_output_dir = correct_root / bname / rpi_name
-            _LOG.info("  Processing %s / %s ...", bname, rpi_name)
-
-            stats = tail_correct_sample(
-                input_sam_path=input_sam,
-                output_dir=sample_output_dir,
-                ref_seqs=ref_seqs,
-                known_variants=known_variants,
-                pattern=pattern,
-                count_pattern=count_pattern,
-                clip_thresh=clip_thresh,
-                chrm_db=chrm_db,
-                cdna_db=cdna_db,
-                introns=introns,
-                repair_indels=repair_indels,
-                repair_variants=known_variants | run_sites if repair_indels else None,
-                keep_chimeric=keep_chimeric,
+        # Resolve the active variant file (explicit --var or auto-detect)
+        active_var_file = _sample_var_file(var_file, variants_dir, bname, rpi_name)
+        if active_var_file is not None and active_var_file != var_file:
+            _LOG.info("    Using detected variants: %s", active_var_file)
+        known_variants = _load_variants(active_var_file)
+        if active_var_file is None or not active_var_file.is_file():
+            _LOG.info(
+                "    No variant file available -- correction "
+                "will not tolerate editing mismatches"
             )
-            if repair_indels:
-                _LOG.info(
-                    "    indel-pair repair: %d read(s) repaired",
-                    stats.repaired_reads,
-                )
-            if keep_chimeric:
-                _LOG.info(
-                    "    %d reads → %d corrected, of them %d chimeric kept "
-                    "(TL=2) (BLAST queries: %d)",
-                    stats.total_reads,
-                    stats.corrected_reads,
-                    stats.kept_chimeric_reads,
-                    stats.blast_queries,
-                )
-            else:
-                _LOG.info(
-                    "    %d reads → %d corrected, %d chimeric (BLAST queries: %d)",
-                    stats.total_reads,
-                    stats.corrected_reads,
-                    stats.chimeric_reads,
-                    stats.blast_queries,
-                )
 
+        sample_output_dir = correct_root / bname / rpi_name
+        _LOG.info("  Processing %s / %s ...", bname, rpi_name)
+
+        stats = tail_correct_sample(
+            input_sam_path=input_sam,
+            output_dir=sample_output_dir,
+            ref_seqs=ref_seqs,
+            known_variants=known_variants,
+            pattern=pattern,
+            count_pattern=count_pattern,
+            clip_thresh=clip_thresh,
+            chrm_db=chrm_db,
+            cdna_db=cdna_db,
+            introns=introns,
+            repair_indels=repair_indels,
+            repair_variants=known_variants | run_sites if repair_indels else None,
+            keep_chimeric=keep_chimeric,
+            restore_ends=restore_ends,
+            walk_variants=known_variants | walk_sites if restore_ends else None,
+            exclude_conversions=excluded,
+        )
+        if restore_ends:
+            _LOG.info(
+                "    restored ends: %d read(s) at the 5' end, %d read(s) with a "
+                "conversion in the 3' walk",
+                stats.restored_5p_reads,
+                stats.restored_3p_conversion_reads,
+            )
+        if repair_indels:
+            _LOG.info(
+                "    indel-pair repair: %d read(s) repaired",
+                stats.repaired_reads,
+            )
+        if keep_chimeric:
+            _LOG.info(
+                "    %d reads → %d corrected, of them %d chimeric kept "
+                "(TL=2) (BLAST queries: %d)",
+                stats.total_reads,
+                stats.corrected_reads,
+                stats.kept_chimeric_reads,
+                stats.blast_queries,
+            )
+        else:
+            _LOG.info(
+                "    %d reads → %d corrected, %d chimeric (BLAST queries: %d)",
+                stats.total_reads,
+                stats.corrected_reads,
+                stats.chimeric_reads,
+                stats.blast_queries,
+            )
+
+    records.finish("09", output_dir, "all")
     _LOG.info("[Step 09py] Done. Output in %s", correct_root)
 
 
@@ -914,7 +1301,7 @@ def main(argv: list[str] | None = None) -> int:
         "--var",
         type=Path,
         default=None,
-        help="Variant file (editing events to tolerate). Optional.",
+        help="Optional editing sites: 123CT or CHROM<TAB>123CT (required for multiple contigs).",
     )
     parser.add_argument(
         "--variants-dir",
@@ -931,6 +1318,15 @@ def main(argv: list[str] | None = None) -> int:
         "--count-pattern",
         default="",
         help="Optional secondary count pattern (e.g., TC for SLAM)",
+    )
+    parser.add_argument(
+        "--exclude-conversions",
+        type=Path,
+        help=(
+            "Known natural substitutions to omit from SC and conversion support. "
+            "One CHROM<TAB>123TC per line (bare 123TC for single-contig references). "
+            "Must match --count-pattern and the reference. VR and NC retain raw calls."
+        ),
     )
     parser.add_argument(
         "--clip-thresh",
@@ -973,6 +1369,19 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--restore-clipped-ends",
+        action="store_true",
+        help=(
+            "Put back ends that the aligner clipped at a conversion: the walk "
+            "into the 3' clip also tolerates --count-pattern mismatches (and "
+            "the editing sites shared by the samples of the run). Conversions "
+            "need non-A support, 5' clips must fit in full, and annotated "
+            "introns block extension. Adds r5/r3 (-1 for reverse alignments) "
+            "and <sample>_restored_ends.tsv with baseline calls. For 4sU runs. "
+            "Off by default."
+        ),
+    )
+    parser.add_argument(
         "--threads",
         type=int,
         default=1,
@@ -989,21 +1398,29 @@ def main(argv: list[str] | None = None) -> int:
         format="[%(name)s] %(message)s",
     )
 
-    tail_correct_directory(
-        input_dir=args.input,
-        output_dir=args.outdir,
-        ref_file=args.ref,
-        var_file=args.var,
-        pattern=args.pattern,
-        count_pattern=args.count_pattern,
-        clip_thresh=args.clip_thresh,
-        chrm_db=args.blast_db,
-        cdna_db=args.blast_db2,
-        variants_dir=args.variants_dir,
-        introns_spec=args.introns,
-        repair_indels=args.repair_indel_pairs,
-        keep_chimeric=args.keep_chimeric,
-    )
+    try:
+        tail_correct_directory(
+            input_dir=args.input,
+            output_dir=args.outdir,
+            ref_file=args.ref,
+            var_file=args.var,
+            pattern=args.pattern,
+            count_pattern=args.count_pattern,
+            exclude_conversions=args.exclude_conversions,
+            clip_thresh=args.clip_thresh,
+            chrm_db=args.blast_db,
+            cdna_db=args.blast_db2,
+            variants_dir=args.variants_dir,
+            introns_spec=args.introns,
+            repair_indels=args.repair_indel_pairs,
+            keep_chimeric=args.keep_chimeric,
+            restore_ends=args.restore_clipped_ends,
+        )
+    except (BlastError, ValueError, OSError) as exc:
+        # The sample being worked on has no complete output; the BLAST search
+        # decides which reads are chimeric, so the step stops here.
+        _LOG.error("[Step 09py] ERROR: %s", exc)
+        return 1
     return 0
 
 
