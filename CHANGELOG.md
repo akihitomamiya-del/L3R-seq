@@ -12,6 +12,19 @@ All notable changes are documented here.
   checklist for a rebuild, and `scripts/bump-version.sh` reminds of the image
   tag at every release.
 
+### Tests on GitHub
+
+- Pull requests and releases run the same tests (`.github/workflows/test.yml`).
+  A release tested its new image with the small suite only: no Snakemake, no
+  Python tests and no run folders. `:latest` now moves when everything has
+  passed on amd64 and on arm64.
+- Every failure counts, also one of shellcheck, which now reads the scripts of
+  steps 04 and 05 too. A pull request that changes the image builds it and
+  tests it as its users start it (`tests/test_docker_image.sh`), without
+  publishing it.
+- The Snakefile reads conda's shell functions from `L3RSEQ_CONDA_SH` when it is
+  set. Only tests set it (`tests/light_conda`). Results do not change.
+
 ## [1.3.0] - 2026-12-31
 
 This release changes which reads form a molecule, how the consensus is

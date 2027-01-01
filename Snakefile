@@ -22,6 +22,7 @@
 # Resume an interrupted run: the same command again.
 
 import json
+import os
 import re
 import shlex
 import sys
@@ -98,6 +99,8 @@ ENVS = {
     "lofreq":       "LoFreq",
     "python":       "l3rseq_py",
 }
+# Thousands of test runs take a faster one (tests/light_conda).
+CONDA_SH = os.environ.get("L3RSEQ_CONDA_SH", "/opt/miniforge/etc/profile.d/conda.sh")
 
 def _threads(rule_name, default):
     """Threads of a rule: `threads: <rule_name>:` of the configfile, else
@@ -242,7 +245,7 @@ def _in(env, command):
     """
     return (
         "set -euo pipefail; _summary_append() {{ :; }}; export -f _summary_append; "
-        f"source /opt/miniforge/etc/profile.d/conda.sh; conda activate {ENVS[env]}; {command}"
+        f"source {shlex.quote(CONDA_SH)}; conda activate {ENVS[env]}; {command}"
     )
 
 def _job(step, env, unit, command):

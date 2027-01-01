@@ -50,11 +50,10 @@ The synthetic tests use these files from `resources/`:
 | File | Used by |
 |------|---------|
 | `references/test_gene.fasta` | Steps 04-10 (main synthetic reference) |
-| `references/test_gene_with_intron.fasta` | Splice test (Test 5) |
+| `references/test_gene_with_intron.fasta` | Splice test (Test 4) |
 | `rpi_barcodes/RPI_Barcode_20nt.fasta` | Step 03 demux (Test 1) |
-| `primers/ccb3_default.txt` | Documents the default target primers (matches `config.sh`) |
-| `blast/mock_chrm/` | BLAST walk correction test (Test 6) |
-| `blast/mock_cdna/` | BLAST chimeric detection test (Test 6) |
+| `blast/mock_chrm/` | BLAST walk correction test (Test 5) |
+| `blast/mock_cdna/` | BLAST chimeric detection test (Test 5) |
 
 ## What the tests check
 
