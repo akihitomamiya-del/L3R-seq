@@ -198,8 +198,10 @@ echo "  (this takes a few minutes)"
 echo ""
 
 rm -rf "$REPO_ROOT/tests/output"
-if docker run --rm --user "$(id -u):$(id -g)" -v "$REPO_ROOT/tests:/workspace/tests" "$IMAGE" bash -c \
-    "cd /workspace && bash tests/run_tests.sh --skip-preprocess --no-viewer" 2>&1 | \
+# The Snakefile and config.yaml are not in the image, and tests 10 and 11 need them
+if docker run --rm --user "$(id -u):$(id -g)" -v "$REPO_ROOT/tests:/workspace/tests" \
+    -v "$REPO_ROOT/Snakefile:/workspace/Snakefile:ro" -v "$REPO_ROOT/config.yaml:/workspace/config.yaml:ro" \
+    "$IMAGE" bash -c "cd /workspace && bash tests/run_tests.sh --skip-preprocess --no-viewer" 2>&1 | \
     tee /tmp/docker_test.log | tail -5; then
     pass "Synthetic test suite passed"
 else

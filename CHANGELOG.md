@@ -25,6 +25,22 @@ All notable changes are documented here.
 - The Snakefile reads conda's shell functions from `L3RSEQ_CONDA_SH` when it is
   set. Only tests set it (`tests/light_conda`). Results do not change.
 
+### Tests
+
+- A library in which every molecule is known (`run_tests.sh --test known`):
+  641 made-up molecules with real genes, edited sites and read errors go
+  through steps 01 to 12 with both launchers and four sets of settings. Each
+  must come back as it was put in, or be gone. The results can be looked at in
+  the viewer, which is now also tested with them.
+- Every setting of `config.yaml` must reach its step, with both launchers
+  (`--test settings`). A new setting that is in none of its lists stops the
+  test.
+- `L3Rseq regions` is compared with tables written by hand, and the tables of
+  steps 10 and 11 of both launchers must be identical. Several older checks
+  compare exact values instead of ranges.
+- `run_tests.sh` counts every check of the scripts that it starts, and stops
+  when the test named with `--test` does not exist. It passed with 0 checks.
+
 ## [1.3.0] - 2026-12-31
 
 This release changes which reads form a molecule, how the consensus is

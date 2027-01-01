@@ -77,6 +77,14 @@ def test_bins_small_bins_and_table(tmp_path, order):
         "bin_name\treads\tstatus\numi10bins\t2\tkept\numi1bins\t1\tsmall\numi2bins\t3\tkept\n")
 
 
+@pytest.mark.parametrize("order", ["v1.2.10", "input"])
+def test_a_deep_bin_keeps_all_its_reads(tmp_path, order):
+    names = ["r%04d" % i for i in range(1201)]
+    res, out = run(tmp_path, "".join(map(record, names)), [("umi1", n) for n in names], order=order)
+    assert res.returncode == 0, res.stderr
+    assert read_names(out / "bins/0/umi1bins.fastq") == names
+
+
 def test_listing_order_of_the_blocks_as_bash_printed_it():
     w = load()
 

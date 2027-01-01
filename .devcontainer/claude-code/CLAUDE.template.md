@@ -183,7 +183,7 @@ bash tests/run_tests.sh --test 1h --no-viewer    # one block; list in docs/testi
 
 - One test run at a time in a checkout: they share `tests/output/`. The suites take
   several minutes, longer than the time limit of the Bash tool: run them in the
-  background. A wrong `--test` name passes with 0 checks, so read the number.
+  background.
 - Python files changed: `ruff check src/ tests/python/ scripts/`, `mypy src/l3rseq/`
   and `pytest tests/python/`, all from `/opt/miniforge/envs/l3rseq_py/bin/`, must
   pass before the commit. Launchers, step scripts or `records.py` changed: also the

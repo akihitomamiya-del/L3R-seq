@@ -1,13 +1,12 @@
 #!/usr/bin/env node
-// Viewer stress tests — exercises scale-dependent behaviors that synthetic
-// data (3 tracks, 3 samples, 1 gene) can never reach.
-//
-// Auto-discovers the largest dataset from the running viewer server.
-// Gracefully skips if no real data is available (exits 0, never breaks CI).
+// Viewer stress tests — what only shows with many tracks, samples and genes.
 //
 // Usage:
-//   node igv_viewer/test_stress.js              # auto-discover
-//   node igv_viewer/test_stress.js runs/LibCheck # explicit dataset
+//   node igv_viewer/test_stress.js known_molecules/labelling/run
+//       The dataset of test 10 of run_tests.sh (9 tracks, 3 samples, 3 genes), as on GitHub.
+//       With a named dataset nothing may be skipped.
+//   node igv_viewer/test_stress.js
+//       The largest dataset of the running viewer. Skips what it is too small for.
 //
 // Requires: viewer running (L3Rseq viewer --dir <dir>)
 "use strict";
@@ -16,7 +15,7 @@ const puppeteer = require("./node_modules/puppeteer");
 
 const BASE = "http://localhost:8080";
 const MIN_TRACKS = 8;   // below this, synthetic data — skip
-const MIN_SAMPLES = 6;
+const MIN_SAMPLES = 3;
 const MIN_GENES = 3;
 const PAGE_TIMEOUT = 20000;
 
@@ -333,7 +332,7 @@ async function main() {
   console.log("Dataset: " + dsName + " (" + totalTracks + " tracks, " +
     totalUmiSamples + " UMI samples, " + totalGenes + " genes)");
   console.log("========================================");
-  process.exit(failed > 0 ? 1 : 0);
+  process.exit(failed > 0 || (explicitDs && skipped > 0) ? 1 : 0);
 }
 
 main().catch(e => { console.error("Fatal:", e.message); process.exit(1); });

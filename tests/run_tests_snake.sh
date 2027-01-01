@@ -563,6 +563,21 @@ elif [ "$COV_FAIL" -gt 0 ]; then
     FAIL+=$COV_FAIL
 fi
 
+# 4d: the folders as a whole, with the header lines, the CSV files and the reports. Only test 8 of
+#     run_tests.sh, whose results the bash side can be, writes normalized counts.
+for dir in 10_csv 11_count; do
+    [ "$dir" != 10_csv ] || [ "$MODE" = "full" ] || continue
+    if differ=$(diff -rq -x gene_counts_normalized.tsv "$BASH_OUT/$dir" "$SNAKE_OUT/$dir" 2>&1); then
+        echo "  [OK]   $dir/ — all $(find "$SNAKE_OUT/$dir" -type f | wc -l) files identical"
+        OK+=1
+    else
+        echo "  [FAIL] $dir/ — not the same files:"
+        sed 's/^/         /' <<<"$differ"
+        DRIFT_FILES+=("$SNAKE_OUT/$dir")
+        FAIL+=1
+    fi
+done
+
 # ---------------------------------------------------------------------------
 # Summary
 # ---------------------------------------------------------------------------

@@ -102,18 +102,17 @@ touch -d '2019-01-01' "$d/in/ref.fa.fai"
 check_exact "stale .fai + read-only: staged copy used" \
     "$(_pr_readonly "$d/in/ref.fa" "$d/out")" "$d/out/reference/ref.fa"
 
-# The real permission check, where it can be tested (not as root)
-if [ "$(id -u)" -ne 0 ]; then
-    d=$(_pr_case perms); chmod a-w "$d/in/ref.fa" "$d/in"
-    if ! _reference_writable "$d/in/ref.fa"; then
-        pass "_reference_writable: false for a read-only folder"
-    else
-        fail "_reference_writable: true for a read-only folder"
-    fi
-    chmod u+w "$d/in"
-else
-    echo "  [SKIP] _reference_writable on a chmod'ed folder (running as root)"
-fi
+# The real permission check. Root can write everywhere, so root asks as the user "nobody".
+d=$(_pr_case perms); chmod a+x "$_PR_TMP" "$d"; chmod a+rw "$d/in/ref.fa"; chmod a+rwx "$d/in"
+as_user=(); [ "$(id -u)" -ne 0 ] || as_user=(setpriv --reuid=65534 --regid=65534 --clear-groups)
+_writable() {
+    "${as_user[@]}" bash -c 'source "$1"; _reference_writable "$2" && echo yes || echo no' _ \
+        "$PIPELINE_DIR/scripts/07_map.sh" "$d/in/ref.fa"
+}
+check_exact "_reference_writable: in a folder open to all" "$(_writable)" "yes"
+chmod a-w "$d/in/ref.fa" "$d/in"
+check_exact "_reference_writable: in a read-only folder" "$(_writable)" "no"
+chmod u+w "$d/in"
 
 unset -f samtools
 rm -rf "$_PR_TMP"

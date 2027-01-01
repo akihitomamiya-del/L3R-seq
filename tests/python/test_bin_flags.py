@@ -8,6 +8,7 @@ same for the optional third mark (``--low-reads``).
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -229,6 +230,11 @@ class TestCarryover:
         other = _bin("s2", 5, 3, end3=1104, umi=UMI_A)
         assert find_carryover(find_umi_pairs([donor, other])) == []
         assert len(find_carryover(find_umi_pairs([donor, other], end_tolerance=4))) == 1
+
+    def test_other_reference_is_a_chance_collision(self) -> None:
+        donor = _bin("s1", 1, 400, end3=1100, umi=UMI_A)
+        other = replace(_bin("s2", 5, 3, end3=1100, umi=UMI_A), ref="gene2")
+        assert find_carryover(find_umi_pairs([donor, other])) == []
 
     def test_similar_size_is_not_marked(self) -> None:
         a = _bin("s1", 1, 8, end3=1100, umi=UMI_A)

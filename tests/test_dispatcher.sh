@@ -195,6 +195,15 @@ _pf_check "--start-at must be a number" \
     "must be step numbers" --start-at four
 _pf_check "--start-at after --stop-at is an error" \
     "is after --stop-at" --start-at 7 --stop-at 4
+_pf_check "an intron that ends before it begins stops the run" \
+    "has start >= end" --rpi-fasta "$_RPI" --ref "$_REF" --introns 500-300
+_pf_check "introns that are no positions and no BED or GFF file stop the run" \
+    "is not a valid format" --rpi-fasta "$_RPI" --ref "$_REF" --introns introns.xls
+_pf_check "an unknown option stops the run" \
+    "Unknown option: --patern" --rpi-fasta "$_RPI" --ref "$_REF" --patern CT
+printf 'pattern: [CT\n' > "$_PF_TMP/broken.yaml"
+_pf_check "a config file that cannot be read stops the run" \
+    "broken.yaml could not be read" --config-file "$_PF_TMP/broken.yaml" --rpi-fasta "$_RPI" --ref "$_REF"
 
 # Steps 1-2 need none of these files.
 if "$L3RSEQ" run --input "$_PF_TMP/in" --outdir "$_PF_TMP/out_ok" --stop-at 2 >/dev/null 2>&1 \

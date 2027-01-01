@@ -263,6 +263,21 @@ else
     fail "overlaps differ after reversing the bin"
 fi
 
+# How racon is called with the shipped settings: its options (-w: one window for the 900 bases) and
+# the order of the reads. With other values a consensus comes out too, a slightly different one,
+# which no other test would notice. A stand-in writes them down and hands the sequence back.
+mkdir -p "$T/call/shim"
+awk 'BEGIN { srand(1); for (i = 0; i < 900; i++) s = s substr("ACGT", int(rand() * 4) + 1, 1); q = s; gsub(/./, "I", q)
+    n = split("r3 r1 r5 r2 r4", name, " "); for (i = 1; i <= n; i++) print "@" name[i] "\n" s "\n+\n" q }' > "$T/call/umi1bins.fastq"
+printf '%s\n' '#!/bin/bash' \
+    'echo "${@:1:$#-3} | $(cut -f 1 "${@:$#-1:1}" | xargs)" >> "$RACON_CALLS"; cat "${@:$#}"' > "$T/call/shim/racon"
+chmod +x "$T/call/shim/racon"
+RACON_CALLS="$T/call/calls" PATH="$T/call/shim:$PATH" LONGREAD_UMI_PATH="$PIPELINE_DIR/longread_umi_L3Rseq" \
+    bash "$PIPELINE_DIR/longread_umi_L3Rseq/scripts/consensus_racon.sh" \
+    -d "$T/call" -o "$T/called" -t 1 -r 1 -p 'lr:hq -f 50' > "$T/called.log" 2>&1
+check_exact "racon is called with these options and this order of the reads" \
+    "$(sort -u "$T/call/calls")" "-t 1 -m 8 -x -6 -g -8 -w 900 --no-trimming | r1 r2 r3 r4 r5"
+
 # Step 05 can be invoked on external bins, skipping step 04. Racon
 # identifies a read by its first header word. Never collapse duplicate IDs
 # in seed selection or polish an incomplete record.

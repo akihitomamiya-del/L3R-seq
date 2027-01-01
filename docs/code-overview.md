@@ -570,8 +570,11 @@ for looking at tracks and taking headless screenshots.
 
 | File | What it tests |
 |---|---|
-| `tests/run_tests.sh` | The pipeline on synthetic data through `L3Rseq`: steps 01-10, error cases, both UMI methods, SLAM-type counting, splicing, BLAST, gene counting, the viewer API. 314 checks, 233 of them with `--quick`. |
-| `tests/run_tests_snake.sh` | Snakemake against the dispatcher: step 09 and 11 output must be identical. |
+| `tests/run_tests.sh` | The pipeline on synthetic data through `L3Rseq`: steps 01-10, error cases, both UMI methods, SLAM-type counting, splicing, BLAST, gene counting, the viewer API, and the three files below. 399 checks, 310 of them with `--quick`. |
+| `tests/known_molecules/` | A library in which every molecule is known, through steps 01-12 with both launchers (TEST 10). |
+| `tests/test_settings.py` | Every setting of `config.yaml` reaches its step, with both launchers (TEST 11). |
+| `tests/test_regions.sh` | The table of `L3Rseq regions` from each kind of input (in TEST 8). |
+| `tests/run_tests_snake.sh` | Snakemake against the dispatcher: the output of steps 09, 10 and 11 must be identical. |
 | `tests/python/` | pytest for `src/l3rseq/` and the Python scripts of steps 04 and 05. |
 | `tests/test_run_folders.py` | A small library through both launchers in every supported use of a [run folder](run-folders.md), and what is refused. The tables must be those of a run made in one go. |
 | `tests/test_input_audit.py`, `test_launcher_audit.py`, `test_mapping_audit.py` | Damaged, empty and misnamed input of steps 01 to 03; options of both launchers; alignments of step 07. |
@@ -581,7 +584,7 @@ for looking at tracks and taking headless screenshots.
 | `tests/light_conda/` | A conda that changes the environment without starting Python, for tests that start the launchers very often. |
 | `tests/test_dispatcher.sh` | `L3Rseq` argument handling. |
 | `tests/test_umic_seq.py`, `tests/test_plot_umi_bins.py` | Unit tests that need the `UMIC-seq` and `analysis` environments. |
-| `igv_viewer/test_buttons.js`, `test_stress.js` | The viewer in a headless browser (Puppeteer); the stress test needs a real dataset. |
+| `igv_viewer/test_buttons.js`, `test_stress.js` | The viewer in a headless browser (Puppeteer). The stress test uses a run of TEST 10, or the largest dataset that the viewer shows. |
 | `tests/test_docker_image.sh`, `test_bind_mount.sh` | The Docker image; run on the host, not in the container. |
 | `tests/test_real_data.sh` | Checks on a run with your own data. |
 | `tests/generators/` | Scripts that made the synthetic test data. |

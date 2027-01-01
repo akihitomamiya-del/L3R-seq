@@ -86,7 +86,7 @@ jobs:
           ./L3Rseq viewer --dir tests/output &
           sleep 2
           curl -sf http://localhost:8080/healthz || { echo "Viewer failed to start"; exit 1; }
-          cd igv_viewer && node test_buttons.js && node test_stress.js
+          cd igv_viewer && node test_buttons.js && node test_stress.js known_molecules/labelling/run
       - name: Stop viewer
         if: always()
         run: |
@@ -195,7 +195,7 @@ jobs:
         run: |
           export PATH="/opt/miniforge/bin:/opt/miniforge/condabin:$PATH"
           source activate l3rseq_py
-          ruff check src/ tests/python/ scripts/
+          ruff check src/ tests/python/ scripts/ tests/known_molecules/ tests/test_settings.py
       - name: Type-check with mypy
         shell: bash
         run: |

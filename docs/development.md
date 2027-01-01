@@ -38,7 +38,7 @@ Several tools are available for inspecting and verifying the viewer during devel
 - **$\color{red}{\textsf{DEV}}$ overlay** — click the button in the bottom-right corner to toggle. Hover over any element to see its component name and CSS selector. Right-click copies the label to clipboard.
 - **Puppeteer screenshots** — headless Chrome captures of any page for visual verification. IGV.js canvases appear blank in headless mode, but layout, headers, controls, and non-canvas elements are visible.
 - **Puppeteer DOM tests** — `npm test` in `igv_viewer/` runs the automated checks (dataset loading, track toggles, display modes, etc.; how many run depends on the datasets the viewer finds).
-- **Stress tests** — `npm run test:stress` exercises scale-dependent behaviors with real data (track caps, barcode toggling, cross-page navigation).
+- **Stress tests** — `npm run test:stress` checks what only shows with many tracks, samples and genes (track caps, barcode toggling, cross-page navigation), on the largest dataset of the viewer. GitHub gives it a run of the known molecules ([testing.md](testing.md#known-molecules)).
 - **API smoke tests** — curl-based checks that all endpoints return valid JSON and correct HTTP status codes.
 
 In the L3Rseq Pipeline (AI Agent Sandbox), Claude can use these tools directly — taking screenshots, running tests, and inspecting DOM state to verify its own changes without manual checking.
