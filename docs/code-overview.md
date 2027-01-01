@@ -508,7 +508,9 @@ Plots of UMI bin sizes from step 04 (run in the `analysis` environment).
 
 ### `scripts/bump-version.sh`
 Sets the version in `L3Rseq`, `CITATION.cff` and `CHANGELOG.md` for a
-release.
+release. It also shows the image tag of the Bayes dev container, which is to
+be reviewed when the new image is published
+(`.devcontainer/claude-code-bayes/README.md`).
 
 ## UMI code (`longread_umi_L3Rseq/`)
 

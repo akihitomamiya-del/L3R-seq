@@ -39,25 +39,71 @@ because a container was rebuilt.
   `/workspace`); the tag only fixes the *tools* (minimap2, samtools, racon,
   LoFreq, ...). `../claude-code/` follows `latest`.
 
-To move to newer versions on purpose, see the header of
-`bayes-env/install.sh` (env) or change `L3RSEQ_IMAGE_TAG` (tools), rebuild,
-and run the check below.
+To move the env to newer versions on purpose, see the header of
+`bayes-env/install.sh`.
 
-## After every build
+**After every release of the pipeline, review `L3RSEQ_IMAGE_TAG`.**
+`git diff <old tag> <new tag> -- .devcontainer/build/Dockerfile` shows which
+tools change. Set the new tag when the image of the release is published and
+tested, not before: the test of the pull request builds on that image. Then
+rebuild as described below.
 
-```bash
-bash .devcontainer/claude-code-bayes/check-bayes-env.sh
-```
+## Rebuilding: checklist
 
-It takes under a minute and reports whether the env matches the lock, then
-runs a small fit with NumPyro (CPU, and GPU if there is one), BlackJAX (CPU),
-PyMC + nutpie and CmdStan. A missing GPU is reported as skipped, not as a failure; if you
-expected one, check `nvidia-smi` on the host and
-`docker info | grep -i nvidia`.
+A rebuild replaces the container. `/workspace` (a folder of the host) and the
+volumes stay: `/runs`, `~/.claude`, `~/.codex`, `~/.gemini` and the shell
+history. Everything else in the container is lost.
 
-Notes for the GPU (RTX 5090, October 2026): enable float64
-(`jax.config.update("jax_enable_x64", True)`), and set
-`XLA_FLAGS=--xla_gpu_enable_triton_gemm=false` if NUTS aborts while compiling.
+**Before**
+
+1. No job is running, and every agent session has written down where it stands.
+2. Files worth keeping are copied out of `/tmp` and the home folder. The
+   GitHub login is lost too: run `gh auth login` again afterwards.
+3. The wanted branch is checked out. The rebuild reads `devcontainer.json`
+   from the checkout, so an old branch brings the old image back:
+   `grep L3RSEQ_IMAGE_TAG .devcontainer/claude-code-bayes/devcontainer.json`
+4. On the host, about 30 GB are free and `nvidia-smi` works. The locked
+   packages are CUDA 12.9: use NVIDIA driver 575 or newer. With a broken
+   driver the container does not start; the comment at `hostRequirements` in
+   `devcontainer.json` says how to start it on the CPU only.
+5. The image of the present container is noted (`docker ps`). It is the way
+   back, so prune no images before the checks below have passed.
+
+**Rebuild:** "Dev Containers: Rebuild Container" in VS Code.
+
+**After**
+
+6. Run the check (half a minute). Every line must say `[PASS]`:
+
+   ```bash
+   bash .devcontainer/claude-code-bayes/check-bayes-env.sh
+   ```
+
+   | Part | A `[FAIL]` or `[SKIP]` means |
+   |---|---|
+   | Pipeline tools | The container was built on another release than the code expects (step 3). `status 132`: the processor is too old for this racon, which needs AVX2. |
+   | Lock file | A locked package could not be installed and the env was solved afresh. Do not compare new fits with old ones. |
+   | CPU: NumPyro, BlackJAX, PyMC + nutpie, CmdStan | The named package does not work. |
+   | GPU: NumPyro | `[SKIP]`: the container has no GPU and JAX uses the CPU. If you expected one, look at `nvidia-smi` and `docker info \| grep -i nvidia` on the host. |
+
+7. Run the pipeline with the new tools (a few minutes; this stops a running
+   viewer):
+
+   ```bash
+   PATH=/opt/miniforge/condabin:$PATH bash tests/run_tests.sh --quick --no-viewer
+   ```
+
+## Notes for the GPU
+
+Seen with an RTX 5090:
+
+- Enable float64: `jax.config.update("jax_enable_x64", True)`.
+- Set `XLA_FLAGS=--xla_gpu_enable_triton_gemm=false` if NUTS aborts while
+  compiling.
+- Two runs with the same seed can give slightly different draws, because XLA
+  chooses its routines by timing them at every start. With
+  `--xla_gpu_autotune_level=0` they are the same. Try how fast your model is
+  with it.
 
 ## Switching from the AI Agent Sandbox container
 

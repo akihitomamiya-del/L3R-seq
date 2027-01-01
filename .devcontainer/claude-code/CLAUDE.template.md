@@ -146,7 +146,8 @@ These mistakes give no error message:
 - Release: `bash scripts/bump-version.sh X.Y.Z`, review and commit what it changed,
   then tag that commit `vX.Y.Z`. A tag with a hyphen (`vX.Y.Z-rc1`) is also
   published but never becomes `:latest`: use one after a change of the Dockerfile,
-  which cannot be built in this container.
+  which cannot be built in this container. When the image is published, review
+  `L3RSEQ_IMAGE_TAG` of the Bayes container (`.devcontainer/claude-code-bayes/README.md`).
 - This file is a copy of the template in `.devcontainer/claude-code/`, made when
   the container is created, so that only Claude inside the container reads it. A
   change made only in the copy is lost at the next rebuild. Put no CLAUDE.md at
