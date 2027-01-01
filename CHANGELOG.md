@@ -4,6 +4,14 @@ All notable changes are documented here.
 
 ## [Unreleased]
 
+### Dev containers
+
+- The Bayes container is built on the image of v1.3.0. Its `bayes` environment
+  is unchanged. `check-bayes-env.sh` now also checks the pipeline tools: the
+  versions that the Dockerfile fixes, and the patched racon. Its README has a
+  checklist for a rebuild, and `scripts/bump-version.sh` reminds of the image
+  tag at every release.
+
 ## [1.3.0] - 2026-12-31
 
 This release changes which reads form a molecule, how the consensus is

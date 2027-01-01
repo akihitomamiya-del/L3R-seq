@@ -1,22 +1,26 @@
 #!/usr/bin/env bash
-# Check the `bayes` conda env of the "AI Agent Sandbox + Bayes" dev container.
+# Check the "AI Agent Sandbox + Bayes" dev container: the tools of the pipeline
+# image it is built on, and the `bayes` conda env.
 #
 #   bash .devcontainer/claude-code-bayes/check-bayes-env.sh
 #
-# Run it after every container (re)build. It takes one to two minutes and
-# checks, in this order:
-#   1. the env exists, and whether its packages are the ones in the lock file
+# Run it after every container (re)build (README.md has the whole checklist).
+# It takes about half a minute and checks, in this order:
+#   1. the pipeline tools are those that the checked-out code expects: the
+#      package versions fixed in ../build/Dockerfile, and the patched racon;
+#   2. the env exists, and whether its packages are the ones in the lock file
 #      (bayes-env/conda-linux-64.lock) or a fresh solve;
-#   2. NumPyro NUTS on the CPU (float64);
-#   3. the same on the GPU, if the container has one (skipped otherwise);
-#   4. BlackJAX NUTS with window adaptation on the CPU (float64);
-#   5. PyMC with the nutpie sampler;
-#   6. CmdStanPy: compile and run a small Stan program;
-#   7. ArviZ reads the results.
+#   3. NumPyro NUTS on the CPU (float64);
+#   4. the same on the GPU, if the container has one (skipped otherwise);
+#   5. BlackJAX NUTS with window adaptation on the CPU (float64);
+#   6. PyMC with the nutpie sampler;
+#   7. CmdStanPy: compile and run a small Stan program;
+#   8. ArviZ reads the results.
 # Exit status 0 = nothing failed (a skipped GPU check does not count).
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "$HERE/../.." && pwd)"
 ENV_DIR=/opt/miniforge/envs/bayes
 LOCK="$HERE/bayes-env/conda-linux-64.lock"
 FAILED=0
@@ -24,6 +28,33 @@ FAILED=0
 ok()   { echo "  [PASS] $1"; }
 bad()  { echo "  [FAIL] $1"; FAILED=$((FAILED + 1)); }
 skip() { echo "  [SKIP] $1"; }
+
+echo "== pipeline tools, image tag in devcontainer.json: $(grep -o '"L3RSEQ_IMAGE_TAG": "[^"]*"' "$HERE/devcontainer.json" | cut -d'"' -f4) =="
+# A failure here: the container was built on another release than the
+# checked-out code expects, or devcontainer.json has changed since.
+if out=$(/opt/miniforge/bin/python - "$REPO/.devcontainer/build/Dockerfile" <<'PY'
+"""Are the packages that the Dockerfile fixes as name=version installed?"""
+import glob
+import re
+import sys
+
+text = open(sys.argv[1]).read().replace("\\\n", " ")
+fixed = {(env, *package.split("="))
+         for env, packages in re.findall(r"mamba (?:create|install) -y -n (\S+)([^&|]*)", text)
+         for package in re.findall(r"(?<=\s)[\w.-]+=[\w.]+(?=\s)", packages)}
+# (on arm64 lofreq can come from pip)
+missing = [f"{env}: {name} {version}" for env, name, version in sorted(fixed)
+           if not glob.glob(f"/opt/miniforge/envs/{env}/conda-meta/{name}-{version}[-.]*.json")
+           and not glob.glob(f"/opt/miniforge/envs/{env}/lib/python*/site-packages/{name}-{version}*")]
+print("not installed: " + ", ".join(missing) if missing else f"{len(fixed)} package versions as in the Dockerfile")
+sys.exit(bool(missing) or not fixed)
+PY
+); then ok "$out"; else bad "$out"; fi
+if out=$(bash "$REPO/tests/check_racon.sh" /opt/miniforge/envs/longread_umi/bin/racon 1.5.0-bounded 2>&1); then
+    ok "racon 1.5.0-bounded gives the sequences of the original racon"
+else
+    bad "racon: $out"
+fi
 
 echo "== bayes env =="
 if [ ! -x "$ENV_DIR/bin/python" ]; then
@@ -222,8 +253,8 @@ run_check "CmdStanPy" "" "$WORK/stan_check.py" "$WORK"
 
 echo ""
 if [ "$FAILED" -eq 0 ]; then
-    echo "bayes env: all checks passed."
+    echo "All checks passed."
 else
-    echo "bayes env: $FAILED check(s) FAILED."
+    echo "$FAILED check(s) FAILED."
     exit 1
 fi

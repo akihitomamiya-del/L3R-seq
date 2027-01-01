@@ -44,3 +44,9 @@ echo "Version bumped to $NEW_VERSION:"
 grep "^version:" "$SCRIPT_DIR/CITATION.cff"
 grep "^VERSION=" "$SCRIPT_DIR/L3Rseq"
 head -8 "$SCRIPT_DIR/CHANGELOG.md" | grep "## \["
+
+# The Bayes container stays on the image named in its devcontainer.json.
+echo ""
+echo "When the image of v$NEW_VERSION is published and tested, review the pin of the Bayes container"
+echo "(.devcontainer/claude-code-bayes/README.md). It is now:"
+grep '"L3RSEQ_IMAGE_TAG"' "$SCRIPT_DIR/.devcontainer/claude-code-bayes/devcontainer.json"
