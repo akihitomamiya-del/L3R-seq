@@ -572,7 +572,7 @@ for looking at tracks and taking headless screenshots.
 |---|---|
 | `tests/run_tests.sh` | The pipeline on synthetic data through `L3Rseq`: steps 01-10, error cases, both UMI methods, SLAM-type counting, splicing, BLAST, gene counting, the viewer API, and the three files below. 399 checks, 310 of them with `--quick`. |
 | `tests/known_molecules/` | A library in which every molecule is known, through steps 01-12 with both launchers (TEST 10). |
-| `tests/test_settings.py` | Every setting of `config.yaml` reaches its step, with both launchers (TEST 11). |
+| `tests/test_settings.py` | The settings of `config.yaml` reach their steps, with both launchers (TEST 11). |
 | `tests/test_regions.sh` | The table of `L3Rseq regions` from each kind of input (in TEST 8). |
 | `tests/run_tests_snake.sh` | Snakemake against the dispatcher: the output of steps 09, 10 and 11 must be identical. |
 | `tests/python/` | pytest for `src/l3rseq/` and the Python scripts of steps 04 and 05. |

@@ -95,6 +95,8 @@ async function main() {
   // TEST 1: Alignment page — scale + track cap
   // =========================================================================
   console.log("[Test 1] Alignment page — track loading at scale");
+  if (dsName.endsWith("known_molecules/labelling/run"))     // the page shows 8 of its 9 tracks
+    assert(totalTracks === 9, "Tracks of this dataset: " + totalTracks + " (expected 9)");
   await page.goto(BASE + "/?name=" + enc, { waitUntil: "networkidle0", timeout: PAGE_TIMEOUT });
 
   const igvTracks = await page.evaluate(() =>

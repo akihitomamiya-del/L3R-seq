@@ -23,8 +23,13 @@ from l3rseq.records import _setting as in_a_record  # noqa: E402  (for a file: i
 
 STEPS = {f"{n:02}" for n in range(1, 13)}
 OTHER = {
+    "adapter_fwd": "CAAGCAGAAGACGGCATACGAGATNNNNNNGTGACTGGAGTTCCTTGGCACCCGAGAATTCCA;min_overlap=62",
+    "adapter_rev": "TGGAATTCTCGGGTGCCAAGGAACTCCAGTCACNNNNNNATCTCGTATGCCGTCTTCTGCTTG;min_overlap=62",
     "error_rate": 0.15,
     "demux_error_rate": 0, "demux_min_overlap": 18, "demux_drop_ambiguous": True,
+    # Without the switch this 3' flank, the default until v1.2.10, is read as ...GGA
+    "umi_len": 14, "umi_flank5": "TGAC",
+    "umi_flank3": "TGGAATTCTCGGGTGCCAAGGC", "umi_flank3_literal": True,
     "umi_flank_errors": 2, "umi_size_thresh": 2, "umi_join_ratio": 7, "umi_join_length_tol": 15,
     "consensus_rounds": 3, "consensus_preset": "lr:hq -f 40", "consensus_racon_args": "-m 5",
     "consensus_window": 900, "consensus_run_vote": False,
@@ -32,18 +37,17 @@ OTHER = {
     "map_preset": "map-ont", "map_second_pass": "-k11 -w5 -n2 -m20 -s45",
     "pattern": "CT,AG", "min_af": 0.02, "lofreq_args": "--no-baq", "lofreq_strand_filter": True,
     "count_pattern": "TC", "introns": "100-300", "clip_thresh": 45, "repair_indel_pairs": True,
-    "restore_clipped_ends": True, "keep_chimeric": True,
+    "restore_clipped_ends": True, "keep_chimeric": True, "exclude_conversions": "excluded.tsv",
     "blast_db": "resources/blast/mock_chrm/mock_chrm_db",
     "blast_db2": "resources/blast/mock_cdna/mock_cdna_db",
     "flag_bins": True, "flag_low_reads": True, "low_reads_span": 20,
     "regions": "tests/data/test_regions.tsv", "housekeeping": "test_gene",
     "min_frac": 0.5, "min_mapq": 5,
-}   # and exclude_conversions, a file in the folder
-# These keep the shipped value: the files and the build of the reads, and skip_correct, which leaves
-# out steps 08-10 (run_tests_snake.sh --mode skip-correct)
-AS_SHIPPED = set(
-    "input_dir output_dir ref rpi_fasta concat_prefix threads adapter_fwd adapter_rev adapter_trim3"
-    " umi_len umi_flank5 umi_flank3 umi_flank3_literal target_rev skip_correct".split())
+}
+SWITCHES = {"umi_flank3_literal", "flag_bins"}     # not in a record: seen in umi_flank3 and step 12
+# These keep the shipped value here. test_run_folders.py changes them
+AS_SHIPPED = set("input_dir output_dir ref rpi_fasta concat_prefix threads adapter_trim3 target_rev"
+                 " skip_correct".split())
 # Not tested: the other UMI method and its settings
 UMIC_SEQ = set("umi_method umi_probe umi_loc umi_min_probe_score umi_aln_thresh umi_cluster_steps"
                " umi_sample_size".split())
@@ -58,12 +62,12 @@ def differences(run, cfg):
                 if name in cfg and name not in UMIC_SEQ:
                     seen.add(name)
                     if value != in_a_record(name, cfg[name]):
-                        wrong.add(f"step {step} was given {name} = {value or 'nothing'}, "
-                                  f"the config file has {cfg[name] or 'nothing'}")
+                        wrong.add(f"step {step} was given {name} = {value!r}, "
+                                  f"the config file has {cfg[name]!r}")
     steps = {path.name[:2] for path in (run / ".l3rseq").iterdir()}
     if steps != STEPS:
         wrong.add(f"records of the steps {' '.join(sorted(steps))}")
-    if unseen := set(OTHER) - seen - {"flag_bins"}:     # it switches step 12 on
+    if unseen := set(OTHER) - seen - SWITCHES:
         wrong.add(f"in no record: {', '.join(sorted(unseen))}")
     return sorted(wrong)
 
@@ -91,12 +95,13 @@ def main():
     folder = Path(sys.argv[1]).resolve()
     (folder / "snakemake").mkdir(parents=True)
     shipped = yaml.safe_load((TREE / "config.yaml").read_text())
-    if new := set(shipped) ^ set(OTHER) ^ AS_SHIPPED ^ UMIC_SEQ ^ {"exclude_conversions"}:
+    if new := set(shipped) ^ set(OTHER) ^ AS_SHIPPED ^ UMIC_SEQ:
         sys.exit(f"Add to OTHER in {__file__}: {', '.join(sorted(new))}")
-    (folder / "excluded.tsv").write_text("test_gene\t584TC\n")
-    cfg = shipped | OTHER | {"exclude_conversions": str(folder / "excluded.tsv")}
+    (folder / OTHER["exclude_conversions"]).write_text("test_gene\t584TC\n")
+    cfg = shipped | OTHER
     for name in "input_dir", "ref", "rpi_fasta", "regions", "blast_db", "blast_db2":
         cfg[name] = str(TREE / cfg[name])
+    cfg["exclude_conversions"] = str(folder / cfg["exclude_conversions"])
     (folder / "cfg.yaml").write_text(yaml.safe_dump(cfg))
     commands = {
         "Snakemake": [Path(sys.executable).with_name("snakemake"), "-s", TREE / "Snakefile",

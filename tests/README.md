@@ -5,9 +5,9 @@ Automated tests for verifying the L3Rseq pipeline on synthetic data.
 ## Quick start
 
 ```bash
-bash tests/run_tests.sh --quick           # smoke test (~3 min, 310 checks)
-bash tests/run_tests.sh --skip-preprocess  # steps 04-10 only (~40s)
-bash tests/run_tests.sh                    # all steps (399 checks)
+bash tests/run_tests.sh --quick            # small suite (~3 min, 310 checks)
+bash tests/run_tests.sh --skip-preprocess  # without blocks 1 and 1b (~3 min, 387 checks)
+bash tests/run_tests.sh                    # full suite (~4 min, 399 checks)
 bash tests/run_tests.sh --no-viewer        # skip IGV viewer after tests
 ```
 
@@ -77,8 +77,8 @@ The synthetic tests use these files from `resources/`:
 | BLAST walk correction | exact | per-read CIGAR before→after checked |
 | BLAST chimeric detection | exact | cDNA-matching clips removed |
 | BLAST translocation | exact | ChrM-matching clips flagged TL:i:1 |
-| Known molecules, final tables | exact | every molecule as it was put in, or gone; the few accepted differences are in `known_molecules/check.py` |
-| Settings | exact | every setting of `config.yaml` in the records of its step |
+| Known molecules, final tables | exact | every molecule as it was put in, or gone; those of 2 to 4 reads may have up to two wrong bases (all rules: `known_molecules/check.py`) |
+| Settings | exact | 43 of the 59 settings of `config.yaml` in the records of their steps (the others: docs/testing.md, Test 11) |
 | Gene regions (GFF, BED, coordinates, reads) | exact | tables written by hand |
 | Gene counting | tolerant | total counted vs flagstat (±20%); exact for the known molecules |
 | BED/TSV equivalence | exact | BED-derived counts match TSV counts |

@@ -9,8 +9,8 @@ Accepted beside the true values:
   lower there, for example because the gene goes on with A like the tail. Not for the molecules that
   were made for a correction of step 09.
 - a tail that is one base or 5 % longer or shorter, if this is the middle length of its reads.
-- a start and an end within 3 bases for molecules of 2 to 4 reads: they cannot outvote all mistakes.
-- the length of tails that step 05 lists as not measured (runs_left_open.tsv).
+- up to 2 wrong bases in molecules of 2 to 4 reads, which cannot outvote all mistakes. 4 of 5 such
+  molecules must have none.
 """
 import csv
 import gzip
@@ -21,6 +21,7 @@ from collections import Counter, defaultdict
 from typing import NamedTuple
 
 import yaml
+from library import edits_between
 
 csv.field_size_limit(10**9)
 LABEL = "TC"
@@ -78,11 +79,12 @@ def follow(start, cigar, seq, gene, scores, borders=()):
 
 
 def alike(got, want, slack):
-    """The same runs of letters, each as long as it should be within `slack` letters."""
+    """The same runs of letters. Runs of A, and other long ones, may be `slack` letters off."""
     got, want = ([(run[0][0], len(run[0])) for run in re.finditer(r"A+|C+|G+|T+", seq)]
                  for seq in (got, want))
     return [letter for letter, _ in got] == [letter for letter, _ in want] and all(
-        abs(a - b) <= slack for (_, a), (_, b) in zip(got, want, strict=True))
+        abs(a - b) <= (slack if letter == "A" or b > 4 else 0)
+        for (letter, a), (_, b) in zip(got, want, strict=True))
 
 
 class Row:
@@ -115,8 +117,13 @@ class Row:
         return common(self.start, self.end) - sum(
             common(p, p + length - 1) for p, length in self.introns)
 
-    def has(self, p):
-        return self.covers(p, p) == 1
+    def bases(self):
+        """The positions of the gene where it has a base: not the deleted ones, not the introns."""
+        p = self.start
+        for length, what in re.findall(r"(\d+)([MDN])", self.cigar):
+            if what == "M":
+                yield from range(p, p + int(length))
+            p += int(length)
 
 
 class Molecule:
@@ -142,30 +149,32 @@ class Molecule:
         self.only_true_place = self.kind in MADE_FOR and (
             MADE_FOR[self.kind] is None or cfg[MADE_FOR[self.kind]])
 
-    def compare(self, row, *, reads, tail_not_measured, more_in_front, variant):
+    def compare(self, row, *, reads, in_front, variant):
         """What is wrong with its row. `reads`: the raw reads that step 04 put into its group."""
         if row.gene != self.gene:
             return [f"gene {row.gene}, not {self.gene}"]
         found = follow(row.start, row.cigar, row.seq, self.gene_seq, self.scores, self.borders)
         wrong = self.row_itself(row, found, variant)
+        if len(reads) != row.reads:
+            wrong.append(f"{len(reads)} reads in its group, but {row.reads} in its name")
         if self.reads < 5:
-            if abs(row.start - self.start - 1) > 3 or abs(found.end - self.end) > 3:
-                wrong.append(f"from {row.start} to {found.end}, not {self.start + 1} to {self.end}")
+            truth = self.part + self.rest
+            tail_too_long = found.end + len(found.behind) - self.end - len(self.rest)
+            if abs(row.start - self.start - 1) > 3 or abs(tail_too_long) > 2:
+                wrong.append(f"from {row.start} to {found.end} and {len(found.behind)} behind it, "
+                             f"not {self.start + 1} to {self.end} and {len(self.rest)}")
+            if row.seq != truth and edits_between(row.seq, truth) > 2:
+                wrong.append(f"sequence {row.seq}, not {truth}")
             return wrong
 
         # The sequence: the part of the gene with all changes, then the tail
-        tail_not_measured = tail_not_measured and len(self.tail) > 60
         before, its_part, rest = row.seq.partition(self.part)
-        if tail_not_measured and not its_part:  # the bases right before such a tail can be wrong
-            if self.part[:-3] in row.seq and abs(found.end - self.end) <= 3:
-                return wrong
-        if not its_part or before and not more_in_front:
-            return [*wrong, f"sequence {row.seq}, not {self.part}{self.rest}"]
-        if not tail_not_measured:
-            slack = 0 if self.no_errors else max(1, 0.05 * len(self.tail))
-            if not alike(rest, self.rest, slack):
-                wrong.append(f"behind the gene {rest}, not {self.rest}")
-            wrong += self.middle_length(row, reads)
+        if not its_part or before != in_front:
+            return [*wrong, f"sequence {row.seq}, not {in_front}{self.part}{self.rest}"]
+        slack = 0 if self.no_errors else max(1, 0.05 * len(self.tail))
+        if not alike(rest, self.rest, slack):
+            wrong.append(f"behind the gene {rest}, not {self.rest}")
+        wrong += self.middle_length(row, reads)
         return wrong + self.place(row, found, rest) + self.splicing(row)
 
     def row_itself(self, row, found, variant):
@@ -212,11 +221,10 @@ class Molecule:
                     if all(abs(int(change[:-2]) - border) >= 10 for border in self.borders)}
 
         got, want = away_from_borders(found.changes), away_from_borders(self.changes)
-        if (row.start, found.end, got) == (self.start + 1, end, want):
+        right = (row.start, found.end, got) == (self.start + 1, end, want)
+        if found.score >= self.score and (right or not self.only_true_place):
             return []
-        if found.score >= self.score and not self.only_true_place:
-            return []
-        return [f"from {row.start} to {found.end}, not {self.start + 1} to {end}; "
+        return [f"{row.cigar} from {row.start} to {found.end}, not {self.start + 1} to {end}; "
                 f"changes too many: {sorted(got - want)}, missing: {sorted(want - got)}"]
 
     def splicing(self, row):
@@ -247,8 +255,8 @@ class Check:
         self.genes = {name[1:]: seq for name, seq in zip(lines[::2], lines[1::2], strict=False)}
         self.main = next(iter(self.genes))
         self.fewest_reads = self.cfg["umi_size_thresh"]
-        self.primer_stays = not self.cfg["target_fwd"]
-        self.wrong, self.n_right, self.n_gone = [], 0, 0
+        self.primer, self.primer_stays = truth["primer"], not self.cfg["target_fwd"]
+        self.wrong, self.n_right, self.n_gone, self.few = [], 0, 0, []
         self.molecules, self.rows = {}, {}
         for sample, molecules in truth["molecules"].items():
             for m in molecules:
@@ -267,6 +275,8 @@ class Check:
             self.step_10(sample)
             self.step_07(sample)
             self.step_08(sample)
+        if sum(self.few) < 0.8 * len(self.few):
+            self.wrong.append(f"2 to 4 reads: {sum(self.few)} of {len(self.few)} without a mistake")
         self.step_11()
         self.summary()
 
@@ -286,8 +296,6 @@ class Check:
                 row = Row(line)
                 rows[umi[row.name]].append(row)
         self.rows[sample] = [row for group in rows.values() for row in group]
-        left_open = read_table(self.run / "05_consensus" / sample / "runs_left_open.tsv")
-        not_measured = {row["bin"] for row in left_open}
         reads = self.reads_of_groups(sample)
         for m in self.molecules[sample]:
             group = rows.pop(m.umi, [])
@@ -297,11 +305,12 @@ class Check:
                 wrong = []
             else:
                 row = group[0]
-                primer_in_front = m.primer and not m.usual_start
+                primer_in_front = self.primer if m.primer and not m.usual_start else ""
                 wrong = m.compare(
-                    row, reads=reads[row.name], tail_not_measured=f"{row.name}bins" in not_measured,
-                    more_in_front=self.primer_stays and bool(m.front or primer_in_front),
-                    variant=self.variant)
+                    row, reads=reads[row.name], variant=self.variant,
+                    in_front=m.front + primer_in_front if self.primer_stays else "")
+                if m.reads < 5:
+                    self.few.append(row.seq == m.part + m.rest)
                 # Reads with several mistakes in the UMI are lost, or go to another one close by
                 most = m.reads + (4 if m.second_umi else 0) + (m.kind == "UMIs one base apart")
                 if not m.reads / 2 <= row.reads <= most:
@@ -365,8 +374,13 @@ class Check:
     def step_11(self):
         """Every line of every table, worked out from the rows of step 10."""
         folder, housekeeping = self.run / "11_count", self.cfg["housekeeping"].split(",")
-        want = {name: [] for name in (
-            "gene_counts_all.tsv", "gene_counts_normalized.tsv", "isoform_discovery.tsv")}
+        columns = {
+            "gene_counts_all.tsv": "gene sample total_count splice_pattern pattern_count",
+            "gene_counts_normalized.tsv":
+                "gene sample level splice_pattern count hk_gene hk_count ratio",
+            "isoform_discovery.tsv": "barcode gene splice_pattern pooled_count n_samples"
+                                     " samples_with_pattern pct_of_gene"}
+        want = {name: [] for name in columns}
         isoforms = {}                       # sample, region: how many molecules with which introns
         for sample, rows in self.rows.items():
             flat = sample.replace("/", "_")
@@ -375,13 +389,10 @@ class Check:
                 isoforms[sample, region] = Counter(
                     ",".join(f"{p}:{length}" for p, length in row.introns) or "none"
                     for row in rows if row.gene == gene and row.covers(first, last) >= least)
-                lines = open(folder / "coverage" / f"{flat}_{region}.depth.tsv")
-                depth = {int(p): int(n) for _, p, n in (line.split("\t") for line in lines)}
-                middle = (first + last) // 2
-                here = sum(row.gene == gene and row.has(middle) for row in rows)
-                if len(depth) != last - first + 1 or depth[middle] != here:
-                    self.wrong.append(f"{sample}: depth of {region} at {middle} is "
-                                      f"{depth.get(middle)}, not {here}; {len(depth)} lines")
+                here = Counter(p for row in rows if row.gene == gene for p in row.bases())
+                depth = (folder / "coverage" / f"{flat}_{region}.depth.tsv").read_text()
+                if depth != "".join(f"{gene}\t{p}\t{here[p]}\n" for p in range(first, last + 1)):
+                    self.wrong.append(f"{sample}: another depth of {region} than in its molecules")
             total = {region: sum(isoforms[sample, region].values()) for region, *_ in self.regions}
             for region, *_ in self.regions:
                 counts = isoforms[sample, region]
@@ -392,7 +403,8 @@ class Check:
                 want["gene_counts_normalized.tsv"] += [
                     (region, sample, *level, other, total[other], f"{level[-1] / total[other]:.3f}")
                     for other in housekeeping for level in levels]
-            self.compare_table(folder / f"{flat}_gene_counts.tsv", [
+            names = "#gene chr start end total_count splice_patterns"
+            self.compare_table(folder / f"{flat}_gene_counts.tsv", names, [
                 (region, gene, first, last, total[region], ",".join(sorted(
                     f"{introns}:{n}" for introns, n in isoforms[sample, region].items())))
                 for region, gene, first, last in self.regions])
@@ -407,12 +419,12 @@ class Check:
                         barcode, region, introns, n, len(samples), ",".join(samples),
                         f"{100 * n / together.total():.1f}%"))
         for name, lines in want.items():
-            self.compare_table(folder / name, lines)
+            self.compare_table(folder / name, columns[name], lines)
 
-    def compare_table(self, path, want):
-        """The same lines, each as often. The order of lines, and of names in a list, is free."""
-        got = Counter(tuple(",".join(sorted(text.split(","))) for text in row.values())
-                      for row in read_table(path))
+    def compare_table(self, path, columns, want):
+        """The same lines in these columns. Their order, and that of names in a list, is free."""
+        got = Counter(tuple(",".join(sorted((row.get(name) or "").split(",")))
+                            for name in columns.split()) for row in read_table(path))
         want = Counter(tuple(map(str, line)) for line in want)
         self.wrong += [f"{path.name}: this line is too much: {line}" for line in got - want]
         self.wrong += [f"{path.name}: this line is missing: {line}" for line in want - got]

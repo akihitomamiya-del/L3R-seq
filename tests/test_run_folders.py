@@ -111,8 +111,8 @@ class Run(unittest.TestCase):
         site = ref.index("C", 598)
         (d / "regions.tsv").write_text(f"geneA\t{name.split()[0][1:].lower()}\t1\t700\t+\ttest\n")
         cfg.update(input_dir=str(d / "in"), consensus_rounds=1, min_af=0.05, min_frac=0.1,
-                   regions=str(d / "regions.tsv"), flag_bins=True, threads=dict.fromkeys(
-                       ("trim", "demux", "umi", "consensus", "map", "correct"), 1))
+                   regions=str(d / "regions.tsv"), housekeeping="geneA", flag_bins=True,
+                   threads=dict.fromkeys(("trim", "demux", "umi", "consensus", "map", "correct"), 1))
         indices = (d / "rpi_fasta.fa").read_text().splitlines()[1::2]
         (d / "in" / BC).mkdir(parents=True)
         for file, index, molecules, edited in (("a", 0, 18, 6), ("b", 1, 12, 0)):

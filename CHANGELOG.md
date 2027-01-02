@@ -27,19 +27,20 @@ All notable changes are documented here.
 
 ### Tests
 
-- A library in which every molecule is known (`run_tests.sh --test known`):
-  641 made-up molecules with real genes, edited sites and read errors go
+- Libraries in which every molecule is known (`run_tests.sh --test known`): up
+  to 641 made-up molecules with real genes, edited sites and read errors go
   through steps 01 to 12 with both launchers and four sets of settings. Each
   must come back as it was put in, or be gone. The results can be looked at in
   the viewer, which is now also tested with them.
-- Every setting of `config.yaml` must reach its step, with both launchers
-  (`--test settings`). A new setting that is in none of its lists stops the
-  test.
+- 43 settings of `config.yaml` get another value than the shipped one, which
+  must reach their steps with both launchers (`--test settings`). A new setting
+  that is in none of the lists of this test stops it.
 - `L3Rseq regions` is compared with tables written by hand, and the tables of
   steps 10 and 11 of both launchers must be identical. Several older checks
   compare exact values instead of ranges.
-- `run_tests.sh` counts every check of the scripts that it starts, and stops
-  when the test named with `--test` does not exist. It passed with 0 checks.
+- `run_tests.sh` counts every check of the scripts that it starts, and a script
+  that ends too early is a failure. It stops when the test named with `--test`
+  does not exist. It passed with 0 checks.
 
 ## [1.3.0] - 2026-12-31
 

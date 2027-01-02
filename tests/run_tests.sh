@@ -82,7 +82,8 @@ for row in csv.DictReader(open(sys.argv[1])):
 }
 
 # run_script <label> <command...>: another test script, whose [PASS] and [FAIL] lines count here. One
-# that tests nothing, or ends with an error and does not say what is wrong, is a failure too.
+# that tests nothing, or ends with an error and does not say what is wrong, is a failure too. So is a
+# bash script that stops early: its last lines say "N passed, M failed", with the numbers counted here.
 run_script() {
     local label="$1" rc=0 out passed failed; shift
     out=$("$@" 2>&1) || rc=$?
@@ -93,6 +94,8 @@ run_script() {
     WARN=$((WARN + $(grep -c '^ *\[SKIP\]' <<<"$out" || true)))
     if [ "$failed" -eq 0 ] && { [ "$rc" -ne 0 ] || [ "$passed" -eq 0 ]; }; then
         fail "$label: exit status $rc after $passed checks"
+    elif [ "$1" = bash ] && ! grep -q " $passed passed, $failed failed" <<<"$out"; then
+        fail "$label: stopped before its end, after $passed checks"
     fi
 }
 
@@ -146,7 +149,7 @@ if [ "$QUICK" -eq 1 ]; then SKIP_PREPROCESS=1; fi
 BLOCKS=" 1c 1d 1e 1f 1g 1h 1i 1j 2 3 4 5 10 11 6 9 dispatcher "
 [ "$SKIP_PREPROCESS" -eq 1 ] || BLOCKS=" 1 1b$BLOCKS"
 [ "$QUICK" -eq 1 ] || BLOCKS="${BLOCKS}2b 7 8 "
-if [ -n "$RUN_TEST" ] && [[ "$BLOCKS" != *" $RUN_TEST "* ]]; then
+if [ -n "$RUN_TEST" ] && [[ "$RUN_TEST" == *" "* || "$BLOCKS" != *" $RUN_TEST "* ]]; then
     echo "ERROR: there is no test '$RUN_TEST' with these options. Tests:$BLOCKS" >&2
     exit 1
 fi
@@ -2307,8 +2310,8 @@ done
 # --- The same reads in the CSV ---
 # (behind the alignment of each: the edited sites that it now covers)
 check_exact "CSV: the corrected reads, their alignments and numbers of edited sites" \
-    "$(csv_columns "$BLAST_CSV" QNAME CIGAR editing_count | grep '^walk_' | xargs)" \
-    "$(cut -f 1,3 "$EXPECTED_CIGARS" | paste - <(printf '%s\n' 2 6 9 13 4 4 11 4) | xargs)"
+    "$(csv_columns "$BLAST_CSV" QNAME CIGAR editing_count | grep '^walk_' | LC_ALL=C sort | xargs)" \
+    "$(cut -f 1,3 "$EXPECTED_CIGARS" | paste - <(printf '%s\n' 2 6 9 13 4 4 11 4) | tr '\t' ' ' | LC_ALL=C sort | xargs)"
 check_exact "CSV: the translocations" \
     "$(csv_columns "$BLAST_CSV" QNAME translocation | awk '$2 == 1 {print $1}' | LC_ALL=C sort | xargs)" \
     "chrm_cox1_head;ubs=8 chrm_cox1_tail;ubs=8 chrm_nad1_head;ubs=8 chrm_nad1_mid;ubs=8"
@@ -2791,7 +2794,11 @@ if [ -d "$OUTPUT_DIR/pipeline_splice/09_correct" ]; then
         check_exact "splice counting: region, total, pattern, reads with this pattern" \
             "$(awk -F'\t' 'NR>1 {print $1, $3, $4, $5}' "$SPLICE_COUNT_DIR/gene_counts_all.tsv" | LC_ALL=C sort | xargs)" \
             "exon1 27 301:200 15 exon1 27 none 12 exon2 25 301:200 15 exon2 25 none 10 intron 10 none 10"
+    else
+        fail "splice-aware count: no gene_counts_all.tsv"
     fi
+else
+    warn "splice-aware counting is not tested: it needs the results of test 4 (run all tests)"
 fi
 
 echo "  ⏱ Test 8: $(( SECONDS - T_START ))s"
@@ -2819,8 +2826,8 @@ echo "Results: $PASS passed, $FAIL failed, $WARN warnings"
 echo "Total time: ${SUITE_ELAPSED}s"
 echo "========================================"
 
-if [ "$FAIL" -gt 0 ]; then
-    echo "Some tests FAILED. Check $OUTPUT_DIR/test*.log for details."
+if [ "$FAIL" -gt 0 ] || [ "$PASS" -eq 0 ]; then
+    echo "Some tests FAILED, or none ran. Check $OUTPUT_DIR/test*.log for details."
     exit 1
 fi
 
