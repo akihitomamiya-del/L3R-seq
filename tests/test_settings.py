@@ -81,7 +81,8 @@ def one_run(launcher, command, folder, cfg):
             cwd=TREE, stdout=log, stderr=subprocess.STDOUT,
             env=os.environ | {"XDG_CACHE_HOME": str(folder / "cache")}).returncode
     if status:
-        return [f"  [FAIL] Settings, {launcher}: exit status {status}, see {log.name}"]
+        last = Path(log.name).read_text().split("\n")[-8:]
+        return [f"  [FAIL] Settings, {launcher}: exit status {status}, see {log.name}", *last]
     if wrong := differences(run, cfg):
         return [f"  [FAIL] Settings, {launcher}: {len(wrong)} things are wrong", *(
             f"         {text}" for text in wrong)]
