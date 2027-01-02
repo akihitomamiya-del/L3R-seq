@@ -1,54 +1,69 @@
 name: Tests
+# The one list of tests: for a pull request, for main, every week and by hand. A release
+# (docker-publish.yml) calls it with its new image before :latest moves. See docs/testing.md.
 on:
   pull_request:
   push:
     branches: [main]
   schedule:
-    - cron: '0 4 * * 1'  # Weekly Monday 04:00 UTC
+    - cron: '0 4 * * 1'  # Mondays 04:00 UTC. GitHub stops it after 60 days without activity.
+  workflow_call:
+    inputs:
+      image: {type: string}
+      runner: {type: string}
+  workflow_dispatch:
+    inputs:
+      image:
+        description: Image to test (empty = latest)
+        type: string
+      runner:
+        description: Empty = ubuntu-latest (amd64). For arm64, ubuntu-24.04-arm
+        type: string
+
+permissions:
+  contents: read
+  packages: read
 
 jobs:
   shellcheck:
     runs-on: ubuntu-latest
-    continue-on-error: true
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Install shellcheck
         run: sudo apt-get update && sudo apt-get install -y shellcheck
       - name: Lint pipeline scripts
         run: |
-          shellcheck -e SC1090 -e SC1091 -e SC2034 -e SC2154 -e SC2155 \
-            -e SC2188 -e SC2320 -S warning \
-            L3Rseq \
-            scripts/*.sh
+          rules="-S warning -e SC1090,SC1091,SC2034,SC2154,SC2155,SC2188,SC2320"
+          shellcheck $rules L3Rseq scripts/*.sh
+          # Steps 04 and 05. SC2213: the option -z of longread_umi, which does nothing. SC2209: FAILED_TOOL=mv
+          shellcheck $rules -e SC2209,SC2213 longread_umi_L3Rseq/*.sh longread_umi_L3Rseq/scripts/*.sh
 
-  quick-test:
-    runs-on: ubuntu-latest
+  suite:
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    timeout-minutes: 30
     container:
-      image: ghcr.io/akihitomamiya-del/l3rseq:latest
+      image: ${{ inputs.image || 'ghcr.io/akihitomamiya-del/l3rseq:latest' }}
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
       options: --user 0:0
-    permissions:
-      contents: read
-      packages: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Install viewer dependencies
         run: cd igv_viewer && npm install --ignore-scripts && node scripts/patch-igv.js
-      - name: Run quick test suite
+      - name: Run the whole suite
         shell: bash
         run: |
           export PATH="/opt/miniforge/bin:/opt/miniforge/condabin:$PATH"
-          bash tests/run_tests.sh --quick --no-viewer
-      - name: Snakemake parity (Phase 4 — bash vs. snake byte-identical diff)
+          bash tests/run_tests.sh --no-viewer
+      - name: Snakemake parity (bash vs. snake byte-identical diff)
         shell: bash
         run: |
           export PATH="/opt/miniforge/bin:/opt/miniforge/condabin:$PATH"
-          # Reuses tests/output/pipeline_CT/ from the bash-path step above
-          # as the baseline; runs snakemake into tests/output/snake_quick/
-          # and diffs corrected.sort.bams + step-11 TSVs. Fails if either
-          # path drifts.
+          # Reuses tests/output/pipeline_CT/ from the step above as the
+          # baseline; runs snakemake into tests/output/snake_quick/ and diffs
+          # corrected.sort.bams + step-11 TSVs. Fails if either path drifts.
           bash tests/run_tests_snake.sh --cores 4
       - name: Step 05 with failing tools (a failed minimap2 or racon must stop the sample)
         shell: bash
@@ -56,11 +71,13 @@ jobs:
           export PATH="/opt/miniforge/bin:/opt/miniforge/condabin:$PATH"
           bash tests/test_step05_failures.sh
       - name: Install Chrome for Puppeteer
+        if: runner.arch == 'X64'  # Chrome for Testing has no linux-arm64 build
         run: |
           cd igv_viewer
           SHELL_PATH=$(npx puppeteer browsers install chrome-headless-shell --format '{{path}}')
           echo "PUPPETEER_EXECUTABLE_PATH=$SHELL_PATH" >> "$GITHUB_ENV"
       - name: Run viewer tests (Puppeteer)
+        if: runner.arch == 'X64'
         shell: bash
         run: |
           export PATH="/opt/miniforge/bin:/opt/miniforge/condabin:$PATH"
@@ -76,39 +93,17 @@ jobs:
           export PATH="/opt/miniforge/bin:/opt/miniforge/condabin:$PATH"
           ./L3Rseq viewer --stop 2>/dev/null || true
 
-  full-test:
-    if: github.event_name == 'schedule'
-    runs-on: ubuntu-latest
-    container:
-      image: ghcr.io/akihitomamiya-del/l3rseq:latest
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
-      options: --user 0:0
-    permissions:
-      contents: read
-      packages: read
-    steps:
-      - uses: actions/checkout@v4
-      - name: Run full test suite
-        shell: bash
-        run: |
-          export PATH="/opt/miniforge/bin:/opt/miniforge/condabin:$PATH"
-          bash tests/run_tests.sh --no-viewer
-
   snakemake-test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    timeout-minutes: 20
     container:
-      image: ghcr.io/akihitomamiya-del/l3rseq:latest
+      image: ${{ inputs.image || 'ghcr.io/akihitomamiya-del/l3rseq:latest' }}
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
       options: --user 0:0
-    permissions:
-      contents: read
-      packages: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Run pipeline through Snakefile (quick fixture, steps 01→10)
         shell: bash
         run: |
@@ -116,26 +111,20 @@ jobs:
           source activate l3rseq_py
           snakemake --version
           snakemake --configfile config.yaml --cores 4
-      - name: Verify per-sample CSVs + read counts
+      - name: Verify the number of molecules per sample
         shell: bash
         run: |
-          export PATH="/opt/miniforge/bin:/opt/miniforge/condabin:$PATH"
-          source activate NanoporeMap
           fail=0
-          for s in barcode01_barcode01_RPI_1 barcode01_barcode01_RPI_2 \
-                   barcode02_barcode02_RPI_1 barcode02_barcode02_RPI_2; do
-            csv="tests/output/snake_quick/10_csv/${s}.csv"
-            if [ ! -f "$csv" ]; then
-              echo "FAIL: missing $csv"; fail=1; continue
-            fi
-            # CSV = 1 header + N data rows; expect ~50–200 reads per sample
-            n=$(( $(wc -l < "$csv") - 1 ))
-            if [ "$n" -lt 20 ]; then
-              echo "FAIL: $s only $n reads (expected ≥20)"; fail=1
-            else
-              echo "OK: $s = $n reads"
-            fi
-          done
+          while read -r sample molecules; do
+            n=$(( $(wc -l < "tests/output/snake_quick/10_csv/$sample.csv") - 1 ))  # without the header
+            echo "$sample: $n molecules, expected $molecules"
+            [ "$n" -eq "$molecules" ] || fail=1
+          done <<'EOF'
+          barcode01_barcode01_RPI_1 182
+          barcode01_barcode01_RPI_2 185
+          barcode02_barcode02_RPI_1 183
+          barcode02_barcode02_RPI_2 185
+          EOF
           exit $fail
       - name: Run step 11 gene counting (requires --config regions=...)
         shell: bash
@@ -157,23 +146,23 @@ jobs:
         run: |
           export PATH="/opt/miniforge/bin:/opt/miniforge/condabin:$PATH"
           source activate l3rseq_py
+          cp -r tests/output/snake_quick/10_csv before
           # Delete one sample's variants + the results of step 09 + one CSV
           rm -rf tests/output/snake_quick/08_variants/barcode01/barcode01_RPI_1
           rm -rf tests/output/snake_quick/09_correct
           rm -f  tests/output/snake_quick/10_csv/barcode01_barcode01_RPI_1.csv
-          # Dry-run should plan ≪32 jobs (resume), not the full pipeline.
-          # Threshold 15: we deleted 1 sample's variants + step 09 +
-          # 1 CSV, which re-triggers variants (1) + step 09 aggregate (1) +
-          # affected step 10 CSVs (≤4) + rule `all` (1) = ~7 jobs, with
-          # headroom for DAG expansion. A full re-run would be 32 jobs. If
-          # this fires, snakemake is re-running work it shouldn't touch.
+          # The dry run should plan to resume, not the full pipeline of 32 jobs:
+          # variants (1) + step 09 aggregate (1) + affected step 10 CSVs (≤4) +
+          # rule `all` (1) = ~7 jobs, with headroom for DAG expansion. If this
+          # fires, snakemake is re-running work it shouldn't touch.
           planned=$(snakemake --configfile config.yaml --cores 4 --dry-run 2>&1 \
                     | awk '/^total[[:space:]]/ {print $2}' | tail -1)
           echo "Resume plan: $planned jobs"
-          if [ "$planned" -gt 15 ]; then
-            echo "FAIL: resume planned $planned jobs (expected ≤15)"; exit 1
+          if ! [[ "$planned" =~ ^[0-9]+$ ]] || [ "$planned" -gt 15 ]; then
+            echo "FAIL: resume planned '$planned' jobs (expected 1 to 15)"; exit 1
           fi
           snakemake --configfile config.yaml --cores 4
+          diff -r before tests/output/snake_quick/10_csv && echo "the same tables as before"
       - name: Snakemake skip_correct mode (DAG + parity)
         shell: bash
         run: |
@@ -185,18 +174,16 @@ jobs:
           bash tests/run_tests_snake.sh --mode skip-correct --cores 4
 
   python-test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    timeout-minutes: 40
     container:
-      image: ghcr.io/akihitomamiya-del/l3rseq:latest
+      image: ${{ inputs.image || 'ghcr.io/akihitomamiya-del/l3rseq:latest' }}
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
       options: --user 0:0
-    permissions:
-      contents: read
-      packages: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Verify config.yaml and load_config.sh fallback are in sync
         shell: bash
         run: |
@@ -220,14 +207,58 @@ jobs:
         run: |
           export PATH="/opt/miniforge/bin:/opt/miniforge/condabin:$PATH"
           source activate l3rseq_py
-          pytest tests/python/ -v --cov=src/l3rseq --cov-report=term-missing
+          export PATH="$PATH:/opt/miniforge/envs/NanoporeMap/bin"
+          pytest tests/python/ tests/test_mapping_audit.py -v -rs --cov=src/l3rseq --cov-report=term-missing | tee pytest.log
+          if tail -1 pytest.log | grep -q skipped; then
+            echo "::error::All tools are in the image, so no test may be skipped"; exit 1
+          fi
       - name: Run folders and damaged files (both launchers)
         shell: bash
         run: |
           export PATH="/opt/miniforge/bin:/opt/miniforge/condabin:$PATH"
           source activate l3rseq_py
           export PATH="$PATH:/opt/miniforge/envs/NanoporeMap/bin:/opt/miniforge/envs/cutadaptenv/bin"
-          PYTHONPATH=src pytest -q tests/test_mapping_audit.py
-          python tests/test_input_audit.py
-          python tests/test_launcher_audit.py
+          # Thousands of calls of conda: a light one. The other jobs use the real one.
+          export PATH="$PWD/tests/light_conda:$PATH" L3RSEQ_CONDA_SH="$PWD/tests/light_conda/conda.sh"
+          python tests/test_input_audit.py 2>&1 | tee audits.log
+          python tests/test_launcher_audit.py 2>&1 | tee -a audits.log
           python tests/test_run_folders.py -j 4
+          if grep -q skipped audits.log; then
+            echo "::error::All tools are in the image, so no test may be skipped"; exit 1
+          fi
+
+  # The finished image, as its users start it. A pull request that changes the image builds it
+  # here without publishing it; a release tests the one it has published under its own tag.
+  image:
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+      - name: Does this pull request change the image?
+        id: change
+        if: github.event_name == 'pull_request'
+        run: |
+          # What the Dockerfile compiles or installs, and this test itself. The other files of
+          # the pipeline are only copied into the image.
+          changed=$(git diff --name-only HEAD^1 HEAD -- .devcontainer/build .dockerignore \
+            tests/check_racon.sh tests/data/racon longread_umi_L3Rseq UMIC-seq_L3Rseq \
+            igv_viewer/package.json igv_viewer/package-lock.json igv_viewer/scripts \
+            tests/test_docker_image.sh .github/workflows/test.yml)
+          echo "${changed:-No, so there is nothing to build.}"
+          if [ -n "$changed" ]; then echo "image=yes" >> "$GITHUB_OUTPUT"; fi
+      - name: Build it and test it
+        if: steps.change.outputs.image == 'yes'
+        run: bash tests/test_docker_image.sh
+      - name: Test the published image
+        if: inputs.image
+        env:
+          IMAGE: ${{ inputs.image }}
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker pull --quiet "$IMAGE"
+          bash tests/test_docker_image.sh --image "$IMAGE"
+      - name: Logs of a failed test
+        if: failure()
+        run: tail -n 100 /tmp/docker_build.log /tmp/docker_test.log 2>/dev/null || true

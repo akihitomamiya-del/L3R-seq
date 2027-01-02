@@ -5,7 +5,7 @@ Internal reference for test suite structure, coverage gaps, and known issues.
 ## Running tests
 
 ```bash
-bash tests/run_tests.sh --quick            # Smoke test (~3 min, 233 checks) — good for CI
+bash tests/run_tests.sh --quick            # Smoke test (~3 min, 233 checks)
 bash tests/run_tests.sh --skip-preprocess  # Skip steps 01-03 (~30s)
 bash tests/run_tests.sh                    # Full suite, 314 checks (~4 min)
 bash tests/test_shell_functions.sh         # Unit tests only (~1s)
@@ -32,26 +32,61 @@ PYTHONPATH=src pytest -q tests/test_mapping_audit.py
 
 `L3R_TEST_TREE=<checkout>` runs the first three against another checkout.
 
+These tests start conda thousands of times, and each start takes 0.4 s. With the light one of
+`tests/light_conda/`, which changes the environment without starting Python, they need about a
+third of the time:
+
+```bash
+export PATH="$PWD/tests/light_conda:$PATH" L3RSEQ_CONDA_SH="$PWD/tests/light_conda/conda.sh"
+```
+
+Inside an activated environment it is like the real conda. Outside it is not: the real one goes
+back to `base`, the light one to the environment in which the test was started. So a command of
+the pipeline that needs an environment but does not activate it can pass here. The tests with the
+real conda are there for that (`run_tests.sh`, `run_tests_snake.sh`).
+
+## On GitHub
+
+`.github/workflows/test.yml` is the only list of tests. It runs for every pull request, for
+`main`, on Mondays and by hand, with the code of the branch in the published image
+(`:latest`). A release (`docker-publish.yml`) runs the same list with its new image, on amd64
+and arm64, and moves `:latest` only when everything has passed.
+
+| Job | What it runs |
+|---|---|
+| `shellcheck` | The launcher, the step scripts and the scripts of steps 04 and 05 (see [Linting](#linting)) |
+| `suite` | `run_tests.sh --no-viewer`, `run_tests_snake.sh`, `test_step05_failures.sh`; the viewer in a headless browser on amd64 (there is no Chrome for Testing for arm64) |
+| `snakemake-test` | The bundled test data through the Snakefile: molecules per sample, gene counts, continuing a run, `skip_correct` |
+| `python-test` | `check_config_sync.py`, ruff, mypy, pytest, and the run folders and damaged files described above, with the light conda |
+| `image` | `test_docker_image.sh`, the image as its users start it. A pull request builds the image when it changes something that the Dockerfile compiles or installs (the list is in the job), and does not publish it. A release tests the one it has published |
+
+A failure in any job fails the run. The jobs in the image run as root; the job `image` starts it as
+ordinary users too. In a pull request that changes the Dockerfile, the other jobs still use the
+published image. `L3Rseq`, `scripts/`, `src/`, `resources/` and most of `igv_viewer/` are only copied
+into the image, so a change of them does not build it. The release is the first to test that copy.
+
 ## Test blocks
 
 | Block | Scope | Skipped by |
 |-------|-------|-----------|
-| TEST 1 | Steps 01-03 (preprocess) | `--skip-preprocess` |
-| TEST 1b | Filter step | `--skip-preprocess` |
+| TEST 1 | Steps 01-03 (preprocess) | `--skip-preprocess`, `--quick` |
+| TEST 1b | Filter step | `--skip-preprocess`, `--quick` |
 | TEST 1c | Negative/error tests | never (always runs) |
 | TEST 1d-1f | Step 03 ambiguous RPIs, RPI files with few reads, failing tools and very long reads | never |
 | TEST 1g | Step 04: a read is assigned by its whole UMI | never |
 | TEST 1h | Step 04: a UMI one substitution from a much larger UMI is joined to it (`umi_join_ratio`) | never |
 | TEST 1i | Step 04: a UMI with one inserted base is joined when its reads show it; the length rule of the join (`umi_join_length_tol`); the old default flank | never |
 | TEST 1j | Step 07: second mapping pass for the sequences left unmapped (`map_second_pass`) | never |
-| TEST 2 | Steps 04-10, CT pattern; speed-up and consensus-setting checks (among them the window plan of step 05 on 12 made-up bins, and the bin writer); `flag-bins` with and without `--low-reads` | never |
+| TEST 2 | Steps 04-10, CT pattern; speed-up and consensus-setting checks (among them the window plan of step 05 on 12 made-up bins, and the bin writer); `flag-bins` with and without `--low-reads` | never; `--quick` runs one of the four samples |
 | TEST 2b | CT,AG dual pattern | `--quick` |
-| TEST 3 | SLAM-seq + count-pattern | `--quick` |
-| TEST 4 | Splicing + introns | `--quick` |
-| TEST 5 | BLAST + walk correction | `--quick` |
-| TEST 6 | IGV viewer API | `--quick` |
+| TEST 3 | SLAM-seq + count-pattern | never |
+| TEST 4 | Splicing + introns | never |
+| TEST 5 | BLAST + walk correction | never |
+| TEST 6 | IGV viewer API | never |
 | TEST 7 | Plot generation | `--quick` |
 | TEST 8 | Gene counting (step 11) + splice-aware counting (8f) | `--quick` |
+| TEST 9 | Shell functions (`test_shell_functions.sh`), unit tests in the environments `UMIC-seq` and `analysis` | never |
+| dispatcher | Arguments of `L3Rseq` (`test_dispatcher.sh`) | never |
 
 ## Coverage gaps (as of 2026-04-04)
 
@@ -88,16 +123,15 @@ is tested in `tests/test_dispatcher.sh`. Remaining gaps:
 
 ## Linting
 
-Shell scripts are not currently linted. Adding shellcheck would catch common
-bugs (unquoted variables, incorrect test operators, unreachable code).
+GitHub checks Python with ruff and mypy, and the shell scripts of the pipeline with
+shellcheck (warnings and errors; the rules left out are listed in the job `shellcheck` of
+`test.yml`). shellcheck is not in the image:
 
 ```bash
-# Manual shellcheck run (shellcheck must be installed)
-shellcheck -x L3Rseq scripts/*.sh longread_umi_L3Rseq/scripts/*.sh
+shellcheck -S warning -e SC1090,SC1091,SC2034,SC2154,SC2155,SC2188,SC2320 L3Rseq scripts/*.sh
 ```
 
-Known: `scripts/04_umi.sh` has one intentional `# shellcheck disable=SC2086`
-for unquoted expansion.
+The scripts of `tests/` are not checked.
 
 ## Known issues (as of 2026-04-04)
 

@@ -1,0 +1,8 @@
+#!/bin/bash
+# A light conda for tests that start the launchers very often. Put this folder first in PATH:
+# `L3Rseq` asks for conda's shell functions and gets those of conda.sh, which change the
+# environment without starting Python. Everything else goes to the real conda.
+if [ "$*" = "shell.bash hook" ]; then
+    exec cat "$(dirname "${BASH_SOURCE[0]}")/conda.sh"
+fi
+exec /opt/miniforge/bin/conda "$@"

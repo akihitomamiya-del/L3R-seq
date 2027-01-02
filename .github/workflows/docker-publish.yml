@@ -20,6 +20,7 @@ jobs:
           - runner: ubuntu-24.04-arm
             platform: linux/arm64
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write
@@ -61,6 +62,7 @@ jobs:
   merge:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       packages: write
@@ -89,133 +91,30 @@ jobs:
             -t ${{ env.IMAGE }}:${{ github.ref_name }} \
             $(printf '${{ env.IMAGE }}@sha256:%s ' *)
 
+  # The same list of tests as for a pull request, with the image that was just published for
+  # this tag, on both platforms. The name is written out: `env` is not available here.
   test:
     needs: merge
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: ubuntu-latest
-            arch: amd64
-            allow_failure: false
-          # The arm64 image (Apple silicon) had never been run by CI before
-          # v1.2.2. Its result is shown but does not hold back :latest yet;
-          # set allow_failure to false once it has passed on a release.
-          - runner: ubuntu-24.04-arm
-            arch: arm64
-            allow_failure: true
-    runs-on: ${{ matrix.runner }}
-    continue-on-error: ${{ matrix.allow_failure }}
-    container:
-      # The image just published for this tag (the `env` context is not
-      # available here, so the name is written out).
-      image: ghcr.io/akihitomamiya-del/l3rseq:${{ github.ref_name }}
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
-      options: --user 0:0
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
     permissions:
       contents: read
       packages: read
-    steps:
-      - uses: actions/checkout@v6
-      - name: Install viewer dependencies
-        run: cd igv_viewer && npm install --ignore-scripts && node scripts/patch-igv.js
-      - name: Run quick test suite
-        shell: bash
-        run: |
-          export PATH="/opt/miniforge/bin:/opt/miniforge/condabin:$PATH"
-          bash tests/run_tests.sh --quick --no-viewer
-      - name: Standalone image check (image's own /workspace code, data-only inputs)
-        # The step above runs the checked-out repo inside the image, which hides
-        # anything missing from the image's own /workspace copy (v1.2.0-v1.2.1
-        # shipped without src/, so step 09 failed for `docker run` users).
-        # This step uses only /workspace/L3Rseq from the image; the checkout
-        # supplies input data and a config file, nothing else.
-        shell: bash
-        run: |
-          export PATH="/opt/miniforge/bin:/opt/miniforge/condabin:$PATH"
-          test -f /workspace/src/l3rseq/tail_correct.py
-          cfg_out=$(/workspace/L3Rseq --config-file "$GITHUB_WORKSPACE/config.yaml" --version 2>&1)
-          echo "$cfg_out"
-          if grep -q '\[load_config\]' <<<"$cfg_out"; then
-            echo "::error::--config-file could not be loaded by the image's own code"; exit 1
-          fi
-          out="$RUNNER_TEMP/standalone"
-          /workspace/L3Rseq run --input "$GITHUB_WORKSPACE/tests/data/demux" --outdir "$out" \
-            --ref /workspace/resources/references/test_gene.fasta \
-            --pattern CT --start-at 4 --stop-at 10 --threads 2
-          n=$(find "$out/10_csv" -maxdepth 1 -name '*.csv' | wc -l)
-          echo "step-10 CSV files: $n"
-          if [ "$n" -ne 4 ]; then echo "::error::expected 4 step-10 CSVs, got $n"; exit 1; fi
-          # Step 08 adds ##contig lines before filtering LoFreq's VCF.
-          if grep -q 'W::vcf_parse' "$out"/l3rseq_*.log; then
-            echo "::error::htslib VCF header warnings in the standalone run log"; exit 1
-          fi
-          # parallel --pipe (step 04) exits 0 even when its block writers abort
-          # (perl 5.44.0), so check for glibc's message instead of the status.
-          if grep -qE 'munmap_chunk|free\(\): invalid|double free' "$out"/l3rseq_*.log; then
-            echo "::error::glibc heap abort in the standalone run log"; exit 1
-          fi
-          eval "$(conda shell.bash hook)" && conda activate longread_umi
-          par_err=$(seq 1 4000 | parallel -L4 -j 2 --block 1k --pipe wc -l 2>&1 >/dev/null)
-          conda deactivate
-          if [ -n "$par_err" ]; then
-            echo "$par_err" | sort | uniq -c
-            echo "::error::GNU parallel --pipe printed errors (see the Dockerfile perl pin)"; exit 1
-          fi
-          # A user reference the pipeline cannot write to (as on Docker's
-          # read-only /data/input), with no .fai and Windows line endings:
-          # steps 07-09 must use a copy in the output folder. Root ignores
-          # file permissions, so run as the image's vscode user on a
-          # root-owned input folder.
-          ro=/tmp/ro_ref
-          rm -rf "$ro" && mkdir -p "$ro/input" "$ro/out"
-          cp -r "$GITHUB_WORKSPACE/tests/data/demux/." "$ro/input/"
-          sed 's/$/\r/' /workspace/resources/references/test_gene.fasta > "$ro/input/ref.fa"
-          chmod -R a-w "$ro/input" && chown vscode "$ro/out"
-          runuser -u vscode -- env HOME=/home/vscode PATH="$PATH" \
-            /workspace/L3Rseq run --input "$ro/input" --outdir "$ro/out/run" \
-            --ref "$ro/input/ref.fa" --pattern CT --start-at 4 --stop-at 10 --threads 2
-          test -f "$ro/out/run/reference/ref.fa.fai"
-          if [ -e "$ro/input/ref.fa.fai" ]; then
-            echo "::error::a .fai was written next to the read-only reference"; exit 1
-          fi
-          for f in "$out"/10_csv/*.csv; do
-            cmp "$f" "$ro/out/run/10_csv/$(basename "$f")" \
-              || { echo "::error::read-only reference run differs from the built-in reference run"; exit 1; }
-          done
-      # Browser tests on amd64 only: Chrome for Testing has no linux-arm64 build.
-      - name: Install Chrome for Puppeteer
-        if: matrix.arch == 'amd64'
-        run: |
-          cd igv_viewer
-          SHELL_PATH=$(npx puppeteer browsers install chrome-headless-shell --format '{{path}}')
-          echo "PUPPETEER_EXECUTABLE_PATH=$SHELL_PATH" >> "$GITHUB_ENV"
-      - name: Run viewer tests (Puppeteer)
-        if: matrix.arch == 'amd64'
-        shell: bash
-        run: |
-          export PATH="/opt/miniforge/bin:/opt/miniforge/condabin:$PATH"
-          export LD_LIBRARY_PATH="/opt/miniforge/envs/analysis/lib"
-          export PUPPETEER_TIMEOUT=30000
-          ./L3Rseq viewer --dir tests/output &
-          sleep 2
-          curl -sf http://localhost:8080/healthz || { echo "Viewer failed to start"; exit 1; }
-          cd igv_viewer && node test_buttons.js && node test_stress.js
-      - name: Stop viewer
-        if: always()
-        run: |
-          export PATH="/opt/miniforge/bin:/opt/miniforge/condabin:$PATH"
-          ./L3Rseq viewer --stop 2>/dev/null || true
+    uses: ./.github/workflows/test.yml
+    with:
+      image: ghcr.io/akihitomamiya-del/l3rseq:${{ github.ref_name }}
+      runner: ${{ matrix.runner }}
 
   # Move :latest to the tested image. Skipped for pre-release tags (v1.2.2-rc1)
-  # and when the amd64 tests fail, so :latest never points at an untested or
-  # failing image.
+  # and when a test fails on amd64 or arm64, so :latest never points at an
+  # untested or failing image.
   promote:
     needs: test
     if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       packages: write
