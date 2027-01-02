@@ -1314,7 +1314,9 @@ def side_by_side(jobs, words):
                                   env=dict(os.environ, L3R_TEST_BASE=base, L3R_TEST_PART=part))
             result = "FAIL" if done.returncode else "ok"
             print(f"{result:4} {time.time() - begin:4.0f} s  {name} {part}", flush=True)
-            return done.stderr if done.returncode else ""
+            if not done.returncode:
+                return ""
+            return done.stderr or f"{name} {part}: status {done.returncode}"  # killed: no message
 
         Run.base = Path(base)
         Run.make_base()

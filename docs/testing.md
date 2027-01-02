@@ -33,11 +33,17 @@ PYTHONPATH=src pytest -q tests/test_mapping_audit.py
 `L3R_TEST_TREE=<checkout>` runs the first three against another checkout.
 
 These tests start conda thousands of times, and each start takes 0.4 s. With the light one of
-`tests/light_conda/`, which only changes `PATH`, they need about a third of the time:
+`tests/light_conda/`, which changes the environment without starting Python, they need about a
+third of the time:
 
 ```bash
 export PATH="$PWD/tests/light_conda:$PATH" L3RSEQ_CONDA_SH="$PWD/tests/light_conda/conda.sh"
 ```
+
+Inside an activated environment it is like the real conda. Outside it is not: the real one goes
+back to `base`, the light one to the environment in which the test was started. So a command of
+the pipeline that needs an environment but does not activate it can pass here. The tests with the
+real conda are there for that (`run_tests.sh`, `run_tests_snake.sh`).
 
 ## On GitHub
 
@@ -52,10 +58,12 @@ and arm64, and moves `:latest` only when everything has passed.
 | `suite` | `run_tests.sh --no-viewer`, `run_tests_snake.sh`, `test_step05_failures.sh`; the viewer in a headless browser on amd64 (there is no Chrome for Testing for arm64) |
 | `snakemake-test` | The bundled test data through the Snakefile: molecules per sample, gene counts, continuing a run, `skip_correct` |
 | `python-test` | `check_config_sync.py`, ruff, mypy, pytest, and the run folders and damaged files described above, with the light conda |
-| `image` | `test_docker_image.sh`, the image as its users start it. A pull request builds the image when it changes one of its parts, and does not publish it. A release tests the one it has published |
+| `image` | `test_docker_image.sh`, the image as its users start it. A pull request builds the image when it changes something that the Dockerfile compiles or installs (the list is in the job), and does not publish it. A release tests the one it has published |
 
-A failure in any job fails the run. The tests on GitHub run as root, except in the job `image`.
-In a pull request that changes the Dockerfile, the other jobs still use the published image.
+A failure in any job fails the run. The jobs in the image run as root; the job `image` starts it as
+ordinary users too. In a pull request that changes the Dockerfile, the other jobs still use the
+published image. `L3Rseq`, `scripts/`, `src/`, `resources/` and most of `igv_viewer/` are only copied
+into the image, so a change of them does not build it. The release is the first to test that copy.
 
 ## Test blocks
 

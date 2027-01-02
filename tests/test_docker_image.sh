@@ -45,6 +45,13 @@ FAIL=0
 pass() { echo "  [PASS] $1"; PASS=$((PASS + 1)); }
 fail() { echo "  [FAIL] $1"; FAIL=$((FAIL + 1)); }
 
+# Runs a command in the image: what it says is then in SAID, its exit status in RC. So a command
+# that fails is not taken for one that works, and does not end this script without a message.
+in_image() {
+    RC=0
+    SAID=$(docker run --rm "$@" 2>&1) || RC=$?
+}
+
 echo "========================================"
 echo "L3Rseq Docker Image Test"
 echo "========================================"
@@ -84,11 +91,11 @@ echo ""
 
 echo "[2/6] Checking L3Rseq version and help ..."
 
-VERSION=$(docker run --rm "$IMAGE" L3Rseq --version 2>&1)
-if echo "$VERSION" | grep -q "L3Rseq"; then
-    pass "L3Rseq --version: $VERSION"
+in_image "$IMAGE" L3Rseq --version
+if [ "$RC" -eq 0 ] && [[ "$SAID" == "L3Rseq "[0-9]* ]]; then
+    pass "L3Rseq --version: $SAID"
 else
-    fail "L3Rseq --version failed: $VERSION"
+    fail "L3Rseq --version failed (status $RC): $SAID"
 fi
 
 if docker run --rm "$IMAGE" L3Rseq --help > /dev/null 2>&1; then
@@ -125,12 +132,12 @@ done
 # Check key tools
 TOOL_CHECKS=(
     "NanoporeMap:minimap2 --version"
-    "NanoporeMap:samtools --version | head -1"
-    "longread_umi:vsearch --version 2>&1 | head -1"
+    "NanoporeMap:samtools --version"
+    "longread_umi:vsearch --version"
     "longread_umi:racon --version"
     "cutadaptenv:cutadapt --version"
     "LoFreq:lofreq version"
-    "NanoporeMap:blastn -version | head -1"
+    "NanoporeMap:blastn -version"
 )
 
 # racon: the patched one must be the racon of the environment and polish like the original,
@@ -162,7 +169,8 @@ done
 # The LoFreq env's bcftools version is pinned in the Dockerfile (in both the
 # `mamba create` and the `mamba install lofreq` command). Up to v1.2.1 the pin
 # was only in the first one and fresh builds drifted from 1.21 to 1.24.
-BCF_VER=$(docker run --rm "$IMAGE" /opt/miniforge/envs/LoFreq/bin/bcftools --version 2>/dev/null | head -1)
+in_image "$IMAGE" /opt/miniforge/envs/LoFreq/bin/bcftools --version
+BCF_VER=${SAID%%$'\n'*}
 case "$BCF_VER" in
     "bcftools 1.24"|"bcftools 1.24."*) pass "bcftools pin holds (LoFreq): $BCF_VER" ;;
     *) fail "bcftools in the LoFreq env is '$BCF_VER', expected 1.24 (see the Dockerfile pin)" ;;
@@ -172,11 +180,11 @@ for check in "${TOOL_CHECKS[@]}"; do
     env="${check%%:*}"
     cmd="${check#*:}"
     tool="${cmd%% *}"
-    result=$(docker run --rm "$IMAGE" bash -c "eval \"\$(conda shell.bash hook)\" && conda activate $env && $cmd" 2>&1 | head -1)
-    if [ -n "$result" ]; then
-        pass "$tool ($env): $result"
+    in_image "$IMAGE" bash -c "eval \"\$(conda shell.bash hook)\" && conda activate $env && $cmd"
+    if [ "$RC" -eq 0 ] && [ -n "$SAID" ]; then
+        pass "$tool ($env): ${SAID%%$'\n'*}"
     else
-        fail "$tool ($env): not found or failed"
+        fail "$tool ($env): status $RC, ${SAID%%$'\n'*}"
     fi
 done
 echo ""
@@ -186,7 +194,7 @@ echo ""
 # ---------------------------------------------------------------------------
 
 echo "[4/6] Running synthetic test suite inside container ..."
-echo "  (this takes ~30 seconds)"
+echo "  (this takes a few minutes)"
 echo ""
 
 rm -rf "$REPO_ROOT/tests/output"
@@ -254,13 +262,14 @@ cp -r "$REPO_ROOT/tests/data/demux/." "$STANDALONE_TMP/input/"
 cp "$REPO_ROOT/config.yaml" "$STANDALONE_TMP/input/config.yaml"
 
 STEP6_FAIL_BEFORE=$FAIL
-CFG_OUT=$(docker run --rm --user "$HOST_UG" -v "$STANDALONE_TMP/input:/data/input:ro" "$IMAGE" \
-    L3Rseq --config-file /data/input/config.yaml --version 2>&1) || true
-if grep -q '\[load_config\]' <<<"$CFG_OUT"; then
-    fail "--config-file not loaded by the image's code:"
-    printf '%s\n' "$CFG_OUT" | sed -n '1,3s/^/    /p'
+in_image --user "$HOST_UG" -v "$STANDALONE_TMP/input:/data/input:ro" "$IMAGE" \
+    L3Rseq --config-file /data/input/config.yaml --version
+# With a config file that it cannot read it says so after [load_config], and may still go on.
+if [ "$RC" -eq 0 ] && [[ "$SAID" == "L3Rseq "[0-9]* && "$SAID" != *"[load_config]"* ]]; then
+    pass "--config-file loads ($SAID)"
 else
-    pass "--config-file loads ($CFG_OUT)"
+    fail "--config-file not loaded by the image's code (status $RC):"
+    printf '%s\n' "$SAID" | sed -n '1,3s/^/    /p'
 fi
 
 UGS=("$HOST_UG")

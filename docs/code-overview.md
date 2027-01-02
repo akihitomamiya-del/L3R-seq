@@ -578,7 +578,7 @@ for looking at tracks and taking headless screenshots.
 | `tests/test_step05_failures.sh` | Step 05 with tools that fail. |
 | `tests/test_shell_functions.sh` | Shell functions on their own: reference handling of step 07, `setup_blast_db.sh`, the CSV of step 10, `iterate_samples`. |
 | `tests/benchmarks/` | Comparisons on whole run folders: `diff_step10.sh`, `diff_discover_introns.sh` (v1.2.3 against the Python modules), `diff_umi_consensus.sh` (every UMI bin and consensus file of two runs), `diff_step11.sh`. Not run on GitHub. |
-| `tests/light_conda/` | A conda that only changes `PATH`, for tests that start the launchers very often. |
+| `tests/light_conda/` | A conda that changes the environment without starting Python, for tests that start the launchers very often. |
 | `tests/test_dispatcher.sh` | `L3Rseq` argument handling. |
 | `tests/test_umic_seq.py`, `tests/test_plot_umi_bins.py` | Unit tests that need the `UMIC-seq` and `analysis` environments. |
 | `igv_viewer/test_buttons.js`, `test_stress.js` | The viewer in a headless browser (Puppeteer); the stress test needs a real dataset. |

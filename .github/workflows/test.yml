@@ -220,9 +220,12 @@ jobs:
           export PATH="$PATH:/opt/miniforge/envs/NanoporeMap/bin:/opt/miniforge/envs/cutadaptenv/bin"
           # Thousands of calls of conda: a light one. The other jobs use the real one.
           export PATH="$PWD/tests/light_conda:$PATH" L3RSEQ_CONDA_SH="$PWD/tests/light_conda/conda.sh"
-          python tests/test_input_audit.py
-          python tests/test_launcher_audit.py
+          python tests/test_input_audit.py 2>&1 | tee audits.log
+          python tests/test_launcher_audit.py 2>&1 | tee -a audits.log
           python tests/test_run_folders.py -j 4
+          if grep -q skipped audits.log; then
+            echo "::error::All tools are in the image, so no test may be skipped"; exit 1
+          fi
 
   # The finished image, as its users start it. A pull request that changes the image builds it
   # here without publishing it; a release tests the one it has published under its own tag.
@@ -241,6 +244,7 @@ jobs:
           # the pipeline are only copied into the image.
           changed=$(git diff --name-only HEAD^1 HEAD -- .devcontainer/build .dockerignore \
             tests/check_racon.sh tests/data/racon longread_umi_L3Rseq UMIC-seq_L3Rseq \
+            igv_viewer/package.json igv_viewer/package-lock.json igv_viewer/scripts \
             tests/test_docker_image.sh .github/workflows/test.yml)
           echo "${changed:-No, so there is nothing to build.}"
           if [ -n "$changed" ]; then echo "image=yes" >> "$GITHUB_OUTPUT"; fi
