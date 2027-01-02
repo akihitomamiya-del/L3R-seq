@@ -178,6 +178,16 @@ def test_annotated_donor_blocks_extension() -> None:
     assert "intron_3p" in result.restore_notes
 
 
+@pytest.mark.parametrize("tail", ["", "AA"])
+def test_a_deletion_that_is_an_intron_becomes_an_n(tail: str) -> None:
+    result = compute_correction(
+        cigar_str="9M80D9M" + ("2S" if tail else ""), aln_start=1,
+        ref_seq="GCGTGCGTG" + "A" * 80 + "GCGTGCGTGCC", query_seq="GCGTGCGTG" * 2 + tail,
+        known_variants=frozenset(), pattern="CT", count_pattern="TC", introns=[Intron(9, 89)],
+    )
+    assert result.new_cigar == "9M80N9M" + ("2S" if tail else "")
+
+
 def test_reverse_legacy_walk_is_not_reported_as_molecular_rescue(tmp_path: Path) -> None:
     path = tmp_path / "in.sam"
     path.write_text(HEADER + _read("rev", 16, "A"))

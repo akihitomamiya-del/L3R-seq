@@ -5,9 +5,9 @@ Automated tests for verifying the L3Rseq pipeline on synthetic data.
 ## Quick start
 
 ```bash
-bash tests/run_tests.sh --quick           # smoke test (~3 min, 233 checks)
-bash tests/run_tests.sh --skip-preprocess  # steps 04-10 only (~40s)
-bash tests/run_tests.sh                    # all steps 01-10 + gene counting (314 checks)
+bash tests/run_tests.sh --quick            # small suite (~3 min, 310 checks)
+bash tests/run_tests.sh --skip-preprocess  # without blocks 1 and 1b (~3 min, 387 checks)
+bash tests/run_tests.sh                    # full suite (~4 min, 399 checks)
 bash tests/run_tests.sh --no-viewer        # skip IGV viewer after tests
 ```
 
@@ -41,6 +41,9 @@ data/
 expected/             reference results from a validated run
   csv_CT/             step 10 CSVs with --pattern CT
   consensus_CT/       step 05 consensus FASTAs
+
+known_molecules/      makes a library with real genes in which every molecule is known, and
+                      compares the results with it (Test 10; described in docs/testing.md)
 ```
 
 ### Resource files used
@@ -51,6 +54,7 @@ The synthetic tests use these files from `resources/`:
 |------|---------|
 | `references/test_gene.fasta` | Steps 04-10 (main synthetic reference) |
 | `references/test_gene_with_intron.fasta` | Splice test (Test 4) |
+| `references/test_gene_ccmC.fasta`, `test_gene_nad5.fasta` | Known molecules (Test 10): *ccmC* and *ccmB*; *nad5* with an intron |
 | `rpi_barcodes/RPI_Barcode_20nt.fasta` | Step 03 demux (Test 1) |
 | `blast/mock_chrm/` | BLAST walk correction test (Test 5) |
 | `blast/mock_cdna/` | BLAST chimeric detection test (Test 5) |
@@ -73,9 +77,10 @@ The synthetic tests use these files from `resources/`:
 | BLAST walk correction | exact | per-read CIGAR before→after checked |
 | BLAST chimeric detection | exact | cDNA-matching clips removed |
 | BLAST translocation | exact | ChrM-matching clips flagged TL:i:1 |
-| Gene regions (coordinates) | exact | regions TSV format, column count |
-| Gene regions (BED) | exact | BED → TSV conversion |
-| Gene counting | tolerant | total counted vs flagstat (±20%) |
+| Known molecules, final tables | exact | every molecule as it was put in, or gone; those of 2 to 4 reads may have up to two wrong bases (all rules: `known_molecules/check.py`) |
+| Settings | exact | 43 of the 59 settings of `config.yaml` in the records of their steps (the others: docs/testing.md, Test 11) |
+| Gene regions (GFF, BED, coordinates, reads) | exact | tables written by hand |
+| Gene counting | tolerant | total counted vs flagstat (±20%); exact for the known molecules |
 | BED/TSV equivalence | exact | BED-derived counts match TSV counts |
 | Housekeeping normalization | exact | self-normalization ratio = 1.000 |
 

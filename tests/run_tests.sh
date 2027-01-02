@@ -1,52 +1,25 @@
 #!/bin/bash
 # run_tests.sh — Run L3Rseq pipeline tests on synthetic data
 #
-# Tests the full pipeline (steps 01-10) with CT and CT,AG patterns using
-# --method longread-umi, then validates SLAM, splice, BLAST, walk correction,
-# and the IGV viewer API.
+# Tests all steps of the pipeline, the viewer's API and the helper scripts. docs/testing.md lists the
+# test blocks and says what each one covers.
 #
 # Usage: bash tests/run_tests.sh [--skip-preprocess] [--quick] [--no-viewer] [--test N|NAME]
-#   Default:              tests all steps 01-10, starts IGV viewer after tests
-#   With --skip-preprocess: skips steps 01-03 (faster, for core pipeline testing)
-#   With --quick:           minimal smoke test for CI (~13 sec)
-#                           runs Test 1c, Test 2 (1 sample only), Test 3, Test 4, Test 5
-#                           implies --skip-preprocess
-#   With --no-viewer:       skip IGV viewer after tests complete
-#   With --test N:          run only test block N (1, 1b, 1c, 1d, 1e, 1f, 1g, 1h, 1i, 1j, 2, 2b, 3, 4, 5, 6, 7, 8, 9)
+#   Default:                all blocks, then starts the IGV viewer on the results
+#   With --skip-preprocess: without tests 1 and 1b (steps 01-03)
+#   With --quick:           without tests 1, 1b, 2b, 7 and 8; test 2 with one sample only
+#   With --no-viewer:       does not start the IGV viewer after the tests
+#   With --test N:          only test block N (1, 1b, 1c, 1d, 1e, 1f, 1g, 1h, 1i, 1j, 2, 2b, 3, 4, 5, 6, 7, 8, 9,
+#                           10, 11, dispatcher)
 #                           aliases: preprocess=1, negative=1c, smallrpi=1e, longread=1f, umiassign=1g,
 #                           umijoin=1h, umiinsert=1i, secondpass=1j, pipeline=2, slam=3,
 #                           splice=4, blast=5, viewer=6, plots=7, counting=8,
-#                           shell=9, dispatcher=dispatcher
+#                           shell=9, known=10, settings=11
 #
-# Timing reference (measured at 199 checks; there are more now, all steps 01-10):
+# All blocks take about 3 minutes on four fast cores, half a minute each for tests 2 and 10. Each block
+# prints its time.
 #
-#   Codespaces 4-core (AMD EPYC 7763, 4 vCPU / 32 GB RAM):
-#     Full run:  ~90s
-#       Test 1+1b steps 01-03     ~7s
-#       Test 1c negative tests    ~2s
-#       Test 2  steps 04-10      ~67s  (dominant — UMI clustering + racon consensus)
-#       Demo    viewer data        ~5s
-#       Test 3  SLAM-seq           ~3s
-#       Test 4  splice + discover  ~3s
-#       Test 5  BLAST + walk       ~3s
-#     --skip-preprocess:  ~83s
-#     --quick:            ~13s
-#
-#   Codespaces 4-core (AMD EPYC 7763, 4 vCPU / 16 GB RAM):
-#     Full run:  ~2 min 13s
-#       Test 1  steps 01-03        ~9s
-#       Test 1b filter             ~3s
-#       Test 1c negative tests     ~3s
-#       Test 2  steps 04-10       ~96s  (dominant — UMI clustering + racon consensus)
-#       Demo    viewer data         ~9s
-#       Test 3  SLAM-seq            ~3s
-#       Test 4  splice + discover   ~4s
-#       Test 5  BLAST + walk        ~6s
-#     --skip-preprocess:  ~2 min
-#     --quick:            ~13s
-#
-# Requirements: all conda environments must be available (longread_umi,
-#   cutadaptenv, NanoporeMap, LoFreq)
+# Requirements: all conda environments (docs/requirements.md)
 
 set -euo pipefail
 
@@ -99,6 +72,33 @@ sum_ec_tags() { grep -v '^@' "$1" 2>/dev/null | grep -oE 'EC:i:[0-9]+' | sed 's/
 sum_sc_tags() { grep -v '^@' "$1" 2>/dev/null | grep -oE 'SC:i:[0-9]+' | sed 's/SC:i://' | awk '{s+=$1} END{print s+0}'; }
 count_csv_cols() { head -1 "$1" | awk -F',' '{print NF}'; }
 
+# csv_columns <file> <column...>: these columns of every row, without the type of a tag (TL:i:1 -> 1)
+csv_columns() {
+    python3 -c '
+import csv, sys
+csv.field_size_limit(10**9)
+for row in csv.DictReader(open(sys.argv[1])):
+    print(*(row[name].split(":", 2)[-1] for name in sys.argv[2:]))' "$@"
+}
+
+# run_script <label> <command...>: another test script, whose [PASS] and [FAIL] lines count here. One
+# that tests nothing, or ends with an error and does not say what is wrong, is a failure too. So is a
+# bash script that stops early: its last lines say "N passed, M failed", with the numbers counted here.
+run_script() {
+    local label="$1" rc=0 out passed failed; shift
+    out=$("$@" 2>&1) || rc=$?
+    echo "$out"
+    passed=$(grep -c '^ *\[PASS\]' <<<"$out") || true
+    failed=$(grep -c '^ *\[FAIL\]' <<<"$out") || true
+    PASS=$((PASS + passed)); FAIL=$((FAIL + failed))
+    WARN=$((WARN + $(grep -c '^ *\[SKIP\]' <<<"$out" || true)))
+    if [ "$failed" -eq 0 ] && { [ "$rc" -ne 0 ] || [ "$passed" -eq 0 ]; }; then
+        fail "$label: exit status $rc after $passed checks"
+    elif [ "$1" = bash ] && ! grep -q " $passed passed, $failed failed" <<<"$out"; then
+        fail "$label: stopped before its end, after $passed checks"
+    fi
+}
+
 # ---------------------------------------------------------------------------
 # Parse args
 # ---------------------------------------------------------------------------
@@ -134,7 +134,8 @@ while [ $# -gt 0 ]; do
                 plots)       RUN_TEST="7" ;;
                 counting)    RUN_TEST="8" ;;
                 shell)       RUN_TEST="9" ;;
-                dispatcher)  RUN_TEST="dispatcher" ;;
+                known)       RUN_TEST="10" ;;
+                settings)    RUN_TEST="11" ;;
                 *)           RUN_TEST="$1" ;;
             esac
             shift ;;
@@ -144,9 +145,18 @@ done
 # --quick implies --skip-preprocess
 if [ "$QUICK" -eq 1 ]; then SKIP_PREPROCESS=1; fi
 
+# The test blocks that these options leave. One that is not among them must not pass with 0 checks
+BLOCKS=" 1c 1d 1e 1f 1g 1h 1i 1j 2 3 4 5 10 11 6 9 dispatcher "
+[ "$SKIP_PREPROCESS" -eq 1 ] || BLOCKS=" 1 1b$BLOCKS"
+[ "$QUICK" -eq 1 ] || BLOCKS="${BLOCKS}2b 7 8 "
+if [ -n "$RUN_TEST" ] && [[ "$RUN_TEST" == *" "* || "$BLOCKS" != *" $RUN_TEST "* ]]; then
+    echo "ERROR: there is no test '$RUN_TEST' with these options. Tests:$BLOCKS" >&2
+    exit 1
+fi
+
 # should_run: returns 0 (true) if the given test block should run
 should_run() {
-    [ -z "$RUN_TEST" ] || [ "$RUN_TEST" = "$1" ]
+    [[ "$BLOCKS" == *" $1 "* ]] && { [ -z "$RUN_TEST" ] || [ "$RUN_TEST" = "$1" ]; }
 }
 
 # ---------------------------------------------------------------------------
@@ -209,7 +219,7 @@ mkdir -p "$OUTPUT_DIR"
 # Test 1: Steps 01-03 (optional, with --full)
 # ---------------------------------------------------------------------------
 
-if [ "$SKIP_PREPROCESS" -eq 0 ] && should_run 1; then
+if should_run 1; then
     T_START=$SECONDS
     echo "[TEST 1] Steps 01-03: concat, trim, demux"
     echo ""
@@ -255,7 +265,7 @@ fi  # should_run 1
 # ---------------------------------------------------------------------------
 # Test 1b: Optional filter step (depends on test 1 output)
 # ---------------------------------------------------------------------------
-if [ "$SKIP_PREPROCESS" -eq 0 ] && { should_run 1 || should_run 1b; }; then
+if should_run 1 || should_run 1b; then
     if [ "$RUN_TEST" = 1b ]; then T_START=$SECONDS; fi
     echo "[TEST 1b] Optional filter step"
     echo ""
@@ -265,8 +275,7 @@ if [ "$SKIP_PREPROCESS" -eq 0 ] && { should_run 1 || should_run 1b; }; then
         --outdir "$OUTPUT_DIR/full_preprocess" \
         --ref "$REF" > "$OUTPUT_DIR/test1b.log" 2>&1
 
-    # Filter should retain most reads but remove non-mapping ones.
-    # Each RPI has 20 non-mapping reads with valid adapters — filter should remove these.
+    # Each RPI has 20 non-mapping reads with valid adapters — filter must remove these and no others.
     for bc in barcode01 barcode02; do
         if [ -d "$OUTPUT_DIR/full_preprocess/filter/$bc" ]; then
             for rpi_label in RPI_1 RPI_2; do
@@ -274,14 +283,7 @@ if [ "$SKIP_PREPROCESS" -eq 0 ] && { should_run 1 || should_run 1b; }; then
                 [ -f "$rpi_fq" ] || { fail "Filter output missing for $bc/$rpi_label"; continue; }
                 filtered=$(( $(wc -l < "$rpi_fq") / 4 ))
                 demuxed=$(( $(wc -l < "$OUTPUT_DIR/full_preprocess/03_demux/$bc/${bc}_${rpi_label}.fastq") / 4 ))
-                removed=$(( demuxed - filtered ))
-                if [ "$filtered" -gt 0 ] && [ "$filtered" -lt "$demuxed" ]; then
-                    pass "Filter $bc/$rpi_label: $filtered/$demuxed retained ($removed removed)"
-                elif [ "$filtered" -eq "$demuxed" ]; then
-                    warn "Filter $bc/$rpi_label: no reads filtered (expected some non-mapping removal)"
-                else
-                    fail "Filter $bc/$rpi_label: $filtered/$demuxed (unexpected)"
-                fi
+                check_exact "Filter $bc/$rpi_label: reads removed of $demuxed" "$(( demuxed - filtered ))" "20"
             done
         else
             fail "Filter output missing for $bc"
@@ -1078,8 +1080,8 @@ check_exact "Step 07, second pass: mapped reads in the sorted BAM of the viewer 
     run_step_07 "$_m2/in" "$_m2/split" "$REF" lr:hq "-k11 -w5 -n2 -m20 -s40"
 ) > "$_m2/split.log" 2>&1
 _m2_split="$_m2/split/07_map/barcode01/barcode01_RPI_1/barcode01_RPI_1"
-check_exact "Step 07: split rescue in complete / mapped primary / rescue table" \
-    "$(grep -c '^labelled_150[[:space:]]' "${_m2_split}_aligned.sam") $(grep -c '^labelled_150[[:space:]]' "${_m2_split}_mapped_only.sam") $(grep -c '^labelled_150[[:space:]]' "${_m2_split}_second_pass.tsv")" "2 1 1"
+check_exact "Step 07: split rescue in complete / mapped primary / rescue table / sorted BAM" \
+    "$(grep -c '^labelled_150[[:space:]]' "${_m2_split}_aligned.sam") $(grep -c '^labelled_150[[:space:]]' "${_m2_split}_mapped_only.sam") $(grep -c '^labelled_150[[:space:]]' "${_m2_split}_second_pass.tsv") $(conda run -n NanoporeMap samtools view "${_m2_split}_primary.sort.bam" | grep -c '^labelled_150[[:space:]]')" "2 1 1 1"
 # Calling the shell driver inside 'if' suppresses errexit. Use a fresh
 # shell to ensure this failure is detected by the same path as a real run.
 conda activate NanoporeMap
@@ -1095,6 +1097,17 @@ if bash -c '
 else
     check_exact "Step 07: rename failure detected / rescue and count tables left" \
         "$(grep -c 'injected rename failure' "$_m2/rename.log") $(find "$_m2/bad" -name '*.tsv' | wc -l | tr -d ' ')" "1 0"
+fi
+rm -rf "$_m2/bad"
+# So must a molecule that the mapper does not report
+if bash -c '
+    source "$1/scripts/07_map.sh"
+    minimap2() { if [[ "${!#}" == *_second_pass.fa ]]; then command minimap2 "$@"; else command minimap2 "$@" | sed "\$d"; fi; }
+    run_step_07 "$2/in" "$2/bad" "$3" lr:hq "-k11 -w5 -n2 -m20 -s40"
+' _ "$PIPELINE_DIR" "$_m2" "$REF" > "$_m2/lost.log" 2>&1; then
+    fail "Step 07: a lost molecule was ignored"
+else
+    check_exact "Step 07: a lost molecule stops the step" "$(grep -c 'ValueError: 1 missing primary SAM records' "$_m2/lost.log")" "1"
 fi
 rm -rf "$_m2/bad"   # has no alignments: the viewer tests load every run in tests/output
 conda deactivate
@@ -1804,7 +1817,7 @@ fi  # should_run 2
 # Test 2b: Steps 08-10 with CT,AG dual pattern (reuses 04-07 from Test 2)
 # ---------------------------------------------------------------------------
 
-if [ "$QUICK" -eq 0 ] && should_run 2b; then
+if should_run 2b; then
     T_START=$SECONDS
     echo "[TEST 2b] Steps 08-10: CT,AG dual pattern"
     echo "  ⏳ Running steps 08-10 with --pattern CT,AG ..."
@@ -1858,7 +1871,7 @@ fi
 # track of walk-corrected + long edited reads showing C→T at position 606.
 # ---------------------------------------------------------------------------
 
-if should_run demo; then
+if [ -z "$RUN_TEST" ]; then     # data for the viewer, no test
 T_START=$SECONDS
 DEMO_DIR="$OUTPUT_DIR/demo"
 mkdir -p "$DEMO_DIR"
@@ -1975,7 +1988,7 @@ EOF
     echo "  Pipeline CT+AG viewer: linked corrected BAMs for all samples"
 fi
 echo ""
-fi  # should_run demo
+fi  # demo
 
 # ---------------------------------------------------------------------------
 # Test 3: Synthetic SLAM-seq validation (CT + count-pattern TC)
@@ -2171,6 +2184,10 @@ if head -1 "$SPLICE_CSV" | grep -q 'splice_pattern'; then
 else
     fail "CSV missing splice_pattern column"
 fi
+# Their names say what they are: spliced_read_1, unspliced_read_16, short_read_26, ...
+check_exact "CSV: how many reads with which name, pattern, introns spliced and introns retained" \
+    "$(csv_columns "$SPLICE_CSV" QNAME splice_pattern introns_spliced introns_retained | sed 's/_read_[^ ]*//' | LC_ALL=C sort | uniq -c | xargs)" \
+    "5 short - 0 0 15 spliced S 1 0 10 unspliced R 0 1"
 
 # Discovery should find the intron
 "$PIPELINE_DIR/L3Rseq" discover-introns \
@@ -2290,6 +2307,15 @@ for r in unid_clip_70 unid_clip_90 unid_clip_55 unid_clip_110; do
     fi
 done
 
+# --- The same reads in the CSV ---
+# (behind the alignment of each: the edited sites that it now covers)
+check_exact "CSV: the corrected reads, their alignments and numbers of edited sites" \
+    "$(csv_columns "$BLAST_CSV" QNAME CIGAR editing_count | grep '^walk_' | LC_ALL=C sort | xargs)" \
+    "$(cut -f 1,3 "$EXPECTED_CIGARS" | paste - <(printf '%s\n' 2 6 9 13 4 4 11 4) | tr '\t' ' ' | LC_ALL=C sort | xargs)"
+check_exact "CSV: the translocations" \
+    "$(csv_columns "$BLAST_CSV" QNAME translocation | awk '$2 == 1 {print $1}' | LC_ALL=C sort | xargs)" \
+    "chrm_cox1_head;ubs=8 chrm_cox1_tail;ubs=8 chrm_nad1_head;ubs=8 chrm_nad1_mid;ubs=8"
+
 # --- Count and file assertions ---
 corrected_count=$(grep -cv '^@' "$BLAST_SAM" || true)
 check_exact "Corrected read count" "$corrected_count" "28"
@@ -2310,6 +2336,37 @@ unset L3RSEQ_UNCHECKED_INPUT
 echo "  ⏱ Test 5: $(( SECONDS - T_START ))s"
 echo ""
 fi  # should_run 5
+
+# ---------------------------------------------------------------------------
+# Test 10: Known molecules (steps 01-12, both launchers)
+# ---------------------------------------------------------------------------
+# About 640 made-up molecules with the genes, edited sites and read errors of a real library go through
+# the whole pipeline, with four sets of settings. Every molecule must come back as it was put in, or must
+# be gone. tests/known_molecules/library.py makes them, check.py compares them.
+
+if should_run 10; then
+T_START=$SECONDS
+echo "[TEST 10] Known molecules"
+echo ""
+run_script "Known molecules" /opt/miniforge/envs/l3rseq_py/bin/python \
+    "$SCRIPT_DIR/known_molecules/run.py" "$OUTPUT_DIR/known_molecules"
+echo "  ⏱ Test 10: $(( SECONDS - T_START ))s"
+echo ""
+fi  # should_run 10
+
+# ---------------------------------------------------------------------------
+# Test 11: Every setting of the config file reaches its step (both launchers)
+# ---------------------------------------------------------------------------
+
+if should_run 11; then
+T_START=$SECONDS
+echo "[TEST 11] Settings"
+echo ""
+run_script "Settings" /opt/miniforge/envs/l3rseq_py/bin/python \
+    "$SCRIPT_DIR/test_settings.py" "$OUTPUT_DIR/settings"
+echo "  ⏱ Test 11: $(( SECONDS - T_START ))s"
+echo ""
+fi  # should_run 11
 
 # ---------------------------------------------------------------------------
 # Test 6: IGV viewer API
@@ -2466,24 +2523,15 @@ T_START=$SECONDS
 echo "[TEST 9] Shell function unit tests"
 echo ""
 
-_sf_rc=0
-_sf_output=$(bash "$SCRIPT_DIR/test_shell_functions.sh" 2>&1) || _sf_rc=$?
-_sf_pass=$(echo "$_sf_output" | grep -c '\[PASS\]' || true)
-_sf_fail=$(echo "$_sf_output" | grep -c '\[FAIL\]' || true)
-
-if [ "$_sf_fail" -eq 0 ] && [ "$_sf_rc" -eq 0 ]; then
-    pass "Shell functions: $_sf_pass passed"
-else
-    fail "Shell functions: $_sf_fail failed ($_sf_pass passed)"
-    echo "$_sf_output" | tail -20
-fi
+run_script "Shell functions" bash "$SCRIPT_DIR/test_shell_functions.sh"
 
 # Python unit tests that import the tool scripts, so they need the tools' own
-# conda envs (the pytest suite in tests/python/ runs in l3rseq_py).
+# conda envs (the pytest suite in tests/python/ runs in l3rseq_py). They skip
+# themselves when the import fails, which must not pass here.
 for _ut in "UMIC-seq:test_umic_seq.py" "analysis:test_plot_umi_bins.py"; do
     _ut_env="${_ut%%:*}"; _ut_file="${_ut#*:}"
     conda activate "$_ut_env"
-    if _ut_out=$(cd "$SCRIPT_DIR" && python -B -m unittest "$_ut_file" 2>&1); then
+    if _ut_out=$(cd "$SCRIPT_DIR" && python -B -m unittest "$_ut_file" 2>&1) && [[ "$_ut_out" != *skipped=* ]]; then
         pass "Unit tests $_ut_file ($_ut_env env): $(echo "$_ut_out" | grep -oE 'Ran [0-9]+ tests' | head -1)"
     else
         fail "Unit tests $_ut_file ($_ut_env env) failed"
@@ -2499,7 +2547,7 @@ fi  # should_run 9
 # Test 7: Plot generation (analysis conda env + plot_umi_bins.py)
 # ---------------------------------------------------------------------------
 
-if [ "$QUICK" -eq 0 ] && should_run 7; then
+if should_run 7; then
 T_START=$SECONDS
 echo "[TEST 7] Plot generation (analysis env)"
 echo ""
@@ -2558,10 +2606,13 @@ fi
 # Test 8: Gene-level read counting (regions + count subcommands)
 # ---------------------------------------------------------------------------
 
-if [ "$QUICK" -eq 0 ] && should_run 8; then
+if should_run 8; then
 T_START=$SECONDS
 echo "[TEST 8] Gene-level read counting"
 echo ""
+
+# The table of `L3Rseq regions` from each kind of input
+run_script "regions" bash "$SCRIPT_DIR/test_regions.sh"
 
 # 8a. Regions from coordinates
 REGIONS_OUT="$OUTPUT_DIR/test_regions_coords.tsv"
@@ -2739,7 +2790,15 @@ if [ -d "$OUTPUT_DIR/pipeline_splice/09_correct" ]; then
         else
             fail "splice counting: intron($_intron) should be < exon1($_exon1)"
         fi
+        # 15 spliced and 10 unspliced reads, and 2 of the 5 short ones cover half of exon 1
+        check_exact "splice counting: region, total, pattern, reads with this pattern" \
+            "$(awk -F'\t' 'NR>1 {print $1, $3, $4, $5}' "$SPLICE_COUNT_DIR/gene_counts_all.tsv" | LC_ALL=C sort | xargs)" \
+            "exon1 27 301:200 15 exon1 27 none 12 exon2 25 301:200 15 exon2 25 none 10 intron 10 none 10"
+    else
+        fail "splice-aware count: no gene_counts_all.tsv"
     fi
+else
+    warn "splice-aware counting is not tested: it needs the results of test 4 (run all tests)"
 fi
 
 echo "  ⏱ Test 8: $(( SECONDS - T_START ))s"
@@ -2752,16 +2811,7 @@ fi
 
 if should_run dispatcher; then
 T_START=$SECONDS
-_disp_output=$(bash "$SCRIPT_DIR/test_dispatcher.sh" 2>&1)
-_disp_pass=$(echo "$_disp_output" | grep -c '\[PASS\]' || true)
-_disp_fail=$(echo "$_disp_output" | grep -c '\[FAIL\]' || true)
-
-if [ "$_disp_fail" -eq 0 ]; then
-    pass "Dispatcher tests: $_disp_pass passed"
-else
-    fail "Dispatcher tests: $_disp_fail failed ($_disp_pass passed)"
-    echo "$_disp_output" | grep '\[FAIL\]' | head -5
-fi
+run_script "Dispatcher tests" bash "$SCRIPT_DIR/test_dispatcher.sh"
 echo "  ⏱ Dispatcher: $(( SECONDS - T_START ))s"
 echo ""
 fi  # should_run dispatcher
@@ -2776,8 +2826,8 @@ echo "Results: $PASS passed, $FAIL failed, $WARN warnings"
 echo "Total time: ${SUITE_ELAPSED}s"
 echo "========================================"
 
-if [ "$FAIL" -gt 0 ]; then
-    echo "Some tests FAILED. Check $OUTPUT_DIR/test*.log for details."
+if [ "$FAIL" -gt 0 ] || [ "$PASS" -eq 0 ]; then
+    echo "Some tests FAILED, or none ran. Check $OUTPUT_DIR/test*.log for details."
     exit 1
 fi
 

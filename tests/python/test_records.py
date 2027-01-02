@@ -284,7 +284,9 @@ class TestOnlyOneRun:
         with pytest.raises(RecordError, match="08_variants .*step 7 with map_preset.*at step 8"):
             run.begin("09")
 
-    def test_the_same_step_gave_another_file(self, run: Run) -> None:
+    def test_the_same_step_gave_another_file(
+        self, run: Run, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """Another version of a tool, with the same settings."""
         shutil.rmtree(run.folder("05"))
         for unit in run.begin("05"):
@@ -292,6 +294,8 @@ class TestOnlyOneRun:
             records.finish("05", run.out, unit)
         with pytest.raises(RecordError, match="06_extract .* from the present 05_consensus"):
             run.begin("07")
+        monkeypatch.setenv(records.MAKES, " ".join(ALL))
+        assert run.begin("06") == SAMPLES
 
     def test_steps_that_are_not_made_again_must_fit(self, run: Run) -> None:
         run.settings["09"]["count_pattern"] = "TC"

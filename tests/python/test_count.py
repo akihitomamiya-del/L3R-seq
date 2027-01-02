@@ -243,6 +243,12 @@ class TestCountGeneReads:
         bam = _write_bam(tmp_path / "a.bam", _READS)
         assert count_gene_reads(bam, _GENE, 0.95, 20).total == 1
 
+    def test_exactly_the_limits_are_enough(self, tmp_path: Path) -> None:
+        bam = _write_bam(tmp_path / "a.bam", [("half", 101, "50M", 20)])
+        assert count_gene_reads(bam, _GENE, 0.50, 20).total == 1
+        assert count_gene_reads(bam, _GENE, 0.51, 20).total == 0
+        assert count_gene_reads(bam, _GENE, 0.50, 21).total == 0
+
     def test_sequence_not_in_bam_is_flagged_not_an_ordinary_zero(self, tmp_path: Path) -> None:
         bam = _write_bam(tmp_path / "a.bam", _READS)
         result = count_gene_reads(bam, Region("geneA", "Chr1", 101, 200), 0.95, 0)
@@ -371,7 +377,8 @@ class TestCountDirectory:
         assert text in caplog.text
 
 
-def test_supplementary_cannot_double_depth(tmp_path: Path) -> None:
+@pytest.mark.parametrize("flag", [0x100, 0x800])
+def test_secondary_and_supplementary_cannot_double_depth(tmp_path: Path, flag: int) -> None:
     original = _write_bam(tmp_path / "primary.bam", [_READS[0]])
     bam = tmp_path / "both.bam"
     with pysam.AlignmentFile(str(original), "rb") as src, pysam.AlignmentFile(
@@ -379,7 +386,7 @@ def test_supplementary_cannot_double_depth(tmp_path: Path) -> None:
     ) as dst:
         read = next(src)
         dst.write(read)
-        read.flag |= 0x800
+        read.flag |= flag
         dst.write(read)
     pysam.index(str(bam))
     out = tmp_path / "depth.tsv"

@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from l3rseq.splice import (
     Intron,
     SpliceResult,
@@ -156,6 +158,24 @@ class TestCheckSpliceSingleIntron:
         # candidate splice junction. Read spans intron → R.
         result = check_splice("200M40D300M", 100, self.INTRONS)
         assert result == SpliceResult(sj_pattern="R", si=0, ir=1)
+
+    @pytest.mark.parametrize(
+        ("start", "cigar", "pattern"),
+        [
+            (281, "500M", "R"), (282, "500M", "-"),  # 20 or 19 bases before the intron
+            (1, "520M", "R"), (1, "519M", "-"),  # 20 or 19 bases behind it
+            (1, "310M190D100M", "S"), (1, "311M189D100M", "R"),  # begins 10 or 11 bases too late
+            (1, "300M190D100M", "S"), (1, "300M189D100M", "R"),  # ends 10 or 11 bases too early
+        ],
+    )
+    def test_limits(self, start: int, cigar: str, pattern: str) -> None:
+        assert check_splice(cigar, start, self.INTRONS).sj_pattern == pattern
+
+    def test_a_deletion_must_have_80_percent_of_the_length(self) -> None:
+        # Of an intron of 80 bases, where both ends can be right for a shorter one
+        short = [Intron(start=300, end=380)]
+        assert check_splice("308M64D100M", 1, short).sj_pattern == "S"
+        assert check_splice("308M63D100M", 1, short).sj_pattern == "R"
 
 
 class TestCheckSpliceMultipleIntrons:

@@ -5,15 +5,16 @@ Internal reference for test suite structure, coverage gaps, and known issues.
 ## Running tests
 
 ```bash
-bash tests/run_tests.sh --quick            # Smoke test (~3 min, 233 checks)
-bash tests/run_tests.sh --skip-preprocess  # Skip steps 01-03 (~30s)
-bash tests/run_tests.sh                    # Full suite, 314 checks (~4 min)
+bash tests/run_tests.sh --quick            # Small suite, 310 checks (~3 min)
+bash tests/run_tests.sh --skip-preprocess  # Without blocks 1 and 1b, 387 checks (~3 min)
+bash tests/run_tests.sh                    # Full suite, 399 checks (~4 min)
 bash tests/test_shell_functions.sh         # Unit tests only (~1s)
-bash tests/test_step05_failures.sh         # Step 05 with failing tools (stand-ins for racon and minimap2), 28 checks
+bash tests/test_step05_failures.sh         # Step 05 with failing tools (stand-ins for racon and minimap2), 29 checks
 bash tests/check_racon.sh racon 1.5.0-bounded  # In the environment longread_umi: the racon of the image, as in its build
 ```
 
-Use `--test N` or `--test NAME` to run a single test block.
+Use `--test N` or `--test NAME` to run a single test block, one name at a time. A name that does not
+exist stops with an error. A run in which nothing was checked fails.
 
 `tests/test_run_folders.py` runs a small library through both launchers and then
 continues, repeats, changes, copies and damages the run ([run folders](run-folders.md)).
@@ -55,7 +56,7 @@ and arm64, and moves `:latest` only when everything has passed.
 | Job | What it runs |
 |---|---|
 | `shellcheck` | The launcher, the step scripts and the scripts of steps 04 and 05 (see [Linting](#linting)) |
-| `suite` | `run_tests.sh --no-viewer`, `run_tests_snake.sh`, `test_step05_failures.sh`; the viewer in a headless browser on amd64 (there is no Chrome for Testing for arm64) |
+| `suite` | `run_tests.sh --no-viewer`, `run_tests_snake.sh`, `test_step05_failures.sh`; the viewer in a headless browser with the results of the suite, on amd64 (there is no Chrome for Testing for arm64) |
 | `snakemake-test` | The bundled test data through the Snakefile: molecules per sample, gene counts, continuing a run, `skip_correct` |
 | `python-test` | `check_config_sync.py`, ruff, mypy, pytest, and the run folders and damaged files described above, with the light conda |
 | `image` | `test_docker_image.sh`, the image as its users start it. A pull request builds the image when it changes something that the Dockerfile compiles or installs (the list is in the job), and does not publish it. A release tests the one it has published |
@@ -76,50 +77,95 @@ into the image, so a change of them does not build it. The release is the first 
 | TEST 1g | Step 04: a read is assigned by its whole UMI | never |
 | TEST 1h | Step 04: a UMI one substitution from a much larger UMI is joined to it (`umi_join_ratio`) | never |
 | TEST 1i | Step 04: a UMI with one inserted base is joined when its reads show it; the length rule of the join (`umi_join_length_tol`); the old default flank | never |
-| TEST 1j | Step 07: second mapping pass for the sequences left unmapped (`map_second_pass`) | never |
-| TEST 2 | Steps 04-10, CT pattern; speed-up and consensus-setting checks (among them the window plan of step 05 on 12 made-up bins, and the bin writer); `flag-bins` with and without `--low-reads` | never; `--quick` runs one of the four samples |
+| TEST 1j | Step 07: second mapping pass for the sequences left unmapped (`map_second_pass`); a molecule that the mapper loses stops the step | never |
+| TEST 2 | Steps 04-10, CT pattern; speed-up and consensus-setting checks (among them the window plan of step 05 on 12 made-up bins, and the bin writer); `flag-bins` with and without `--low-reads` | never; with `--quick` only one of the four samples is compared with the expected results |
 | TEST 2b | CT,AG dual pattern | `--quick` |
 | TEST 3 | SLAM-seq + count-pattern | never |
 | TEST 4 | Splicing + introns | never |
 | TEST 5 | BLAST + walk correction | never |
+| TEST 10 | [Known molecules](#known-molecules): steps 01-12 with both launchers, every molecule compared with what was put in | never |
+| TEST 11 | The settings of `config.yaml` reach their steps, with both launchers (`test_settings.py`): 43 of the 59 get another value than the shipped one, and the records of the steps must show it. `test_run_folders.py` changes 9 others, the last 7 belong to UMIC-seq | never |
 | TEST 6 | IGV viewer API | never |
 | TEST 7 | Plot generation | `--quick` |
-| TEST 8 | Gene counting (step 11) + splice-aware counting (8f) | `--quick` |
+| TEST 8 | `L3Rseq regions` against tables written by hand (`test_regions.sh`), gene counting (step 11), splice-aware counting (8f) | `--quick` |
 | TEST 9 | Shell functions (`test_shell_functions.sh`), unit tests in the environments `UMIC-seq` and `analysis` | never |
 | dispatcher | Arguments of `L3Rseq` (`test_dispatcher.sh`) | never |
 
-## Coverage gaps (as of 2026-04-04)
+## Known molecules
 
-### High impact — functional code never exercised
+Most tests compare a result with an earlier result, or look at one step. TEST 10 compares the
+final tables with the truth. `tests/known_molecules/library.py` makes three samples of molecules
+whose start, 3' end, tail, edited sites and labels are known, and `check.py` looks for every one of
+them in the tables of step 10. It must be there once, in its own sample, as it was put in, or must
+be gone. The counts of step 07, the sites of step 08, every line of the tables of step 11 and the
+summary must fit too. The genes, the edited sites and the build of the reads are real, the
+molecules are made up. Each run always gets the same library.
 
-| # | Feature | Risk |
-|---|---------|------|
-| 2 | `--no-target-fwd` | Changes step 06 extraction to skip forward primer. Never invoked in any test. |
-| 3 | `regions --append` | Adds regions to an existing file. |
-| 5 | Multi-gene counting (step 11) | Main pipeline test has 1 gene (`test_gene`). Test 8f adds splice-aware counting with 3 regions (exon1/intron/exon2) on the splice dataset. Real-world multi-gene with overlapping regions and cross-gene isoform discovery remain untested. |
-| 6 | Multi-chromosome references | All tests use single-contig `test_gene.fasta`. Multi-chromosome FAI reference matching in the viewer and step 07 is untested. |
-| 7 | `validate_introns()` | Input validation function in `L3Rseq` for BED format, `start >= end`, bad extensions, empty files — never called in tests. |
+| Run | Launcher | Library | Settings |
+|---|---|---|---|
+| `labelling` | Snakemake | 641 molecules, 8,057 reads | For a labelling experiment: two reads are enough, both repairs of step 09, BLAST, flags |
+| `as_shipped` | `L3Rseq` | 641 molecules, 7,897 reads | `config.yaml`, with a second kind of editing and labels counted |
+| `no_5_primer` | `L3Rseq` | the same reads | The same without a 5' primer (`target_fwd: ""`) |
+| `intron` | `L3Rseq` | 123 molecules, 1,651 reads | *nad5* with its first intron, mapped with `splice:hq` |
 
-### Low impact — edge cases and defensive paths
+| Molecules that must come back (`labelling`, all samples) | |
+|---|---|
+| *ccmC* as in the plant; *ccmB* in the same samples; completely unedited | 180; 72; 24 |
+| tail of 70-200 A; of 300-450 A; with another base inside; beginning with G | 18; 12; 12; 12 |
+| 3' end right behind an edited site; label 1, 2 or 3 bases before the 3' end | 18; 36 |
+| labels on both sides of an edited base | 18 |
+| short, 38-78 bases | 18 |
+| 2, 3 or 4 reads; 300 reads; reads without any error | 45; 2; 12 |
+| UMI with an error in some reads (one molecule); UMIs one base apart (two molecules) | 18; 12 |
+| some reads mixed with another molecule by PCR; two genes joined in one molecule | 12; 9 |
+| primer bound further inside the gene | 9 |
+
+| Molecules that must be gone | | Left out by |
+|---|---|---|
+| adapter at both ends; no adapter | 12; 12 | step 02 |
+| unknown index | 12 | step 03 |
+| a single read | 36 | step 04 |
+| no 5' primer; other bases in front of it | 12; 9 | step 06 |
+| foreign sequence | 9 | step 07 |
+
+A difference is accepted only where the reads or the aligner leave no other way (the rules are in
+`check.py`):
+
+- a start or 3' end that the aligner must prefer to the true one, for example where the gene goes on
+  with A like the tail
+- a tail that is one base or 5 % longer or shorter, if this is the middle length of its reads
+- up to two wrong bases in a molecule of 2 to 4 reads, which cannot outvote all mistakes. Four of
+  five such molecules must have none
+
+```bash
+bash tests/run_tests.sh --no-viewer --test known     # about 20 s on 8 cores
+L3Rseq viewer --dir tests/output                     # the molecules, as known_molecules/<run>/run
+# the same, or single runs of it, into a folder of your own:
+/opt/miniforge/envs/l3rseq_py/bin/python tests/known_molecules/run.py <new folder> as_shipped
+```
+
+If something is wrong, the test shows the first lines and `<run>/wrong.txt` has all of them. The
+name of a molecule is in the name of its reads (`in/`) and in `truth.json`. The references are
+`test_gene_ccmC.fasta` (*ccmC* and *ccmB*) and `test_gene_nad5.fasta` in `resources/references/`,
+because the viewer looks only there.
+
+## Coverage gaps (as of 2027-01-02)
 
 | Feature | Notes |
 |---------|-------|
-| `--verbose` | Alters stderr routing only |
-| Empty FASTQ / malformed BAM input | No defensive tests |
-| Invalid `--pattern` values (e.g., "XY") | Passes through unchecked to LoFreq/step 09 |
-| `--prefix`, `--target-fwd/rev`, `--var` overrides | Always use defaults in tests |
-| DS:i: tag in SAM/CSV output | Never explicitly validated |
-| Combined SLAM + splice + BLAST in one run | Each tested in isolation, never combined |
-| Step 09 with `--introns` but zero spliced reads | Splice test always includes spliced reads |
-| Step 10 TL column value validation | Column exists but values not checked in CSV |
-
-## Dispatcher test coverage
-
-The `L3Rseq` dispatcher (argument parsing, subcommand routing, `--help` output)
-is tested in `tests/test_dispatcher.sh`. Remaining gaps:
-
-- Invalid argument combinations (e.g., `--ref` without a file)
-- Help text for individual subcommands (`L3Rseq map --help`)
+| UMIC-seq (`umi_method: umic-seq`) | TEST 1e runs it on two small samples and compares the number of groups. Not in TEST 10; TEST 11 leaves its settings out |
+| `flag-bins` | TEST 2 and the unit tests check its rules and tables. TEST 10 has no PCR copies and no carry-over between samples |
+| BLAST hits together with everything else | TEST 5 has them in alignments made for it. In TEST 10 no molecule has one |
+| Molecules below 80 bases in a splice-aware run | `splice:hq` loses many of them, so the run `intron` has none |
+| Molecules longer than 1,700 bases; the RT primer bound inside the gene; two molecules in one read; reads that end inside the adapter | In no test |
+| Several introns in one molecule | In unit tests only |
+| Genes on the minus strand | Step 09 has unit tests with such alignments. That step 11 counts both strands is in no test |
+| An intron file for another reference, or with start and end exchanged; `discover-introns` with reads on several references | In no test. The name of the reference in an intron file is not looked at |
+| Values without a meaning: `XY` as `pattern` or `count_pattern`, `min_frac` or `min_af` above 1 | Not refused: nothing is found or counted, without a message |
+| Step 04 takes the reads that `--prefilter` has kept; step 06 uses `target_min_overlap`; step 05 lists the tails that it could not measure (`runs_left_open.tsv`) | In no test: each could stop working without a failure here |
+| Options on the command line | TEST 11 gives the settings in a config file. Not tested are `--verbose`, `--prefix`, `--no-target-fwd` and `--var` (`target_fwd: ""` in the config is, in TEST 10), nor `--chr`, `--name-pattern` and `--feature-type` of `L3Rseq regions` |
+| The pages of the viewer on arm64 | The browser tests run on amd64 only |
+| Docker on macOS and Windows | `test_docker_image.sh` and `test_bind_mount.sh`, by hand |
 
 ## Linting
 
@@ -129,6 +175,9 @@ shellcheck (warnings and errors; the rules left out are listed in the job `shell
 
 ```bash
 shellcheck -S warning -e SC1090,SC1091,SC2034,SC2154,SC2155,SC2188,SC2320 L3Rseq scripts/*.sh
+# steps 04 and 05
+shellcheck -S warning -e SC1090,SC1091,SC2034,SC2154,SC2155,SC2188,SC2320,SC2209,SC2213 \
+    longread_umi_L3Rseq/*.sh longread_umi_L3Rseq/scripts/*.sh
 ```
 
 The scripts of `tests/` are not checked.
